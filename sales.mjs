@@ -1,4 +1,5 @@
 import { check, integer, text } from './validation.mjs'
+import { dueDate, returnedTax, salesTax } from './finance.mjs'
 import { location, take, removed, restoreStock } from './warehouse.mjs'
 
 export const salesTypes = ['lead','estimate','reserve','decline','release','ship','unship','invoice','collect','credit','refund','undoCash']
@@ -66,7 +67,7 @@ export function sales(db,cmd,journal) {
   const terms = src?.terms ?? integer(cmd.terms ?? 0,'payment terms',0,3650)
   let qty = src?.qty ?? integer(cmd.qty,'quantity',1,1000000)
   check(!start || !item.serialized || qty===1,'Quote each serialized unit separately.')
-  let amount = qty * price, due = '', moves = []
+  let amount = qty * price, due = '', moves = [], tax=0, taxRate=0
   let lot = src?.lot ?? '', serial = src?.serial ?? '', binId = src?.binId ?? null
   if (src && !['collect','refund'].includes(type)) check(src.remaining>0,'This step is already complete.')
   switch (type) {
@@ -92,16 +93,24 @@ export function sales(db,cmd,journal) {
       break
     case 'invoice': {
       const cost = db.prepare('SELECT -sum(value) AS cost FROM moves WHERE eventId=?').get(src.id).cost
-      pair('Accounts receivable','Sales',amount)
+      taxRate = cmd.taxRate ?? 0
+      tax = salesTax(amount,taxRate)
+      entries.push(['Accounts receivable',amount+tax,0],['Sales',0,amount])
+      if (tax) entries.push(['Sales tax payable',0,tax])
+      amount += tax
       pair('Cost of goods sold','Shipped not invoiced',cost)
-      due = new Date(Date.parse(created)+terms*86400000).toISOString().slice(0,10)
+      due = dueDate(cmd.postingDate ?? created.slice(0,10),terms)
       break
     }
     case 'credit':
       qty = integer(cmd.qty,'units returned',1,src.remaining)
       amount = qty * price
       moves = restoreStock(db,{id:src.sourceId,returned:src.qty-src.remaining},qty)
-      pair('Sales','Accounts receivable',amount)
+      taxRate = src.taxRate
+      tax = returnedTax(src,qty,src.qty-src.remaining)
+      entries.push(['Sales',amount,0],['Accounts receivable',0,amount+tax])
+      if (tax) entries.push(['Sales tax payable',tax,0])
+      amount += tax
       pair('Inventory','Cost of goods sold',-removed(moves))
       break
     case 'collect':
@@ -119,7 +128,7 @@ export function sales(db,cmd,journal) {
       qty = 0
       amount = src.amount
       const invoice = db.prepare('SELECT * FROM salesFlow WHERE id=?').get(src.sourceId)
-      const net = invoice.remaining * price
+      const net = invoice.amount-db.prepare("SELECT coalesce(sum(amount),0) AS credited FROM events WHERE sourceId=? AND type='credit'").get(invoice.id).credited
       const balance = invoice.balance + (src.type==='collect' ? amount : -amount)
       check(balance<=net && (src.type==='collect' || balance<=0),'Undo later payments or refunds first.')
       if (src.type==='collect') pair('Accounts receivable','Cash',amount)
@@ -128,7 +137,7 @@ export function sales(db,cmd,journal) {
     }
   }
   const id = journal(db,{ entityId,type,itemId,orderId:null,billId:null,sourceId:src?.id ?? null,
-    qty,amount,party,lot,reason,moves,person:text(cmd.person ?? '','person',false),
+    qty,amount,party,lot,reason,moves,tax,taxRate,person:text(cmd.person ?? '','person',false),
     project:src?.project ?? text(cmd.project ?? '','project',false),
     department:src?.department ?? text(cmd.department ?? '','department',false) },entries,created)
   db.prepare('INSERT INTO salesDetails VALUES(?,?,?,?,?,?,?)').run(id,description,price,terms,due,binId,serial)

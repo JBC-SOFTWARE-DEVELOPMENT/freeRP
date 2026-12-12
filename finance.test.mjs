@@ -1,0 +1,142 @@
+import { DatabaseSync } from 'node:sqlite'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { init,post,state } from './ledger.mjs'
+import { verifyFinance } from './finance.mjs'
+import { statements } from './web/statements.js'
+
+const journal = (debit,credit,amount)=>[{account:debit,debit:amount},{account:credit,credit:amount}]
+const date='2024-01-10'
+function setup(t) {
+  const db=new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  init(db)
+  assert.equal(db.prepare('PRAGMA foreign_keys').get().foreign_keys,1)
+  const entityId=post(db,{type:'entity',name:'Shop'})
+  const send=(type,fields={})=>post(db,{entityId,type,postingDate:date,reason:'Review',...fields})
+  const read=()=>state(db)
+  const reject=(type,fields)=>{
+    const before=read()
+    assert.throws(()=>send(type,fields),{status:400})
+    assert.deepEqual(read(),before)
+  }
+  send('account',{kind:'expense',name:'Rent'})
+  const opening=send('opening',{lines:journal('Cash','Opening equity',100000)})
+  const itemId=send('item',{name:'Bolt',sku:'B',qty:0,cost:200,price:500,min:1,target:2,pack:1,supplier:'Parts'})
+  const orderId=send('order',{itemId,qty:10})
+  send('receive',{orderId,qty:10})
+  send('contact',{name:'Parts',kind:'supplier',terms:12})
+  const billId=send('bill',{orderId,qty:10,cost:200,ref:'I-1'})
+  return {db,send,read,reject,opening,itemId,orderId,billId}
+}
+
+test('known month reconciles cash, stock, tax, payables, receivables, budget, profit and year carry',t=>{
+  const {db,send,read,reject,itemId,billId,opening}=setup(t)
+  const pay=send('pay',{billId,amount:750})
+  assert.equal(read().bills[0].balance,1250)
+  assert.equal(read().bills[0].due,'2024-01-22')
+  const bill=read().events.find(e=>e.type==='bill')
+  reject('reverse',{eventId:bill.id})
+  reject('pay',{billId,amount:1251})
+  const quote=send('estimate',{itemId,qty:4,party:'Customer',terms:30})
+  const order=send('reserve',{eventId:quote})
+  const shipment=send('ship',{eventId:order,qty:4})
+  const invoice=send('invoice',{eventId:shipment,taxRate:750})
+  const payment=send('collect',{eventId:invoice,amount:1000})
+  const expense=send('journal',{lines:journal('Rent','Cash',500)})
+  send('budget',{month:'2024-01',account:'Rent',amount:700})
+  send('budget',{month:'2024-01',account:'Sales',amount:2500})
+  send('budget',{month:'2024-01',account:'Sales',amount:2600})
+  const january=statements(read(),1,'2024-01')
+  assert.deepEqual([january.assets,january.liabilities,january.equity],[102100,1400,100700])
+  assert.deepEqual([january.revenue,january.expenses,january.profit,january.planned],[2000,1300,700,1900])
+  assert.deepEqual([january.beginning,january.ending,january.forecast],[0,99750,99650])
+  assert.equal(january.buckets[1].payable,1250)
+  assert.equal(january.buckets[0].receivable,1150)
+  assert.equal(january.trial.find(a=>a.name==='Inventory').balance,1200)
+  assert.equal(january.trial.find(a=>a.name==='Sales tax payable').balance,-150)
+  assert.equal(january.trial.reduce((sum,a)=>sum+a.net,0),0)
+  const stmt={through:'2024-01-31',account:'Cash',ending:99750,eventIds:[opening,pay,payment,expense]}
+  reject('reconcile',{...stmt,ending:99751})
+  reject('reconcile',{...stmt,eventIds:[opening,payment,pay,pay]})
+  const statementId=send('reconcile',stmt)
+  reject('reconcile',{...stmt,through:'2024-02-01'})
+  verifyFinance(db)
+  send('close',{through:'2024-01-31'})
+  reject('undoReconcile',{account:'Cash',statementId})
+  for (const [type,fields] of [['pay',{billId}],['reverse',{eventId:expense}],['credit',{eventId:invoice,qty:1}],
+    ['sale',{itemId,qty:1,party:'Test'}],['count',{itemId,qty:2}],['journal',{lines:journal('Cash','Sales',100)}]]) reject(type,fields)
+  const postingDate='2024-02-02'
+  send('pay',{billId,postingDate})
+  send('collect',{eventId:invoice,amount:1150,postingDate})
+  assert.deepEqual(statements(read(),1,'2024-01'),january)
+  assert.equal(statements(read(),1,'2024-02').open.length,0)
+  assert.equal(statements(read(),1,'2025').retained,700)
+  send('close',{through:'2024-12-31'})
+  reject('pay',{billId,postingDate})
+  send('reopen')
+  send('undoReconcile',{account:'Cash',statementId})
+  send('reconcile',stmt)
+  verifyFinance(db)
+})
+
+test('journals guard control accounts, invalid dates, cross-company access and preserve reversals',t=>{
+  const {send,read,reject}=setup(t)
+  const other=send('entity',{name:'Second'})
+  const lines=journal('Rent','Cash',200)
+  reject('journal',{lines,entityId:other})
+  reject('journal',{lines:[lines[0],{account:'Cash',credit:1}]})
+  reject('opening',{lines})
+  for (const account of ['Inventory','Accounts receivable','Accounts payable','Cash','Unknown']) {
+    reject('journal',{lines:journal(account,'Cash',100)})
+  }
+  for (const postingDate of ['2024-02-31','not a date','2999-01-01']) reject('journal',{lines,postingDate})
+  reject('account',{kind:'asset',name:'cash'})
+  const eventId=send('journal',{lines})
+  send('reverse',{eventId,postingDate:'2024-02-02'})
+  reject('reverse',{eventId})
+  assert.equal(statements(read(),1,'2024-01').profit,-200)
+  assert.equal(statements(read(),1,'2024').profit,0)
+  send('modules',{enabled:[]})
+  reject('journal',{lines})
+  reject('close',{through:'2024-01-31'})
+})
+
+test('three one-unit returns recover every cent of tax on cash and invoiced sales',t=>{
+  const {send,read,reject,itemId}=setup(t)
+  const sale={itemId,party:'Buyer',qty:3}
+  reject('sale',{...sale,taxRate:5.1})
+  const eventId=send('sale',{...sale,taxRate:825})
+  assert.equal(read().events.at(-1).tax,124)
+  for (const tax of [41,42,41]) {
+    send('return',{eventId,qty:1})
+    assert.equal(read().events.at(-1).tax,tax)
+  }
+  const estimate=send('estimate',sale)
+  const reserve=send('reserve',{eventId:estimate})
+  const shipment=send('ship',{eventId:reserve,qty:3})
+  const invoice=send('invoice',{eventId:shipment,taxRate:825})
+  for (const tax of [41,42,41]) {
+    send('credit',{eventId:invoice,qty:1})
+    assert.equal(read().events.at(-1).tax,tax)
+  }
+  const s=statements(read(),1,'2024')
+  assert.equal(s.trial.find(a=>a.name==='Sales tax payable').balance,0)
+  assert.equal(s.profit,0)
+  assert.equal(read().items[0].qty,10)
+})
+
+test('partial supplier payments reverse independently and block premature bill reversal',t=>{
+  const {send,read,reject,billId,db}=setup(t)
+  const bill=read().events.at(-1).id
+  const a=send('pay',{billId,amount:800})
+  const b=send('pay',{billId})
+  assert.equal(read().bills[0].paid,true)
+  send('reverse',{eventId:a})
+  assert.equal(read().bills[0].balance,800)
+  reject('reverse',{eventId:bill})
+  send('reverse',{eventId:b})
+  send('reverse',{eventId:bill})
+  assert.equal(read().bills[0].balance,0)
+  verifyFinance(db)
+})

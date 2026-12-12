@@ -1,5 +1,15 @@
 # Local preview releases
 
+## 0.6.0 · Finance and period close
+
+Try [the bookkeeping walkthrough](../README.md#check-a-month-of-books). Each existing event keeps its ID and recording timestamp. Its timestamp supplies its initial UTC posting date. Legacy supplier bills default to due on their original date. Historical tax starts at zero. Review the [recovery instructions](recovery.md) before upgrading. Companies with an explicit list of modules must turn on bookkeeping to post manual entries. Statements remain readable.
+
+REA inspected the [public Business Central bank reconciliation documentation](https://learn.microsoft.com/en-us/dynamics365/business-central/bank-how-reconcile-bank-accounts-separately). Evidence `ev_27581799e7439433ae98db8c8167c235b23c95c742c044134371ea3b06a8df80` showed a statement date cutoff and outstanding unmatched entries. freeRP uses manual selection, an explicit ending balance and an exact zero difference. No bank connection was used.
+
+On fictional books a month with $1,000 opening cash, $20 in purchases, $7.50 paid to the supplier, $20 revenue plus $1.50 of sales tax, $8 cost of goods, $10 collected and $5 rent produced $997.50 cash, $1,021 assets, $14 liabilities, $1,007 equity and $7 income. February settlements left January unchanged. Chromium separately checked $935 cleared cash, $1,065 on both sides of the trial balance, period lock errors, a partial supplier payment and a taxable return. A fresh REA session confirmed the January 31 lock and the recorded reason. Evidence `ev_2aaf7fd1aa45f0b3b3f3ec149f101f2ae6234502e58d2b7f1a81b5dae04d7b2a`. Both temporary REA browsers terminated.
+
+42 automated tests passed. Rehearsed upgrades from 0.1 through 0.5 using disposable copies. Compared event identities, timestamps, journal lines, stock, lot quantities, prior warehouse movements and customer balances where present. Verified fresh backups after posting additional entries. The cash forecast is a settlement scenario. Sales tax is a manually supplied rate. An independent bookkeeper, tax specialist and pilot owner have not validated these books. Continue using fictional data only.
+
 ## 0.5.0 · Sales and collections
 
 Use [the sales example](../README.md#sell-and-collect-payment) to quote an item, reserve it, ship in parts, invoice, take payments and issue a return. Existing cash sales remain available. The new workflows use the Sales switch. Reorder suggestions now deduct reservations. Backups check reservations and customer balances against stock and the receivables journal.

@@ -92,6 +92,13 @@ dialog .stats strong { font-size:22px }
 dialog td { height:auto; padding:9px 12px }
 dialog .link { min-width:130px }
 .fields { display:grid; grid-template-columns:1fr 1fr; gap:15px }
+.journal-row { display:grid; grid-template-columns:2fr 1fr 1fr; margin:12px 0; gap:8px }
+.journal-row label { min-width:0 }
+.journal-row :is(input,select) { width:100% }
+#uncleared { margin-top:14px }
+#uncleared label { overflow-wrap:anywhere }
+#statement-view { max-width:100% }
+[role=alert] { overflow-wrap:anywhere }
 label { font-size:14px; font-weight:550 }
 .fields label:not([hidden]) { display:grid; gap:5px; min-width:0 }
 .fields input,.fields select { font-size:16px; width:100%; font-weight:400 }
@@ -150,6 +157,8 @@ form .actions { justify-content:flex-end; margin-top:20px }
   small { font-size:11px }
   .badge { font-size:12px; padding:3px 6px }
   .fields { grid-template-columns:1fr; gap:10px }
+  .journal-row { grid-template-columns:1fr 1fr }
+  .journal-row label:first-child { grid-column:1 / -1 }
   dialog { padding:15px }
   dialog header h2 { font-size:20px }
 }

@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.5.0 · Single-operator preview · [MIT license](LICENSE)**
+**0.6.0 · Single-operator preview · [MIT license](LICENSE)**
 
 All features are free, with no seat fees or license limits. Shared accounts and permissions are still in development. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -31,9 +31,9 @@ For an empty workspace, choose **Atlas Supply → Open my books → Create compa
 ## Set up purchasing
 
 1. In **Inventory → Import CSV**, download the template. Enter whole quantities, dollar prices, a unit of measure and supplier lead days. Check the preview before posting. Each batch adds up to 500 new items. Duplicates stop the whole batch. Use **Edit item** for an existing SKU. The item history keeps prior settings and reasons.
-2. In **Contacts**, add a customer or supplier. The combination of name and type identifies one contact. Terms are stored for reference. The directory also includes names from existing records.
+2. In **Contacts**, add a customer or supplier. The combination of name and type identifies one contact. Supplier terms apply to new bills. Customer terms fill in on new quotes. The directory also includes names from existing records.
 3. Open **Purchasing → Supplier quotes** to compare cost and lead time. In **New purchase order**, choose one supplier, enter the quantities and check the promised date. Use **View and print purchase orders** to print or save as PDF locally. Orders created directly from item details use the catalog price and have no promised date.
-4. Receive by line. **Match invoice** posts multiple received lines together under one invoice number. Enter zero for a line to exclude it. Use **Supplier bills** to record payments by line. Review **Overdue lines** and **Supplier performance** for dated orders.
+4. Receive by line. **Match invoice** posts multiple received lines together under one invoice number. Enter zero for a line to exclude it. Use **Supplier bills** to record full or partial payments by line. Review **Overdue lines** and **Supplier performance** for dated orders.
 
 ## Find, move and value stock
 
@@ -56,23 +56,35 @@ For an immediate cash sale, choose **Sales → New sale**. Open the entry in Cas
 5. Choose **Return goods** for one unit and enter a reason. A $5 credit memo puts the unit back and leaves $2 due to the customer. **Record refund** settles the balance. The remaining two units are still reserved until you ship or release them.
 6. Open **All sales documents and corrections** to print the settled invoice, trace the journal or correct a cash entry. To return a paid order use the invoice's **Return goods** action there. Reverse later cash entries first when needed. Each action is local. No funds move.
 
-Each quote covers one item, one bin and one lot, or one serialized unit. Invoice each shipment in full. Terms use calendar days starting on the invoice's UTC date. Amounts are before taxes. A shipment moves cost from Inventory to Shipped not invoiced. Invoicing recognizes sales, receivables and cost of goods sold. The sales CSV contains separate steps, including quotes and shipments. Use journal reports to total revenue.
+Each quote covers one item, one bin and one lot, or one serialized unit. Invoice each shipment in full. Terms use calendar days starting on the invoice posting date. Enter an optional sales tax percentage on the invoice or cash sale. A shipment moves cost from Inventory to Shipped not invoiced. Invoicing recognizes sales, receivables and cost of goods sold. The sales CSV contains separate steps, including quotes and shipments. Use journal reports to total revenue.
+
+## Check a month of books
+
+Try a new sample company. Open **Statements** and choose a completed month. If bookkeeping controls are hidden, enable them in **Company setup**. A posting date starts at today in UTC. Enter the intended date on every test entry. The app records the actual entry time separately.
+
+1. Choose **Add account** and create Rent as an expense. Under **Opening balances**, debit Cash $1,000 and credit Opening equity $1,000. Enter a reason and post. Add opening stock through Inventory to preserve its quantities and costs.
+2. Choose **Journal entry**. Debit Rent $65 and credit Cash $65. Give the entry a reference. Choose **Set budget** and enter $70 for Rent. Profit and loss should show rent $5 under budget, with a $65 net loss. Choose **View** to inspect an account's entries.
+3. Choose **Reconcile bank**, select Cash, enter a $935 ending balance, and check the two entries on the statement. The difference must be zero. Unchecked entries remain available for a future statement. View the saved match in **Bank statements**. To correct a match, undo the latest statement first.
+4. Review **Trial balance**. Debits and credits are each $1,065. The balance sheet shows $935 in assets and $935 in equity. **Who owes what** groups open bills and invoices by days overdue at period end. **Cash flow** lists movements by account and estimates cash 30 days after period end assuming all amounts due are settled. It excludes new business.
+5. Back up. Choose **Close period** and enter the last day of the month with a reason. Another posting dated that month should fail. Closing December 31 locks the calendar year. The balance sheet carries prior earnings separately. Reopening removes the whole company lock and records a reason. After corrections, close through the intended date again.
+
+**Sales tax** shows tax on customer transactions and related adjustments. Enter a single percentage per sale or invoice, with at most two decimal places. A return restores the original tax proportionally. Cash and bank entries use the built-in Cash account for sales, collections, supplier payments and freight. To move money between accounts, use a journal entry. The prototype has no bank connection, tax lookup, filing service or jurisdiction-specific rules.
 
 ## Correct a mistake
 
 Open an item's activity or select the entry number in a table. Cancel remaining units on an order, reverse a mistaken posting, or record a partial customer or supplier return. Review the amount, enter a reason and confirm. Open the original entry again to see the linked correction. A reversal retains all original records. No external payment or refund takes place.
 
-For a paid invoice reverse the payment first, then the bill. A receipt reversal reopens units for delivery. A supplier return closes those units. Both require enough unbilled quantity on the order and enough stock in the original bin and lot. FIFO also requires the original receipt layer. A reversal undoes recorded freight and requires the original cost. A return leaves freight paid and posts cost differences to variance. If part has already been returned, use a return for any remainder.
+For a partially or fully paid supplier invoice reverse all payments first, then the bill. A receipt reversal reopens units for delivery. A supplier return closes those units. Both require enough unbilled quantity on the order and enough stock in the original bin and lot. FIFO also requires the original receipt layer. A reversal undoes recorded freight and requires the original cost. A return leaves freight paid and posts cost differences to variance. If part has already been returned, use a return for any remainder.
 
-Open **Company setup** to choose purchasing, warehouse controls, sales and jobs. Turning a workflow off blocks new work and keeps history, reports and corrections. Re-enable it to finish outstanding orders.
+Open **Company setup** to choose purchasing, warehouse controls, sales, jobs and bookkeeping. Turning a workflow off blocks new work and keeps history, reports and corrections. Re-enable it to finish outstanding orders.
 
 ## Data and operating limits
 
 - The default folder is `.freerp` under your home directory. `sample.sqlite` and `books.sqlite` are separate. Keep the directory private. The server listens on IPv4 loopback. Anyone with local access can read or modify the records. There are no logins, permissions or database encryption. Do not expose the port to a network.
 - **Download data** exports all companies in the selected database as JSON. **Export CSV** exports the current view. **Purchasing → Download draft** groups replenishment suggestions by supplier. For a restorable snapshot choose **Company setup → Back up now**. Read the [backup and upgrade guide](docs/recovery.md) before upgrading.
 - Reorder when unreserved stock plus outstanding units falls below the minimum. Round the gap to target up to a full pack. All stock moves in whole units. Opening stock uses the unnamed lot. Every sale or job issue checks availability in its selected lot.
-- The journal uses integer USD cents, cash sales, exact invoice matching and full bill-line payments. Each command posts atomically. For standard costing, a receipt at a quoted price posts the difference from standard inventory cost to Purchase price variance. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
-- Use test records. There are no period locks, tax calculations or bank reconciliation. The app reads the full database into the browser. It has not been validated for live financial books or shared operation.
+- The journal uses integer USD cents, cash sales, exact invoice matching and partial or full bill-line payments. Each command posts atomically. For standard costing, a receipt at a quoted price posts the difference from standard inventory cost to Purchase price variance. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
+- Use test records. A local operator can reopen periods. The cash report lists movements without classifying operating, investing and financing activities. The app reads the full database into the browser. It has not been validated for live financial books or shared operation.
 
 ## Local API v1
 
@@ -94,7 +106,7 @@ Read `GET /api/v1/sample` or `GET /api/v1/books` with header `X-freeRP: 1`. Each
 | count | entityId, itemId, binId, qty (actual quantity), reason |
 | receive | entityId, orderId, qty. Optional freight in cents |
 | bill | entityId, orderId, ref, qty, cost |
-| pay | entityId, billId |
+| pay | entityId, billId. Optional amount in cents, defaulting to remaining balance |
 | sale | entityId, itemId, qty, party |
 | issue | entityId, itemId, qty, project |
 | lead or estimate | entityId, itemId, party, qty. Optional price and terms. An estimate can instead reference a lead with eventId |
@@ -109,7 +121,16 @@ Read `GET /api/v1/sample` or `GET /api/v1/books` with header `X-freeRP: 1`. Each
 | cancel | entityId, orderId, reason |
 | reverse | entityId, eventId, reason |
 | return | entityId, eventId, qty, reason |
-| modules | entityId, enabled (array containing any of purchasing, warehouse, sales, jobs) |
+| account | entityId, name, kind (bank, asset, liability, equity, income or expense) |
+| opening or journal | entityId, reason, lines (each with account and debit or credit in cents) |
+| reconcile | entityId, account, through, ending in cents, eventIds, reason |
+| undoReconcile | entityId, account, statementId, reason |
+| budget | entityId, account, month (YYYY-MM), amount in cents |
+| close | entityId, through (completed month end), reason |
+| reopen | entityId, reason |
+| modules | entityId, enabled (array containing any of purchasing, warehouse, sales, jobs, finance) |
+
+Event commands accept postingDate (YYYY-MM-DD), defaulting to the current UTC date. Imports open stock on the current day. Enter transactions in date order. Closed dates, future dates and dates preceding related activity are rejected. Bills and matched invoices can specify terms in days. Cash sales and invoices accept taxRate in hundredths of a percent. For 8.25% send 825.
 
 IDs, quantities and amounts are JSON integers. Send cost and price in cents. Text is limited to 120 characters. Event tags include person, department and project. Items accept optional costing (standard, fifo, average), serialized (boolean), and barcode. Receipts, sales, issues, counts and transfers accept binId, lot and serial. Bin defaults to the first location. Serialized items require a serial. Stock, bins and moves are included in state. Lot names are case-sensitive. Empty means unassigned. A purchase links its purchaseId to separate orderId values in purchaseLines. Batch import and match commands return an array of IDs. The browser uses this same interface.
 

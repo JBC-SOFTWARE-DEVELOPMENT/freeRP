@@ -31,6 +31,17 @@ test('isolated books, local request checks and stale write protection', { timeou
   const sample = await (await fetch(url + 'sample', { headers })).json()
   assert.deepEqual(sample.entities.map(c => c.name), ['Atlas Supply'])
   assert.equal(sample.items.find(i => i.sku === 'CPL-12').suggested, 7)
+  const postBooks = async fields=>{
+    const response=await fetch(url+'books',{headers})
+    return fetch(url+'books',{method:'POST',headers:{...request.headers,'If-Match':response.headers.get('etag')},
+      body:JSON.stringify({entityId:1,reason:'Test close',...fields})})
+  }
+  const entry={type:'opening',postingDate:'2024-12-31',lines:[{account:'Cash',debit:500},{account:'Opening equity',credit:500}]}
+  assert.equal((await postBooks(entry)).status,201)
+  assert.equal((await postBooks({type:'close',through:'2024-12-31'})).status,201)
+  const rejected=await postBooks(entry)
+  assert.equal(rejected.status,400)
+  assert.match(await rejected.json(),/closed/)
   const current = await fetch(url + 'books', { headers })
   request.headers['If-Match'] = current.headers.get('etag')
   request.body = JSON.stringify({ type:'modules', entityId:1, enabled:[] })

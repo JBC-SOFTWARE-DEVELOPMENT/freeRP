@@ -92,6 +92,21 @@ test('a balanced journal with a missing customer invoice fails verification',asy
   await assert.rejects(backup(dir),/receivables/)
 })
 
+test('finance backups catch missing manual entries and incorrect reconciled cash',async t=>{
+  const {dir,open}=workspace(t)
+  open('sample.sqlite')
+  const db=open('books.sqlite')
+  const entityId=post(db,{type:'entity',name:'Workshop'})
+  const id=post(db,{type:'opening',entityId,postingDate:'2024-01-01',reason:'Opening',
+    lines:[{account:'Cash',debit:500},{account:'Opening equity',credit:500}]})
+  post(db,{type:'reconcile',entityId,account:'Cash',through:'2024-01-31',ending:500,eventIds:[id],reason:'Jan'})
+  await verify(await backup(dir))
+  db.exec('UPDATE statements SET ending=1')
+  await assert.rejects(backup(dir),/reconciliation/)
+  db.exec('UPDATE statements SET ending=500; DELETE FROM lines')
+  await assert.rejects(backup(dir),/incomplete journal/)
+})
+
 test('a broken journal cannot produce a verified snapshot', async t => {
   const { dir, open } = workspace(t)
   open('books.sqlite')

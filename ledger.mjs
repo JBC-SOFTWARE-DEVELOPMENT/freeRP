@@ -6,7 +6,9 @@ import { initWarehouse, warehouseState, warehouse, location, take, incoming, rem
 
 import { initSales, sales, salesTypes, checkReservations } from './sales.mjs'
 
-export const schemaVersion = 5
+import { initFinance, finance, financeState, financeTypes, postingDay, dueDate, salesTax, returnedTax } from './finance.mjs'
+
+export const schemaVersion = 6
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -71,7 +73,7 @@ const firstSchema = `
 `
 
 export function init(db) {
-  db.exec('PRAGMA foreign_keys = ON; BEGIN IMMEDIATE')
+  db.exec('PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE')
   try {
     const version = db.prepare('PRAGMA user_version').get().user_version
     if (version === 0) db.exec(firstSchema)
@@ -97,10 +99,14 @@ export function init(db) {
       PRAGMA user_version=3`)
     if (version < 4) initWarehouse(db)
     if (version < 5) initSales(db)
+    if (version < 6) initFinance(db)
+    if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
     throw error
+  } finally {
+    db.exec('PRAGMA legacy_alter_table=OFF; PRAGMA foreign_keys=ON')
   }
 }
 
@@ -118,7 +124,7 @@ export function state(db) {
     const available = item.available + item.onOrder
     item.suggested = available < item.min ? Math.ceil((item.target - available) / item.pack) * item.pack : 0
   }
-  const bills = db.prepare('SELECT * FROM bills ORDER BY id').all()
+  const bills = db.prepare('SELECT * FROM billBalances ORDER BY id').all()
   for (const bill of bills) {
     bill.paid = Boolean(bill.paid)
     bill.voided = Boolean(bill.voided)
@@ -127,6 +133,7 @@ export function state(db) {
   for (const event of events) event.reversed = Boolean(event.reversed)
   return {
     ...moduleState(db),
+    ...financeState(db),
     ...purchaseState(db),
     ...warehouseState(db),
     sales: db.prepare('SELECT * FROM salesFlow ORDER BY id').all(),
@@ -157,7 +164,7 @@ export function post(db, command) {
   }
 }
 
-function correct(db, cmd) {
+function correct(db, cmd, journal) {
   const { type, entityId } = cmd
   const reason = text(cmd.reason, 'reason')
   const source = type === 'cancel'
@@ -179,13 +186,13 @@ function correct(db, cmd) {
       qty = integer(cmd.qty, 'return quantity', 1, 1000000)
       check(qty <= source.qty - source.returned, 'Return exceeds the remaining units on this transaction.')
     } else {
-      check(['pay', 'bill', 'receive', 'sale', 'issue'].includes(source.type), 'This transaction cannot be reversed.')
+      check(['pay', 'bill', 'receive', 'sale', 'issue','opening','journal'].includes(source.type), 'This transaction cannot be reversed.')
       check(!source.returned, 'Units have already been returned. Return only the remaining units.')
     }
     if (source.type === 'pay') {
       db.prepare('UPDATE bills SET paid = 0 WHERE id = ?').run(billId)
     } else if (source.type === 'bill') {
-      check(!db.prepare('SELECT paid FROM bills WHERE id = ?').get(billId).paid, 'Reverse the payment first.')
+      check(db.prepare('SELECT balance=qty*cost AS unpaid FROM billBalances WHERE id=?').get(billId).unpaid, 'Reverse the payments first.')
       db.prepare('UPDATE bills SET voided = 1 WHERE id = ?').run(billId)
     } else if (source.type === 'receive') {
       const { unbilled } = db.prepare('SELECT unbilled FROM orderStatus WHERE id = ?').get(orderId)
@@ -195,7 +202,8 @@ function correct(db, cmd) {
     }
   }
 
-  const amount = qty === source.qty ? source.amount : source.amount / source.qty * qty
+  const tax = type==='return' ? returnedTax(source,qty,source.returned) : source.tax
+  const amount = qty === source.qty ? source.amount : (source.amount-source.tax) / source.qty * qty + tax
   let moves = []
   let entries = db.prepare('SELECT * FROM lines WHERE eventId = ?').all(source.id)
     .map(line => [line.account, line.credit, line.debit])
@@ -213,10 +221,11 @@ function correct(db, cmd) {
     moves = restoreStock(db,source,qty)
     if (type === 'return') {
       const cost = -removed(moves)
-      entries = [['Sales',amount,0],['Cash',0,amount],['Inventory',cost,0],['Cost of goods sold',0,cost]]
+      entries = [['Sales',amount-tax,0],['Cash',0,amount],['Inventory',cost,0],['Cost of goods sold',0,cost]]
+      if (tax) entries.push(['Sales tax payable',tax,0])
     }
   }
-  return journal(db, { ...source, type, qty, amount, sourceId: source.id, reason, moves }, entries)
+  return journal(db, { ...source, type, qty, amount, tax, sourceId: source.id, reason, moves }, entries)
 }
 
 function record(db, cmd, quote, sameInvoice = false) {
@@ -228,6 +237,8 @@ function record(db, cmd, quote, sameInvoice = false) {
   check(db.prepare('SELECT id FROM entities WHERE id = ?').get(integer(entityId, 'company')), 'Unknown company.')
   if (type === 'modules') return configure(db, cmd)
   checkEnabled(db, cmd)
+  const journal = (db,event,entries,created)=>writeJournal(db,event,entries,created,cmd.postingDate)
+  if (financeTypes.includes(type)) return finance(db,cmd,journal)
   if (salesTypes.includes(type)) return sales(db,cmd,journal)
   if (['bin','transfer','count'].includes(type)) return warehouse(db,cmd,journal)
   const created = new Date().toISOString()
@@ -245,9 +256,10 @@ function record(db, cmd, quote, sameInvoice = false) {
     return cmd.items.map(row => record(db, { ...row, type:'item', entityId }))
   }
   if (['purchase','quote','match'].includes(type)) return purchase(db,cmd,record)
-  if (['cancel', 'reverse', 'return'].includes(type)) return correct(db, cmd)
+  if (['cancel', 'reverse', 'return'].includes(type)) return correct(db, cmd, journal)
   const lot = text(cmd.lot === undefined ? '' : cmd.lot, 'lot', false)
   check(!lot || ['receive', 'sale', 'issue'].includes(type), 'This transaction does not use a lot.')
+  let tax = 0, taxRate = 0
   let itemId, qty, amount, party = '', orderId = null, billId = null, moves = []
   const entries = []
   const pair = (debit, credit, cents) => {
@@ -302,7 +314,11 @@ function record(db, cmd, quote, sameInvoice = false) {
       if (type === 'sale') {
         party = text(cmd.party, 'customer')
         amount = qty * item.price
-        pair('Cash', 'Sales', amount)
+        taxRate = cmd.taxRate ?? 0
+        tax = salesTax(amount,taxRate)
+        entries.push(['Cash',amount+tax,0],['Sales',0,amount])
+        if (tax) entries.push(['Sales tax payable',0,tax])
+        amount += tax
         pair('Cost of goods sold', 'Inventory', removed(moves))
       } else {
         pair('Job costs', 'Inventory', amount)
@@ -312,12 +328,14 @@ function record(db, cmd, quote, sameInvoice = false) {
     check(['receive', 'bill', 'pay'].includes(type), 'Unknown transaction type.')
     if (type === 'pay') {
       billId = integer(cmd.billId, 'bill')
-      const bill = db.prepare('SELECT * FROM bills WHERE id = ? AND entityId = ?').get(billId, entityId)
+      const bill = db.prepare('SELECT * FROM billBalances WHERE id = ? AND entityId = ?').get(billId, entityId)
       check(bill, 'Unknown bill for this company.')
       check(!bill.voided, 'This bill was reversed.')
       check(!bill.paid, 'This bill was already paid.')
       orderId = bill.orderId
       qty = bill.qty
+      amount = integer(cmd.amount ?? bill.balance,'payment in cents',1,bill.balance)
+      db.prepare('UPDATE bills SET paid=? WHERE id=?').run(Number(amount===bill.balance),billId)
     } else {
       orderId = integer(cmd.orderId, 'order')
     }
@@ -327,7 +345,7 @@ function record(db, cmd, quote, sameInvoice = false) {
     check(order, 'Unknown order for this company.')
     itemId = order.itemId
     party = order.supplier
-    amount = qty * order.cost
+    if (type!=='pay') amount = qty * order.cost
     if (type === 'receive') {
       check(qty <= order.open, 'Quantity exceeds the remaining units on this order.')
       db.prepare('UPDATE orders SET received = received + ? WHERE id = ?').run(qty, orderId)
@@ -346,15 +364,17 @@ function record(db, cmd, quote, sameInvoice = false) {
         WHERE b.entityId = ? AND NOT b.voided AND e.party = ? COLLATE NOCASE AND b.ref = ?`).get(entityId, party, ref),
         'That invoice reference already exists for this supplier.')
       check(qty <= order.unbilled, 'Quantity exceeds the units received and still unbilled.')
-      billId = db.prepare('INSERT INTO bills(entityId,orderId,ref,qty,cost,created) VALUES (?,?,?,?,?,?)')
-        .run(entityId, orderId, ref, qty, order.cost, created).lastInsertRowid
+      const terms = db.prepare("SELECT terms FROM contacts WHERE entityId=? AND kind='supplier' AND name=? ORDER BY id DESC LIMIT 1")
+        .get(entityId,party)?.terms ?? 0
+      const due = dueDate(cmd.postingDate ?? created.slice(0,10),integer(cmd.terms ?? terms,'payment terms',0,3650))
+      billId = db.prepare('INSERT INTO bills(entityId,orderId,ref,qty,cost,created,due) VALUES (?,?,?,?,?,?,?)')
+        .run(entityId, orderId, ref, qty, order.cost, created,due).lastInsertRowid
       pair('Received not billed', 'Accounts payable', amount)
     } else {
-      db.prepare('UPDATE bills SET paid = 1 WHERE id = ?').run(billId)
       pair('Accounts payable', 'Cash', amount)
     }
   }
-  const eventId = journal(db, { entityId, type, itemId, orderId, billId, qty, amount, party, lot, moves,
+  const eventId = journal(db, { entityId, type, itemId, orderId, billId, qty, amount, party, lot, moves, tax, taxRate,
     person: text(person, 'person', false), department: text(department, 'department', false),
     project: text(project, 'project', type === 'issue') }, entries, created)
   if (type === 'item') return itemId
@@ -363,12 +383,13 @@ function record(db, cmd, quote, sameInvoice = false) {
   return eventId
 }
 
-function journal(db, event, entries, created = new Date().toISOString()) {
+function writeJournal(db, event, entries, created = new Date().toISOString(), requested) {
+  const postingDate = postingDay(db,event,requested ?? created.slice(0,10))
   const { entityId, type, itemId, orderId, billId, qty, amount, party, person, department, project, lot,
     sourceId = null, reason = '' } = event
-  const eventId = db.prepare(`INSERT INTO events(entityId,type,itemId,orderId,billId,qty,amount,party,person,department,project,lot,created,sourceId,reason)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(entityId, type, itemId, orderId, billId, qty, amount, party,
-    person, department, project, lot, created, sourceId, reason).lastInsertRowid
+  const eventId = db.prepare(`INSERT INTO events(entityId,type,itemId,orderId,billId,qty,amount,party,person,department,project,lot,created,sourceId,reason,postingDate,tax,taxRate)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(entityId, type, itemId, orderId, billId, qty, amount, party,
+    person, department, project, lot, created, sourceId, reason, postingDate,event.tax ?? 0,event.taxRate ?? 0).lastInsertRowid
   const moves = event.moves ?? []
   const move = db.prepare('INSERT INTO moves(eventId,itemId,binId,lot,serial,layer,qty,value) VALUES (?,?,?,?,?,?,?,?)')
   for (const m of moves) move.run(eventId,itemId,m.binId,lot,m.serial,m.layer ?? eventId,m.qty,m.value)

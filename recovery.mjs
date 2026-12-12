@@ -7,6 +7,7 @@ import { DatabaseSync, backup as snapshot } from 'node:sqlite'
 import { schemaVersion } from './ledger.mjs'
 import { verifyStock } from './warehouse.mjs'
 import { verifySales } from './sales.mjs'
+import { verifyFinance } from './finance.mjs'
 
 const files = ['books.sqlite', 'sample.sqlite']
 const incomplete = '.restore-in-progress'
@@ -28,6 +29,7 @@ function inspect(path, full) {
     }
     if (full && version >= 4) verifyStock(db)
     if (full && version >= 5) verifySales(db)
+    if (full && version >= 6) verifyFinance(db)
     return version
   } finally {
     db.close()

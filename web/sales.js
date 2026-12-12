@@ -26,7 +26,7 @@ export function salesDesk({data,entityId,company,items,directory,btn,table,esc,o
     const history = [], csv = []
     for (const r of records) {
       if (!match(r.description,r.party,r.id,title(r),r.project,r.lot,r.serial,r.due,r.reason)) continue
-      csv.push([r.id,r.created.slice(0,10),salesLabels[r.type],r.party,r.description,r.lot,r.qty,money(r.amount),
+      csv.push([r.id,r.postingDate,salesLabels[r.type],r.party,r.description,r.lot,r.qty,money(r.amount),
         r.person,r.department,r.reason,r.due,r.type==='invoice'?money(r.balance):'',r.sourceId ?? ''])
       const active = r.remaining>0
       const buttons = (...types)=>types.map(t=>btn(t,actions[t],r.id)).join('')
@@ -67,11 +67,12 @@ export function salesDesk({data,entityId,company,items,directory,btn,table,esc,o
     const refs = [r.binId && binName(r.binId),r.lot && 'Lot '+r.lot,r.serial && 'Serial '+r.serial].filter(Boolean)
     const cash = ['collect','refund','undoCash'].includes(r.type)
     const next = records.filter(d=>d.sourceId===r.id)
-    dialog(name,`<article class="proc-paper"><h2>${esc(company(entityId))}</h2><h3>${name} #${r.id} · ${r.created.slice(0,10)}</h3>
+    dialog(name,`<article class="proc-paper"><h2>${esc(company(entityId))}</h2><h3>${name} #${r.id} · ${r.postingDate}</h3>
       <p>${esc(r.party)}${r.sourceId ? ' · From entry '+r.sourceId:''}</p>
       ${refs.length?'<p>'+esc(refs.join(' · '))+'</p>':''}
       ${cash?'':table(['Item','#Units','Unit',...(pick||pack?[]:['#Price'])],
         [[esc(i.sku+' · '+r.description),pick?r.remaining:r.qty,esc(i.unit),...(pick||pack?[]:[money(r.price)])]])}
+      ${r.tax?'<p>Sales tax · '+money(r.tax)+'</p>':''}
       ${pick || pack?'':'<h3>Amount · USD '+money(r.amount)+'</h3>'}
       ${r.due?'<p>Due '+r.due+' · '+(r.balance<0?'Refund owed ':'Balance ')+money(Math.abs(r.balance))+'</p>':''}
       ${r.type==='estimate'?'<p>Payment due in '+r.terms+' days from invoice.</p>':''}
@@ -105,6 +106,7 @@ export function salesDesk({data,entityId,company,items,directory,btn,table,esc,o
       fields += select('place','Reserve from',choices.map(s=>option(stock.indexOf(s),
         [binName(s.binId),s.lot,s.serial,(s.qty-s.reserved)+' free'].filter(Boolean).join(' · '))).join(''))
     }
+    if (type==='invoice') fields+=number('taxRate','Sales tax (%)',0,0,0.01)
     if (type==='ship' || type==='credit') fields+=number('qty',type==='ship'?'Units to ship':'Returned units',type==='ship'?r.remaining:1)
     if (type==='collect' || type==='refund') fields+=dollars('amount','Amount ($)',(Math.abs(r.balance)/100).toFixed(2))
     if (['release','decline','unship','undoCash','credit'].includes(type)) fields+=input('reason','Reason')
@@ -124,7 +126,10 @@ export function salesDesk({data,entityId,company,items,directory,btn,table,esc,o
     form.oninput=()=>{
       const qty = +(f.qty?.value ?? (type==='release'?r.remaining:r?.qty))
       const total = f.amount ? Math.round(+f.amount.value*100) : type==='undoCash'?r.amount:qty*(r?.price ?? Math.round(+f.price.value*100))
-      document.querySelector('#preview').textContent = (qty?qty+' units · ':'')+money(total)
+      const tax = f.taxRate ? Math.round(total*Math.round(+f.taxRate.value*100)/10000) :
+        type==='credit' && qty>0 && Number.isSafeInteger(qty) ?
+          Math.round(r.tax*(r.qty-r.remaining+qty)/r.qty)-Math.round(r.tax*(r.qty-r.remaining)/r.qty) : 0
+      document.querySelector('#preview').textContent = (qty?qty+' units · ':'')+money(total+tax)+(tax?' including '+money(tax)+' tax':'')
     }
     if (start) f.itemId.onchange()
     else form.oninput()

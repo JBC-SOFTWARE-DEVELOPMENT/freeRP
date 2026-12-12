@@ -44,7 +44,7 @@ export function purchase(db, cmd, record) {
       selected.add(orderId)
       // Only the first line needs to check the supplier reference. All lines share one atomic invoice.
       return record(db,{type:'bill',entityId,orderId,ref:cmd.ref,cost:line.cost,qty:line.qty,
-        ...original,person},undefined,selected.size > 1)
+        ...original,person,postingDate:cmd.postingDate,terms:cmd.terms},undefined,selected.size > 1)
     })
   }
   const item = db.prepare('SELECT supplier FROM items WHERE entityId = ? AND id = ?')
@@ -82,7 +82,7 @@ export function purchase(db, cmd, record) {
         .run(entityId, supplier, promised, created).lastInsertRowid
     }
     check(vendor.toLowerCase() === supplier.toLowerCase(), 'Use one supplier per purchase order.')
-    const orderId = record(db, { type: 'order', entityId, itemId, qty: line.qty, person, department, project }, quote)
+    const orderId = record(db, { type: 'order', entityId, itemId, qty: line.qty, person, department, project, postingDate:cmd.postingDate }, quote)
     link.run(purchaseId, orderId, quote?.id ?? null)
   }
   return purchaseId
