@@ -1,0 +1,56 @@
+# freeRP
+
+A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
+
+**0.1.0 · Single-operator pilot · [MIT license](LICENSE)**
+
+## Run it
+
+Use Node.js 24.2 or newer. Tested on Windows with Node 26.13.1. There are no npm packages to install or external services to configure.
+
+```sh
+node server.mjs
+```
+
+Open [freeRP on this computer](http://127.0.0.1:4317/). Stop the server with Ctrl+C. Run `node --test` to check the ledger and API. The optional `PORT` and `FREERP_HOME` environment variables change the port and database folder.
+
+## Try one transaction
+
+On first use, Atlas Supply has twelve fictional items. The sample keeps your changes.
+
+1. Open **Inventory → Low stock → Brass coupling**. Three units are on hand, below the minimum of five. **Create order** suggests seven to bring expected stock to ten. Enter a project if you want to follow its costs.
+2. In **Purchasing**, receive three units on the new order. Enter a lot such as `A1`. Four units remain open. The draft no longer suggests another purchase.
+3. Select **Bill** on the order. Try seven units, then three at $10. Both fail the match. Enter an invoice reference and post three at $8. In **Supplier bills**, record the $24 payment. These are local records. No email, order or payment is sent.
+4. Open **Inventory → Brass coupling → Activity → Receipt**. See stock move from three to six and inspect both sides of the $24 posting.
+5. Issue two units from lot A1 to a job. In **Reports**, group by project to see the $16 material cost. Export the filtered result to CSV.
+
+For an empty workspace, choose **Atlas Supply → Open my books → Create company**. On a small screen, open **Menu** first. **New company** adds a company to the selected database. **Try sample data** switches back.
+
+## Data and operating limits
+
+- The default folder is `.freerp` under your home directory. `sample.sqlite` and `books.sqlite` are separate. Keep the directory private. The server listens on IPv4 loopback. Anyone with local access can read or modify the records. There are no logins, permissions or database encryption. Do not expose the port to a network.
+- **Download data** exports the current database, including every company, as JSON. **Export CSV** exports the current view. **Purchasing → Download draft** groups replenishment suggestions by supplier. The JSON files have no restore command. To back up, stop the server and copy the entire database folder. To check a copy, start freeRP with `FREERP_HOME` pointing at the copied folder.
+- Reorder when on-hand plus outstanding units falls below the minimum. Round the gap to target up to a full pack. All stock moves in whole units at fixed cost. Opening stock uses the unnamed lot. Every sale or job issue checks availability in its selected lot.
+- The journal uses integer USD cents, cash sales, exact invoice matching and full bill payments. Each command posts atomically. One order holds one SKU. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
+- Use test records. There are no reversals, returns, order cancellations, period locks, tax calculations or bank reconciliation. The app reads the full database into the browser. It has not been validated for live financial books or shared operation.
+
+## Local API v1
+
+Read `GET /api/v1/sample` or `GET /api/v1/books` with header `X-freeRP: 1`. Each returns entities, items, lots, orders, bills, events and journal lines. Send a single JSON command to the same URL with `POST`, `X-freeRP: 1`, `Content-Type: application/json` and `If-Match` set to the ETag from that database’s latest GET. A successful post returns HTTP 201 and an ID. A 400 indicates invalid input. After a 409, reload and review the records before retrying.
+
+| type | Required fields in addition to type |
+|---|---|
+| entity | name |
+| item | entityId, sku, name, supplier, qty, min, target, pack, cost, price |
+| order | entityId, itemId, qty |
+| receive | entityId, orderId, qty |
+| bill | entityId, orderId, ref, qty, cost |
+| pay | entityId, billId |
+| sale | entityId, itemId, qty, party |
+| issue | entityId, itemId, qty, project |
+
+IDs, quantities and amounts are JSON integers. Send cost and price in cents. Text is limited to 120 characters. Event tags include person, department and project. Receipts, sales and issues also accept lot. Lot names are case-sensitive. Empty means unassigned. The browser uses this same interface.
+
+## Research and contributions
+
+See the [positive workflow comparison](docs/strengths.md) and [implementation and evidence record](docs/evidence.md). The reorder rule builds on the ClearCounter pilot. The application is an independent implementation. To contribute, include a small reproducible example with fictional records, add a test for any posting change and run `npm test`. Keep private databases and exports out of source control.
