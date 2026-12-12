@@ -5,13 +5,16 @@ import { init, post, state } from './ledger.mjs'
 import { demandPlan, supplierPerformance } from './web/procurement.js'
 
 test('lead time estimate nets returns and inbound units, excludes old or reversed issues and rounds packs',()=>{
-  const item = {id:1,pack:5,qty:2,onOrder:4,leadDays:8}
+  const item = {id:1,pack:5,qty:5,available:2,onOrder:4,leadDays:8}
   const sale = {itemId:1,created:'2026-12-10',qty:26,returned:2,type:'sale'}
   const events = [sale,{...sale,type:'issue',qty:5,returned:0},{...sale,reversed:true},
     {...sale,created:'2026-11-10'},{...sale,type:'transfer'}]
   const now = Date.parse('2026-12-12')
   assert.deepEqual(demandPlan([item],events,now,7),[{item,used:29,demand:8,safety:7,buy:10}])
   assert.equal(demandPlan([item],events,now,0)[0].buy,5)
+  const shipped=[{...sale,id:3,type:'ship',returned:0},{...sale,id:4,type:'ship',returned:0},
+    {type:'unship',sourceId:4},{type:'invoice',sourceId:3,id:6},{type:'credit',sourceId:6,qty:5}]
+  assert.equal(demandPlan([item],shipped,now,7)[0].used,21)
   assert.equal(demandPlan([{...item,onOrder:20}],events,now,7)[0].buy,0)
 })
 

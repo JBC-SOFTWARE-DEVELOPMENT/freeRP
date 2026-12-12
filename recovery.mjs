@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { DatabaseSync, backup as snapshot } from 'node:sqlite'
 import { schemaVersion } from './ledger.mjs'
 import { verifyStock } from './warehouse.mjs'
+import { verifySales } from './sales.mjs'
 
 const files = ['books.sqlite', 'sample.sqlite']
 const incomplete = '.restore-in-progress'
@@ -26,6 +27,7 @@ function inspect(path, full) {
       throw new Error('Database integrity, reference or journal balance check failed.')
     }
     if (full && version >= 4) verifyStock(db)
+    if (full && version >= 5) verifySales(db)
     return version
   } finally {
     db.close()

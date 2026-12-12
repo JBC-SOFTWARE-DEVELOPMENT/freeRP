@@ -29,17 +29,25 @@ export function supplierPerformance(documents,events,today) {
 
 export function demandPlan(items, events, now, bufferDays) {
   const recent = new Map()
+  const unshipped = new Set(events.filter(e=>e.type==='unship').map(e=>e.sourceId))
+  const invoices = new Map(events.filter(e=>e.type==='invoice').map(e=>[e.id,e.sourceId]))
+  const returns = new Map()
   for (const e of events) {
-    if (e.reversed || !['sale','issue'].includes(e.type)) continue
+    if (e.type !== 'credit') continue
+    const id = invoices.get(e.sourceId)
+    returns.set(id,(returns.get(id) ?? 0)+e.qty)
+  }
+  for (const e of events) {
+    if (e.reversed || unshipped.has(e.id) || !['sale','issue','ship'].includes(e.type)) continue
     const age = now-Date.parse(e.created)
     if (age < 0 || age >= 30*86400000) continue
-    recent.set(e.itemId,(recent.get(e.itemId) ?? 0)+e.qty-e.returned)
+    recent.set(e.itemId,(recent.get(e.itemId) ?? 0)+e.qty-e.returned-(returns.get(e.id) ?? 0))
   }
   return items.map(i => {
     const used = recent.get(i.id) ?? 0
     const demand = Math.ceil(used*i.leadDays/30)
     const safety = Math.ceil(used*bufferDays/30)
-    const gap = Math.max(0,demand+safety-i.qty-i.onOrder)
+    const gap = Math.max(0,demand+safety-i.available-i.onOrder)
     return {item:i,used,demand,safety,buy:Math.ceil(gap/i.pack)*i.pack}
   }).filter(r=>r.used).sort((a,b)=>b.buy-a.buy)
 }
@@ -92,8 +100,8 @@ export function procurement({data,entityId,items,orders,btn,esc,money,table,dial
       return
     }
     const plan = demandPlan(items,data.events.filter(scoped),Date.now(),days)
-    area.innerHTML = table(['Item','#Used in 30 days','#Lead days','#Expected use','#Safety stock','#On hand','#Incoming','#Buy'],
-      plan.map(({item:i,used,demand,safety,buy})=>[esc(i.name),used,i.leadDays,demand,safety,i.qty,i.onOrder,buy]),
+    area.innerHTML = table(['Item','#Used in 30 days','#Lead days','#Expected use','#Safety stock','#Free','#Incoming','#Buy'],
+      plan.map(({item:i,used,demand,safety,buy})=>[esc(i.name),used,i.leadDays,demand,safety,i.available,i.onOrder,buy]),
       'Record sales or job issues to see an estimate.') +
       '<p>Buy covers the estimated shortage in full packs. This estimate assumes incoming stock arrives in time. It leaves reorder settings unchanged.</p>'
   }

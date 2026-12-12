@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.4.0 · Single-operator preview · [MIT license](LICENSE)**
+**0.5.0 · Single-operator preview · [MIT license](LICENSE)**
 
 All features are free, with no seat fees or license limits. Shared accounts and permissions are still in development. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -45,6 +45,19 @@ For an empty workspace, choose **Atlas Supply → Open my books → Create compa
 
 Choose a costing method when creating an item. This choice stays fixed. Standard keeps the catalog unit cost and posts price and freight differences to Purchase price variance. FIFO uses the oldest available receipt first. Moving average pools remaining value. Both actual-cost methods work within the selected bin, lot and serial. They include freight recorded as paid in cash on that receipt. Fractional cents round on withdrawal and the last units take the remainder. The inventory list shows average carrying cost when stock is available. Item details show the catalog cost.
 
+## Sell and collect payment
+
+For an immediate cash sale, choose **Sales → New sale**. Open the entry in Cash sales for a printable receipt. To sell on terms, try this example in the sample company.
+
+1. Open **Sales → Add opportunity**. Choose Ball bearing 6204, enter five units at $5 and set terms to 30 days. Save, then **Make quote**. You can also start with **New quote**.
+2. Choose **Reserve stock** and select the bin. The order holds five units. Open the sales order number for a picking list. You can release unshipped units if the customer cancels.
+3. Choose **Ship** and enter three. Open the shipment for a packing slip. Two units remain reserved. Undo an incorrect shipment before invoicing.
+4. Select **Invoice**. The three shipped units create a $15 invoice. Record a $12 payment. The customer owes $3.
+5. Choose **Return goods** for one unit and enter a reason. A $5 credit memo puts the unit back and leaves $2 due to the customer. **Record refund** settles the balance. The remaining two units are still reserved until you ship or release them.
+6. Open **All sales documents and corrections** to print the settled invoice, trace the journal or correct a cash entry. To return a paid order use the invoice's **Return goods** action there. Reverse later cash entries first when needed. Each action is local. No funds move.
+
+Each quote covers one item, one bin and one lot, or one serialized unit. Invoice each shipment in full. Terms use calendar days starting on the invoice's UTC date. Amounts are before taxes. A shipment moves cost from Inventory to Shipped not invoiced. Invoicing recognizes sales, receivables and cost of goods sold. The sales CSV contains separate steps, including quotes and shipments. Use journal reports to total revenue.
+
 ## Correct a mistake
 
 Open an item's activity or select the entry number in a table. Cancel remaining units on an order, reverse a mistaken posting, or record a partial customer or supplier return. Review the amount, enter a reason and confirm. Open the original entry again to see the linked correction. A reversal retains all original records. No external payment or refund takes place.
@@ -57,7 +70,7 @@ Open **Company setup** to choose purchasing, warehouse controls, sales and jobs.
 
 - The default folder is `.freerp` under your home directory. `sample.sqlite` and `books.sqlite` are separate. Keep the directory private. The server listens on IPv4 loopback. Anyone with local access can read or modify the records. There are no logins, permissions or database encryption. Do not expose the port to a network.
 - **Download data** exports all companies in the selected database as JSON. **Export CSV** exports the current view. **Purchasing → Download draft** groups replenishment suggestions by supplier. For a restorable snapshot choose **Company setup → Back up now**. Read the [backup and upgrade guide](docs/recovery.md) before upgrading.
-- Reorder when on-hand plus outstanding units falls below the minimum. Round the gap to target up to a full pack. All stock moves in whole units. Opening stock uses the unnamed lot. Every sale or job issue checks availability in its selected lot.
+- Reorder when unreserved stock plus outstanding units falls below the minimum. Round the gap to target up to a full pack. All stock moves in whole units. Opening stock uses the unnamed lot. Every sale or job issue checks availability in its selected lot.
 - The journal uses integer USD cents, cash sales, exact invoice matching and full bill-line payments. Each command posts atomically. For standard costing, a receipt at a quoted price posts the difference from standard inventory cost to Purchase price variance. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
 - Use test records. There are no period locks, tax calculations or bank reconciliation. The app reads the full database into the browser. It has not been validated for live financial books or shared operation.
 
@@ -84,6 +97,15 @@ Read `GET /api/v1/sample` or `GET /api/v1/books` with header `X-freeRP: 1`. Each
 | pay | entityId, billId |
 | sale | entityId, itemId, qty, party |
 | issue | entityId, itemId, qty, project |
+| lead or estimate | entityId, itemId, party, qty. Optional price and terms. An estimate can instead reference a lead with eventId |
+| reserve | entityId, eventId of quote, binId, lot and serial as applicable |
+| decline or release | entityId, eventId, reason |
+| ship | entityId, eventId of reservation, qty |
+| unship | entityId, eventId of uninvoiced shipment, reason |
+| invoice | entityId, eventId of shipment |
+| collect or refund | entityId, eventId of invoice, amount in cents |
+| credit | entityId, eventId of invoice, qty, reason |
+| undoCash | entityId, eventId of collection or refund, reason |
 | cancel | entityId, orderId, reason |
 | reverse | entityId, eventId, reason |
 | return | entityId, eventId, qty, reason |

@@ -1,7 +1,9 @@
+import { salesTypes } from './sales.mjs'
+
 const workflows = {
   purchasing: ['order','receive','bill','pay','purchase','quote','match'],
   warehouse: ['bin','transfer','count'],
-  sales: ['sale'],
+  sales: ['sale',...salesTypes],
   jobs: ['issue']
 }
 

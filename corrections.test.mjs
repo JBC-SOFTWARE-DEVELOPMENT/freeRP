@@ -135,6 +135,7 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
   // Recreate the 0.1 schema around the same posted documents.
   db.exec(`
     DROP VIEW lots; DROP VIEW history; DROP VIEW orderStatus;
+    DROP VIEW reservations; DROP VIEW salesFlow; DROP TABLE salesDetails;
     DROP VIEW layers; DROP TABLE moves; DROP TRIGGER defaultBin; DROP TABLE bins;
     DROP INDEX itemCodes; ALTER TABLE items DROP COLUMN barcode;
     ALTER TABLE items DROP COLUMN costing; ALTER TABLE items DROP COLUMN serialized;

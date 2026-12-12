@@ -4,7 +4,9 @@ import { check, text, integer } from './validation.mjs'
 
 import { initWarehouse, warehouseState, warehouse, location, take, incoming, removed, restoreStock } from './warehouse.mjs'
 
-export const schemaVersion = 4
+import { initSales, sales, salesTypes, checkReservations } from './sales.mjs'
+
+export const schemaVersion = 5
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -94,6 +96,7 @@ export function init(db) {
       INSERT INTO revision VALUES (hex(randomblob(16)));
       PRAGMA user_version=3`)
     if (version < 4) initWarehouse(db)
+    if (version < 5) initSales(db)
     db.exec('COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
@@ -105,12 +108,14 @@ export function state(db) {
   const items = db.prepare(`
     SELECT i.*, coalesce((SELECT sum(qty) FROM lots WHERE itemId = i.id), 0) AS qty,
       coalesce((SELECT sum(value) FROM moves WHERE itemId=i.id),0) AS value,
+      coalesce((SELECT sum(qty) FROM reservations WHERE itemId=i.id),0) AS reserved,
       coalesce(sum(o.open), 0) AS onOrder
     FROM items i LEFT JOIN orderStatus o ON o.itemId = i.id
     GROUP BY i.id ORDER BY i.id
   `).all()
   for (const item of items) {
-    const available = item.qty + item.onOrder
+    item.available = item.qty - item.reserved
+    const available = item.available + item.onOrder
     item.suggested = available < item.min ? Math.ceil((item.target - available) / item.pack) * item.pack : 0
   }
   const bills = db.prepare('SELECT * FROM bills ORDER BY id').all()
@@ -124,6 +129,7 @@ export function state(db) {
     ...moduleState(db),
     ...purchaseState(db),
     ...warehouseState(db),
+    sales: db.prepare('SELECT * FROM salesFlow ORDER BY id').all(),
     contacts: db.prepare('SELECT * FROM contacts ORDER BY id').all(),
     changes: db.prepare('SELECT * FROM changes ORDER BY id').all().map(r => ({...r,previous:JSON.parse(r.previous)})),
     entities: db.prepare('SELECT * FROM entities ORDER BY id').all(),
@@ -222,6 +228,7 @@ function record(db, cmd, quote, sameInvoice = false) {
   check(db.prepare('SELECT id FROM entities WHERE id = ?').get(integer(entityId, 'company')), 'Unknown company.')
   if (type === 'modules') return configure(db, cmd)
   checkEnabled(db, cmd)
+  if (salesTypes.includes(type)) return sales(db,cmd,journal)
   if (['bin','transfer','count'].includes(type)) return warehouse(db,cmd,journal)
   const created = new Date().toISOString()
   if (type === 'contact') {
@@ -365,6 +372,7 @@ function journal(db, event, entries, created = new Date().toISOString()) {
   const moves = event.moves ?? []
   const move = db.prepare('INSERT INTO moves(eventId,itemId,binId,lot,serial,layer,qty,value) VALUES (?,?,?,?,?,?,?,?)')
   for (const m of moves) move.run(eventId,itemId,m.binId,lot,m.serial,m.layer ?? eventId,m.qty,m.value)
+  if (moves.some(m=>m.qty<0)) checkReservations(db,itemId)
   check(entries.reduce((sum,[,d,c]) => sum+d-c,0) === 0, 'Journal does not balance.')
   check(entries.reduce((n,[a,d,c]) => a === 'Inventory' ? n+d-c : n,0) === -removed(moves),
     'Stock value must match the inventory journal.')

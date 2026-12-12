@@ -1,3 +1,4 @@
+import { salesDesk, salesLabels } from './sales.js'
 import { procurement } from './procurement.js'
 import { importCatalog, catalogCommand } from './import.js'
 
@@ -6,7 +7,7 @@ const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
 const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', jobs: 'Jobs', contacts:'Contacts',
   warehouse:'Warehouse', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
-const labels = { import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
+const labels = { ...salesLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
 const paths = {
@@ -44,7 +45,7 @@ const option = (value, label, selected) => `<option value="${esc(value)}" ${sele
 let mode = localStorage.getItem('mode') === 'books' ? 'books' : 'sample'
 let entityId = Number(localStorage.getItem('company-' + mode))
 let page = 'inventory', filter = 'All items', query = '', group = 'account', all = false
-let data, version, items, orders, bills, events, csv, timer, buying, lineNumbers, directory
+let data, version, items, orders, bills, events, csv, timer, buying, selling, lineNumbers, directory
 const item = id => data.items.find(i => i.id === id)
 const order = id => orders.find(o => o.id === id)
 const company = id => data.entities.find(c => c.id === id)?.name
@@ -83,7 +84,7 @@ function render() {
   for (const i of items) include('supplier',i.supplier)
   for (const q of data.quotes.filter(scoped)) include('supplier',q.supplier)
   for (const e of events) {
-    if (e.type === 'sale') include('customer',e.party)
+    if (e.type === 'sale' || Object.hasOwn(salesLabels,e.type)) include('customer',e.party)
     if (e.type === 'order') include('supplier',e.party)
   }
   for (const c of data.contacts.filter(scoped)) include(c.kind,c.name,c)
@@ -173,15 +174,15 @@ function warehouse() {
 
 function warehouseRows() {
   const rows = []
-  csv = [['Warehouse','Bin','SKU','Item','Lot','Serial','Barcode','Units','Unit','Value','Method']]
+  csv = [['Warehouse','Bin','SKU','Item','Lot','Serial','Barcode','Units','Unit','Value','Method','Reserved']]
   data.stock.forEach((s,n) => {
     const i = item(s.itemId)
     if (i.entityId !== entityId || !match(i.sku,i.name,i.barcode,s.lot,s.serial,binName(s.binId))) return
     const b = data.bins.find(b=>b.id===s.binId)
     const detail = [binName(s.binId),s.lot && 'Lot '+s.lot,s.serial && 'Serial '+s.serial,money(s.value)].filter(Boolean)
     rows.push([btn('detail',sub(i.name,i.sku),i.id,'link')+'<small class="bin-note">'+esc(detail.join(' · '))+'</small>',
-      esc(binName(s.binId)),esc(s.lot),esc(s.serial),s.qty+' '+esc(i.unit),money(s.value),btn('count','Count',n+1)+(bins().length>1 ? btn('transfer','Move',n+1) : '')])
-    csv.push([b.warehouse,b.name,i.sku,i.name,s.lot,s.serial,i.barcode,s.qty,i.unit,s.value/100,i.costing])
+      esc(binName(s.binId)),esc(s.lot),esc(s.serial),s.qty+' '+esc(i.unit)+(s.reserved?'<small>'+s.reserved+' reserved</small>':''),money(s.value),btn('count','Count',n+1)+(bins().length>1 ? btn('transfer','Move',n+1) : '')])
+    csv.push([b.warehouse,b.name,i.sku,i.name,s.lot,s.serial,i.barcode,s.qty,i.unit,s.value/100,i.costing,s.reserved])
   })
   $('#results').innerHTML = table(['Item','Location','Lot','Serial','#On hand','#Value',''],rows,'No stock matches. Receive an order or record a count.') +
     (bins().length===1 ? '<p>Add a second bin to move stock. Use a new warehouse name to open another location.</p>' : '')
@@ -242,8 +243,8 @@ function inventoryRows() {
     match(i.name,i.sku,i.supplier,i.barcode))
   const status = i => low(i) ? ['Low stock','orange'] : incoming(i) ? ['On order','blue'] :
     i.qty ? ['In stock','green'] : ['Out of stock','orange']
-  csv = [['Item','SKU','Supplier','On hand','Reorder at','Target','Pack','Unit cost','Price','Status','On order','Suggested','Unit','Lead days','Barcode','Costing','Serialized','Stock value'],
-    ...visible.map(i => [i.name,i.sku,i.supplier,i.qty,i.min,i.target,i.pack,(i.cost/100).toFixed(2),(i.price/100).toFixed(2),status(i)[0],i.onOrder,i.suggested,i.unit,i.leadDays,i.barcode,i.costing,i.serialized,i.value/100])]
+  csv = [['Item','SKU','Supplier','On hand','Reorder at','Target','Pack','Unit cost','Price','Status','On order','Suggested','Unit','Lead days','Barcode','Costing','Serialized','Stock value','Reserved','Available'],
+    ...visible.map(i => [i.name,i.sku,i.supplier,i.qty,i.min,i.target,i.pack,(i.cost/100).toFixed(2),(i.price/100).toFixed(2),status(i)[0],i.onOrder,i.suggested,i.unit,i.leadDays,i.barcode,i.costing,i.serialized,i.value/100,i.reserved,i.available])]
   $('#results').innerHTML = table(['Item','Supplier','#On hand','#Reorder at','#Unit cost','Status',''],visible.map(i => [
     btn('detail',sub(i.name,'SKU: ' + i.sku),i.id,'link'),esc(i.supplier),count(i.qty),count(i.min),money(i.qty ? i.value/i.qty : i.cost),
     badge(...status(i)),icon('right')
@@ -261,13 +262,15 @@ function contactRows() {
 
 function transactions() {
   buying = page === 'purchasing' ? procurement({data,entityId,items,orders,btn,esc,money,table,dialog,option,po}) : null
+  selling = page === 'sales' ? salesDesk({data,entityId,company,items,directory,btn,table,esc,option,binName,dialog,
+    money,number,input,select,dollars,sum,match}) : null
   const suggestions = items.filter(low)
   const draft = page === 'purchasing' && suggestions.length ? `<section><div class="bar"><h2>Suggested purchases</h2>
-    ${btn('draft','Download draft')}</div>` + table(['Supplier','Item','#Stock','#Inbound','#Target','#Buy',''],
-      suggestions.sort((a,b) => a.supplier.localeCompare(b.supplier)).map(i => [esc(i.supplier),esc(i.name),i.qty,i.onOrder,i.target,i.suggested,
+    ${btn('draft','Download draft')}</div>` + table(['Supplier','Item','#Free','#Inbound','#Target','#Buy',''],
+      suggestions.sort((a,b) => a.supplier.localeCompare(b.supplier)).map(i => [esc(i.supplier),esc(i.name),i.available,i.onOrder,i.target,i.suggested,
         btn('proc-new','Order',i.id)])) + '</section>' : ''
-  $('#body').innerHTML = (buying?.panel || '') + draft + `<section><div class="bar"><h2>${page === 'purchasing' ? 'Order lines' : page === 'jobs' ? 'Materials issued' :
-    page === 'ledger' ? 'Journal entries' : pages[page]}</h2>${search(pages[page].toLowerCase())}</div>
+  $('#body').innerHTML = (buying?.panel || selling?.panel || '') + draft + `<section><div class="bar"><h2>${page === 'purchasing' ? 'Order lines' : page === 'jobs' ? 'Materials issued' :
+    page === 'ledger' ? 'Journal entries' : 'Cash sales'}</h2>${search(pages[page].toLowerCase())}</div>
     <p>Open an entry to see linked records, corrections and returns.</p><div id="results"></div></section>`
   transactionRows()
   if (buying) {
@@ -276,6 +279,7 @@ function transactions() {
   }
 }
 function transactionRows() {
+  const salesRows = selling?.render()
   let names, rows, empty
   const entries = new Map(events.map(e => [e.id,e]))
   const eventName = e => labels[e.type] + (e.sourceId ? ' of #' + e.sourceId : e.reversed ? ' · Reversed' :
@@ -311,6 +315,11 @@ function transactionRows() {
   const clean = row => row.filter((_,n) => names[n])
   const visible = rows.filter(row => match(...clean(row)))
   csv = [clean(names).map(n => n.replace(/^#/,'')), ...visible.map(clean)]
+  if (salesRows) {
+    for (const row of csv.slice(1)) row.push('','','')
+    csv[0].push('Due','Balance','Source')
+    csv.push(...salesRows)
+  }
   $('#results').innerHTML = table(names,visible.map(row => row.map((value,n) => n === 0 ?
     btn('trace','<span class="sr">Entry </span>' + value,value,'entry') : names[n] ? esc(value) : value)),
     query ? 'No matching records.' : empty)
@@ -359,14 +368,14 @@ function detail(i) {
   const changes = data.changes.filter(c => c.itemId === i.id).reverse()
   dialog(i.name,`<p>${esc(i.sku)} · ${esc(i.supplier)} · ${i.leadDays} days · Base cost ${money(i.cost)} per ${esc(i.unit)} · Price ${money(i.price)}</p>
     <p>${methods[i.costing]} · Stock value ${money(i.value)}${i.serialized?' · Serial tracking':''}${i.barcode?' · Barcode '+esc(i.barcode):''}</p>
-    ${stats([['On hand',i.qty],['On order',i.onOrder],['Minimum',i.min],['Target',i.target]])}
-    <p>${i.suggested ? 'Buy ' + i.suggested + ' units to replenish stock.' : 'No reorder needed.'} Pack size ${i.pack}.</p>
+    ${stats([['On hand',i.qty],['Reserved',i.reserved],['Available',i.available],['On order',i.onOrder]])}
+    <p>${i.suggested ? 'Buy ' + i.suggested + ' units to replenish stock.' : 'No reorder needed.'} Minimum ${i.min} · Target ${i.target} · Pack size ${i.pack}.</p>
     <div class="actions">${available('purchasing') ? btn('order','Create order',i.id,'primary') : ''}
-      ${i.qty && available('sales') ? btn('sale','Sell',i.id) : ''}
-      ${i.qty && available('jobs') ? btn('issue','Issue to job',i.id) : ''}${btn('editItem','Edit item',i.id)}</div>
+      ${i.available && available('sales') ? btn('sale','Sell',i.id) : ''}
+      ${i.available && available('jobs') ? btn('issue','Issue to job',i.id) : ''}${btn('editItem','Edit item',i.id)}</div>
     ${changes.length ? '<details><summary>Previous settings</summary>' + table(['Date','Name','Supplier','Price','Min','Target','Pack','Days','Reason'],
       changes.map(({previous:p,created,reason}) => [date(created),esc(p.name),esc(p.supplier),money(p.price),p.min,p.target,p.pack,p.leadDays,esc(reason)])) + '</details>' : ''}
-    <h3>Available stock</h3>${table(['Location','Lot','Serial','#Quantity','#Value'],data.stock.filter(l => l.itemId === i.id).map(l => [esc(binName(l.binId)),esc(l.lot || 'Unassigned'),esc(l.serial),l.qty,money(l.value)]),'No units available.')}
+    <h3>Available stock</h3>${table(['Location','Lot','Serial','#Quantity','#Reserved','#Value'],data.stock.filter(l => l.itemId === i.id).map(l => [esc(binName(l.binId)),esc(l.lot || 'Unassigned'),esc(l.serial),l.qty,l.reserved,money(l.value)]),'No units available.')}
     <h3>Activity</h3><p>Open an event to review its posting, correct it or record a return.</p>
     ${table(['Event','Lot','Reference','#Stock change','#Value'],history.map(e => [
       btn('trace',sub(labels[e.type] + ' #' + e.id,date(e.created)),e.id,'link'),esc(e.lot),
@@ -388,7 +397,7 @@ function trace(id) {
   const o = order(e.orderId)
   const b = bills.find(b => b.id === e.billId)
   const entries = data.lines.filter(l => l.eventId === id)
-  const refs = [units(e.qty),o && po(o.id),b?.ref,e.party,
+  const refs = [e.qty && units(e.qty),o && po(o.id),b?.ref,e.party,
     e.lot && 'Lot ' + e.lot, e.project, e.department, e.person]
   const stock = sum(events.filter(r => r.itemId === i.id && r.id < id), r => r.movement)
   const linked = events.filter(r => r.id !== id && (r.id === e.sourceId || r.sourceId === id ||
@@ -405,6 +414,7 @@ function trace(id) {
     if (e.returned) note = `${e.returned} of ${e.qty} units returned. `
     if (max < e.qty - e.returned) note += 'Only unbilled stock still available in the original bin and lot can be returned. Reverse related payments and bills first if needed.'
   }
+  if (e.type==='sale') actions += btn('receipt','Cash receipt',id)
   dialog(labels[e.type] + ' · Entry ' + id,`<p>${esc(i.name)} · ${esc(i.sku)} · ${new Date(e.created).toLocaleString()}</p>
     <p>${esc(refs.filter(Boolean).join(' · '))}</p>
     ${e.reason ? '<p><b>Reason</b> ' + esc(e.reason) + '</p>' : ''}
@@ -429,6 +439,16 @@ const number = (name,label,value='',min=1,step=1) =>
   `<label>${label}<input name="${name}" type="number" required min="${min}" step="${step}" value="${value}"></label>`
 const select = (name,label,options) => `<label>${label}<select name="${name}">${options}</select></label>`
 const dollars = (name,label,value) => number(name,label,value,0.01,0.01)
+function receipt(id) {
+  const e = events.find(r=>r.id===id)
+  const i = item(e.itemId)
+  dialog('Cash receipt',`<article class="proc-paper"><h2>${esc(company(entityId))}</h2>
+    <h3>Cash receipt #${id} · ${date(e.created)}</h3><p>${esc(e.party)}</p>
+    ${table(['SKU','#Units','#Price','#Total'],[[esc(i.sku),e.qty,money(e.amount/e.qty),money(e.amount)]])}
+    <p>${e.reversed?'Reversed':e.returned?'Units returned · '+e.returned:'Paid in cash'}</p></article>
+    <div class="actions">${btn('trace','Back',id)}${btn('print-sale','Print or save PDF','','primary')}</div>`)
+}
+
 function correction(type,id) {
   const e = events.find(row => row.id === id)
   const i = item(e.itemId), o = order(e.orderId)
@@ -503,7 +523,7 @@ function form(type,id) {
       number('target','Target stock',i?.target ?? 0,0) + number('pack','Pack size',i?.pack ?? 1) + (i ? input('reason','Why is this changing?') : '')
   } else if (['order','sale','issue'].includes(type)) {
     const buying = type === 'order'
-    const available = items.filter(i => buying || i.qty)
+    const available = items.filter(i => buying || i.available)
     if (!available.length) return dialog('No available items','<p>Add an item or receive stock first.</p>' + btn('item','New item'))
     title = {order:'New purchase order',sale:'New sale',issue:'Issue parts to job'}[type]
     submit = {order:'Create order',sale:'Record cash sale',issue:'Issue parts'}[type]
@@ -553,12 +573,12 @@ function form(type,id) {
       const i = item(+f.itemId.value)
       f.qty.value = type === 'order' ? i.suggested || i.pack : 1
       if (f.lot) {
-        const rows = data.stock.filter(s=>s.itemId===i.id)
+        const rows = data.stock.filter(s=>s.itemId===i.id && s.qty>s.reserved)
         f.binId.innerHTML = [...new Set(rows.map(s=>s.binId))].map(b=>option(b,binName(b))).join('')
         f.binId.onchange = () => {
           const here = rows.filter(s=>s.binId===+f.binId.value)
           f.lot.innerHTML = [...new Set(here.map(s=>s.lot))].map(l=>
-            option(l,(l || 'Unassigned')+' · '+sum(here,s=>s.lot===l?s.qty:0)+' available')).join('')
+            option(l,(l || 'Unassigned')+' · '+sum(here,s=>s.lot===l?s.qty-s.reserved:0)+' available')).join('')
           f.lot.onchange = () => {
             f.serial.innerHTML = here.filter(s=>s.lot===f.lot.value).map(s=>option(s.serial,s.serial)).join('')
             preview()
@@ -601,7 +621,7 @@ function form(type,id) {
     const qty = +f.qty.value * Number($('#quantity-unit')?.value || 1)
     const unit = type === 'sale' ? i.price : o?.cost ?? i.cost
     let note = `${qty} × ${money(unit)} = ${money(qty*unit)}`
-    if (type === 'order') note = `${i.supplier} · ${i.qty} on hand + ${i.onOrder} incoming · Target ${i.target} · Suggested ${i.suggested}. ` + note
+    if (type === 'order') note = `${i.supplier} · ${i.available} available + ${i.onOrder} incoming · Target ${i.target} · Suggested ${i.suggested}. ` + note
     if (type === 'issue' && i.costing !== 'standard') note = `${qty} units at ${methods[i.costing].toLowerCase()} cost in the selected bin and lot.`
     if (type === 'receive') {
       note += ` · ${o.supplier} · ${o.open} open · New stock ${i.qty+qty}`
@@ -672,7 +692,8 @@ modal.onsubmit = async event => {
     }
   } else if (command.type === 'modules') command.enabled = fields.getAll('enabled')
   else for (const [key,value] of fields) {
-    if (['cost','price','freight'].includes(key)) command[key] = Math.round(Number(value)*100)
+    if (['cost','price','freight','amount'].includes(key)) command[key] = Math.round(Number(value)*100)
+    else if (key==='place') Object.assign(command,selling.place(value))
     else if (['binId','toBinId'].includes(key)) command[key] = Number(value)
     else if (key === 'serialized') command.serialized = value === 'yes'
     else if (['qty','min','target','pack','leadDays','terms','itemId','orderId','billId','eventId'].includes(key)) command[key] = Number(value)
@@ -750,6 +771,9 @@ document.onclick = event => {
   else if (action === 'switch') switchMode()
   else if (action === 'setup') setupCompany()
   else if (action === 'import') importCatalog({dialog,items,esc,table,btn})
+  else if (action === 'receipt') receipt(id)
+  else if (action === 'print-sale') window.print()
+  else if (Object.hasOwn(salesLabels,action) || action==='paper') selling.action(action,id)
   else if (action.startsWith('proc-')) buying.action(action,id)
   else if (action === 'backup') saveBackup(control)
   else if (action === 'purchasing') { modal.close(); location.hash = action }

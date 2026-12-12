@@ -49,8 +49,9 @@ export function warehouseState(db) {
   return {
     bins: db.prepare('SELECT * FROM bins ORDER BY id').all(),
     moves: db.prepare('SELECT * FROM moves ORDER BY rowid').all(),
-    stock: db.prepare(`SELECT itemId,binId,lot,serial,sum(qty) AS qty,sum(value) AS value
-      FROM layers GROUP BY itemId,binId,lot,serial ORDER BY itemId,binId,lot,serial`).all()
+    stock: db.prepare(`SELECT itemId,binId,lot,serial,sum(l.qty) AS qty,sum(value) AS value,coalesce(r.qty,0) AS reserved
+      FROM layers l LEFT JOIN reservations r USING(itemId,binId,lot,serial)
+      GROUP BY itemId,binId,lot,serial ORDER BY itemId,binId,lot,serial`).all()
   }
 }
 

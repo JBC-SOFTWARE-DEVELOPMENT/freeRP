@@ -19,7 +19,7 @@ if (!demo.prepare('SELECT 1 FROM entities LIMIT 1').get()) seed(demo)
 demo.exec('COMMIT')
 
 const files = new Map([['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css'],
-  ['/import.js','text/javascript'], ['/procurement.js','text/javascript'], ['/procurement.css','text/css']])
+  ['/sales.js','text/javascript'], ['/import.js','text/javascript'], ['/procurement.js','text/javascript'], ['/procurement.css','text/css']])
 const revision = db => '"' + db.prepare('SELECT token FROM revision').get().token + '"'
 
 const server = createServer(async (req, res) => {

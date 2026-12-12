@@ -1,5 +1,15 @@
 # Local preview releases
 
+## 0.5.0 · Sales and collections
+
+Use [the sales example](../README.md#sell-and-collect-payment) to quote an item, reserve it, ship in parts, invoice, take payments and issue a return. Existing cash sales remain available. The new workflows use the Sales switch. Reorder suggestions now deduct reservations. Backups check reservations and customer balances against stock and the receivables journal.
+
+REA inspected the [public Business Central sales order guide](https://learn.microsoft.com/en-us/dynamics365/business-central/sales-how-sell-products) and observed partial shipment and the shipment prerequisite for invoicing. Evidence `ev_3314a57a67edaae40a73ea3e9aef5907b161d42807a1d61d2e5bf5462a83094d`. The accounting policy, one-item quote, single-bin reservation and full invoicing of each shipment are freeRP choices. No competitor account was accessed.
+
+In Chromium, a five-unit picking list became a shipment of three. The $15 invoice showed a $0 balance after a $12 payment, $5 credit and $2 refund. Printed PDF text matched the picking list, invoice and a separate $365 cash receipt. A first test selected a nonunique Trace button after printing. Scoping the check to the dialog passed on new data. A fresh REA session observed invoice 21 and its shipment, payment, credit and refund. Evidence `ev_b67f9c42c244193e45c8622f63142b0dbadef121286ece153dfd5873b29ad8ae`. Both REA processes terminated.
+
+37 automated checks passed. Disposable data from 0.1 through 0.4 retained journals and stock after upgrade, accepted a reservation, shipment and invoice, and passed a new backup check. Existing cash, purchasing and warehouse browser exercises also passed. This remains a local, pre-tax preview without authentication, hardware integration or external accounting review.
+
 ## 0.4.0 · Warehouse and inventory costs
 
 Existing items retain standard costing. Each prior stock movement receives a matching entry in Main / General. If you previously saved a module selection, enable Warehouse in Company setup to use transfers and counts. See [the walkthrough](../README.md#find-move-and-value-stock) and [recovery guide](recovery.md).

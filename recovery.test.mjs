@@ -77,6 +77,21 @@ test('inventory values must agree with the journal before a backup is verified',
   await assert.rejects(backup(dir),/valuation/)
 })
 
+test('a balanced journal with a missing customer invoice fails verification',async t=>{
+  const {dir,open}=workspace(t)
+  open('books.sqlite')
+  const db=open('sample.sqlite')
+  seed(db)
+  const send=(type,fields)=>post(db,{type,entityId:1,...fields})
+  const quote=send('estimate',{itemId:1,qty:2,party:'Shop'})
+  const order=send('reserve',{eventId:quote})
+  const shipment=send('ship',{eventId:order,qty:1})
+  const invoice=send('invoice',{eventId:shipment})
+  await verify(await backup(dir))
+  db.prepare('DELETE FROM salesDetails WHERE eventId=?').run(invoice)
+  await assert.rejects(backup(dir),/receivables/)
+})
+
 test('a broken journal cannot produce a verified snapshot', async t => {
   const { dir, open } = workspace(t)
   open('books.sqlite')
