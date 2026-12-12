@@ -23,6 +23,7 @@ export function parseCatalog(text, items = []) {
   const missing = required.filter(h => !headers.includes(h.toLowerCase()))
   if (missing.length) throw Error('Row 1 needs these headers — ' + missing.join(', ') + '. Use the CSV template.')
   const seen = new Map(items.map(i => [i.sku.toLowerCase(),'this company']))
+  const barcodes = new Set(items.map(i=>i.barcode))
   const rows = []
   let total = 0
   for (let n = 1; n < lines.length; n++) {
@@ -66,6 +67,21 @@ export function parseCatalog(text, items = []) {
       item.leadDays = whole('Lead days')
       if (item.leadDays > 3650) fail('Lead days cannot exceed 3,650.')
     }
+    if (get('Barcode')) {
+      item.barcode = label('Barcode')
+      if (barcodes.has(item.barcode)) fail('This barcode is already used.')
+      barcodes.add(item.barcode)
+    }
+    if (get('Costing')) {
+      item.costing = get('Costing')
+      if (!['standard','fifo','average'].includes(item.costing)) fail('Costing must be standard, fifo or average.')
+      if (item.costing !== 'standard' && qty && get('Stock value')) fail('Use zero opening units and enter each cost layer separately.')
+    }
+    if (get('Serialized')) {
+      if (!['0','1'].includes(get('Serialized'))) fail('Use 1 to track serial numbers or 0 to turn tracking off.')
+      item.serialized = get('Serialized') === '1'
+      if (item.serialized && qty) fail('Use zero opening units and count each serial separately.')
+    }
     rows.push(item)
   }
   if (!rows.length) throw Error('Add at least one item below the header row.')
@@ -79,7 +95,7 @@ export function catalogCommand(form) {
 }
 
 export function importCatalog({dialog,items,esc,table,btn}) {
-  const template = '\ufeff' + [...required,'Unit','Lead days'].join(',') + '\r\n'
+  const template = '\ufeff' + [...required,'Unit','Lead days','Barcode','Costing','Serialized'].join(',') + '\r\n'
   dialog('Import items',`<form data-type="import">
     <p>Add up to 500 new items from a UTF-8 CSV file (1 MiB). Use whole quantities and dollar amounts like 12.50. Extra columns are ignored.</p>
     <p><a href="data:text/csv;charset=utf-8,${encodeURIComponent(template)}" download="freeRP-items.csv">Download CSV template</a></p>
@@ -107,9 +123,9 @@ export function importCatalog({dialog,items,esc,table,btn}) {
       if (input.files[0] !== file) return
       const rows = parseCatalog(new TextDecoder('utf-8',{fatal:true}).decode(bytes),items)
       const total = rows.reduce((sum,i) => sum + i.qty*i.cost,0)
-      preview.innerHTML = table(['Item','Supplier','#On hand','#Unit cost','#Price','#Reorder at','#Target','#Pack'],rows.map(i => [
+      preview.innerHTML = table(['Item','Supplier','#On hand','#Unit cost','#Price','#Reorder at','#Target','#Pack','Barcode','Costing','Serials'],rows.map(i => [
         '<b>' + esc(i.name) + '</b><small>' + esc(i.sku) + '</small>',esc(i.supplier),i.qty + ' ' + esc(i.unit),
-        usd.format(i.cost/100),usd.format(i.price/100),i.min,i.target,i.pack
+        usd.format(i.cost/100),usd.format(i.price/100),i.min,i.target,i.pack,esc(i.barcode || ''),esc(i.costing || 'standard'),i.serialized?'Yes':'No'
       ]))
       status.textContent = `${rows.length} new ${rows.length === 1 ? 'item' : 'items'} · Opening stock value ${usd.format(total/100)}. Review the rows below before importing.`
       previews.set(form,rows)

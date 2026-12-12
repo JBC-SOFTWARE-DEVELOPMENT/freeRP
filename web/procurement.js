@@ -27,6 +27,23 @@ export function supplierPerformance(documents,events,today) {
   return [...suppliers.values()]
 }
 
+export function demandPlan(items, events, now, bufferDays) {
+  const recent = new Map()
+  for (const e of events) {
+    if (e.reversed || !['sale','issue'].includes(e.type)) continue
+    const age = now-Date.parse(e.created)
+    if (age < 0 || age >= 30*86400000) continue
+    recent.set(e.itemId,(recent.get(e.itemId) ?? 0)+e.qty-e.returned)
+  }
+  return items.map(i => {
+    const used = recent.get(i.id) ?? 0
+    const demand = Math.ceil(used*i.leadDays/30)
+    const safety = Math.ceil(used*bufferDays/30)
+    const gap = Math.max(0,demand+safety-i.qty-i.onOrder)
+    return {item:i,used,demand,safety,buy:Math.ceil(gap/i.pack)*i.pack}
+  }).filter(r=>r.used).sort((a,b)=>b.buy-a.buy)
+}
+
 export function procurement({data,entityId,items,orders,btn,esc,money,table,dialog,option,po}) {
   const scoped = r => r.entityId === entityId
   const catalog = new Map(items.map(i => [i.id,i]))
@@ -54,6 +71,10 @@ export function procurement({data,entityId,items,orders,btn,esc,money,table,dial
     ])) : ''}
     ${late.length ? '<h3>Overdue lines (' + late.length + ')</h3>' +
       table(['Promised','Order','Supplier','Item','#Open',''],late) : '<p>No overdue lines.</p>'}
+    <details><summary>Estimate demand and safety stock</summary>
+      <p>Project the last 30 days of sales and job use over each supplier’s lead time. Add extra days of supply for delays. Review recent returns and late orders before buying.</p>
+      <label>Extra days of supply <input id="buffer" type="number" min="0" max="365" step="1" value="7"></label>
+      <div id="demand"></div></details>
     ${documents.length ? `<details><summary>View and print purchase orders (${documents.length})</summary>
       ${table(['Order','','Supplier','Promised','#Lines','#Original total'],documents.map((p,index) =>
         [p.number,btn('proc-view','Preview',index),esc(p.supplier),p.promised || '—',p.rows.length,money(total(p))]))}</details>` : ''}
@@ -62,6 +83,20 @@ export function procurement({data,entityId,items,orders,btn,esc,money,table,dial
       ${table(['Supplier','#On time','#Late','#On-time rate','#Overdue','#Returned units'],scores.map(s =>
         [esc(s.supplier),s.onTime,s.late,s.onTime+s.late ? Math.round(100*s.onTime/(s.onTime+s.late))+'%' : '—',s.overdue,s.returns]))}</details>` : ''}
   </section>`
+
+  function forecast() {
+    const days = document.querySelector('#buffer').valueAsNumber
+    const area = document.querySelector('#demand')
+    if (!Number.isInteger(days) || days < 0 || days > 365) {
+      area.textContent = 'Enter 0 to 365 whole days.'
+      return
+    }
+    const plan = demandPlan(items,data.events.filter(scoped),Date.now(),days)
+    area.innerHTML = table(['Item','#Used in 30 days','#Lead days','#Expected use','#Safety stock','#On hand','#Incoming','#Buy'],
+      plan.map(({item:i,used,demand,safety,buy})=>[esc(i.name),used,i.leadDays,demand,safety,i.qty,i.onOrder,buy]),
+      'Record sales or job issues to see an estimate.') +
+      '<p>Buy covers the estimated shortage in full packs. This estimate assumes incoming stock arrives in time. It leaves reorder settings unchanged.</p>'
+  }
 
   function preview(p) {
     const buyer = data.entities.find(c => c.id === entityId)
@@ -216,5 +251,5 @@ export function procurement({data,entityId,items,orders,btn,esc,money,table,dial
       purchase(catalog.get(quote.itemId),quote)
     }
   }
-  return {panel,action,command}
+  return {panel,action,command,forecast}
 }

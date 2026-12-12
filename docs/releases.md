@@ -1,5 +1,15 @@
 # Local preview releases
 
+## 0.4.0 · Warehouse and inventory costs
+
+Existing items retain standard costing. Each prior stock movement receives a matching entry in Main / General. If you previously saved a module selection, enable Warehouse in Company setup to use transfers and counts. See [the walkthrough](../README.md#find-move-and-value-stock) and [recovery guide](recovery.md).
+
+REA observed earlier cost layers and zero remaining value at depletion in [Microsoft’s public Business Central costing guide](https://learn.microsoft.com/en-us/dynamics365/business-central/design-details-costing-methods). Evidence `ev_e87c2545c0ac179df719bc6db2ac44a10ecf303c73d88800dc96910a0ed46dc8`. This establishes the documented behavior. The bin-level moving average, rounding and freight policies are independent freeRP design choices.
+
+On synthetic records, four valves cost $8.03 including freight. Moving two split value between $4.01 and $4.02. A physical count removed a damaged valve, then a sale consumed the remaining unit at that location. After another transfer and a confirming count in a 390-pixel browser, REA searched barcode 001290 in a new session and observed one unit in each location at $2.00 and $2.01. Evidence `ev_a5a7a8d23c410b1b3249c48b7d8d740ca8e4b0f271548284d2810f599fb998a2`. Both temporary REA processes terminated. No physical scanner was tested.
+
+The 33 automated checks cover stock, accounting, ordering, imports, recovery and local requests. Rehearsed migrations on disposable copies from 0.1, 0.2 and 0.3. Both databases retained quantities, lot balances and journal lines. Each copy accepted a transfer and passed backup verification. A second Chromium check converted two packs into twenty units and changed the demand buffer. Planning is a simple estimate. Multiple conversion factors, fractional quantities, third-party freight invoices and supplier credits after billing remain open.
+
 ## 0.3.0 · Business setup and purchasing
 
 Import new items with validation and preview. Maintain contact records, revise reordering rules and record supplier offers. Create a multi-item purchase order, follow remaining lines, print the original document, compare delivery performance and match one supplier invoice to multiple receipts. The original order retains its supplier, price and item description after catalog edits.

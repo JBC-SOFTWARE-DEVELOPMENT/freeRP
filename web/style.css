@@ -56,6 +56,7 @@ section { background:white; border:1px solid var(--line); border-radius:11px; pa
 .search input { width:100%; padding-left:39px; font-weight:400 }
 input::placeholder { color:#757685 }
 .scroll { overflow:auto }
+.bin-note { display:none }
 table { border-collapse:separate; border-spacing:0; width:100%; text-align:left; white-space:nowrap }
 th { background:#f3f3f4; padding:11px 14px; letter-spacing:.3px; font-size:12px }
 th:first-child { border-radius:7px 0 0 7px }
@@ -92,7 +93,7 @@ dialog td { height:auto; padding:9px 12px }
 dialog .link { min-width:130px }
 .fields { display:grid; grid-template-columns:1fr 1fr; gap:15px }
 label { font-size:14px; font-weight:550 }
-.fields label { display:grid; gap:5px; min-width:0 }
+.fields label:not([hidden]) { display:grid; gap:5px; min-width:0 }
 .fields input,.fields select { font-size:16px; width:100%; font-weight:400 }
 input[type=checkbox] { min-height:auto; accent-color:var(--violet) }
 form .actions { justify-content:flex-end; margin-top:20px }
@@ -133,7 +134,10 @@ form .actions { justify-content:flex-end; margin-top:20px }
   .tabs span { font-size:12px }
   .search { width:100% }
   .search input { font-size:16px }
-  main table:has(.link) :is(td,th):is(:nth-child(2),:nth-child(4),:nth-child(5),:last-child) { display:none }
+  main table:has(.link):not(:has(.bin-note)) :is(td,th):is(:nth-child(2),:nth-child(4),:nth-child(5),:last-child) { display:none }
+  main table:has(.bin-note) :is(td,th):is(:nth-child(2),:nth-child(3),:nth-child(4),:nth-child(6)) { display:none }
+  .bin-note { display:block; overflow-wrap:anywhere; max-width:44vw }
+  main tr:has(.bin-note) td:last-child button { display:block; margin:4px 0; width:100%; min-height:38px }
   main table:has(.link) :is(td,th) { padding-inline:5px }
   main table:has(.link) td:first-child { white-space:normal }
   main table:has(.link) td:last-of-type, main table:has(.link) td:nth-child(6) { width:1% }

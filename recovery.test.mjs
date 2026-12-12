@@ -68,6 +68,15 @@ test('startup skips new installs, protects old schemas, takes one daily snapshot
   await assert.rejects(startupBackup(dir), /Incomplete restore/)
 })
 
+test('inventory values must agree with the journal before a backup is verified', async t => {
+  const { dir, open } = workspace(t)
+  open('books.sqlite')
+  const sample = open('sample.sqlite')
+  seed(sample)
+  sample.exec('UPDATE moves SET value=value+1 WHERE rowid=1')
+  await assert.rejects(backup(dir),/valuation/)
+})
+
 test('a broken journal cannot produce a verified snapshot', async t => {
   const { dir, open } = workspace(t)
   open('books.sqlite')

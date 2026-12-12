@@ -2,7 +2,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { init, post, state } from './ledger.mjs'
-import { supplierPerformance } from './web/procurement.js'
+import { demandPlan, supplierPerformance } from './web/procurement.js'
+
+test('lead time estimate nets returns and inbound units, excludes old or reversed issues and rounds packs',()=>{
+  const item = {id:1,pack:5,qty:2,onOrder:4,leadDays:8}
+  const sale = {itemId:1,created:'2026-12-10',qty:26,returned:2,type:'sale'}
+  const events = [sale,{...sale,type:'issue',qty:5,returned:0},{...sale,reversed:true},
+    {...sale,created:'2026-11-10'},{...sale,type:'transfer'}]
+  const now = Date.parse('2026-12-12')
+  assert.deepEqual(demandPlan([item],events,now,7),[{item,used:29,demand:8,safety:7,buy:10}])
+  assert.equal(demandPlan([item],events,now,0)[0].buy,5)
+  assert.equal(demandPlan([{...item,onOrder:20}],events,now,7)[0].buy,0)
+})
 
 test('supplier performance separates late receipts from open lines and ignores reversals', () => {
   const rows = [1,2,3,4].map(id => ({id,open:id===3 ? 2 : 0,cancelled:id===4 ? 1 : 0,returned:id===2 ? 1 : 0}))

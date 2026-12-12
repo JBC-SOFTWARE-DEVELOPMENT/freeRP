@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.3.0 · Single-operator preview · [MIT license](LICENSE)**
+**0.4.0 · Single-operator preview · [MIT license](LICENSE)**
 
 All features are free, with no seat fees or license limits. Shared accounts and permissions are still in development. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -35,20 +35,30 @@ For an empty workspace, choose **Atlas Supply → Open my books → Create compa
 3. Open **Purchasing → Supplier quotes** to compare cost and lead time. In **New purchase order**, choose one supplier, enter the quantities and check the promised date. Use **View and print purchase orders** to print or save as PDF locally. Orders created directly from item details use the catalog price and have no promised date.
 4. Receive by line. **Match invoice** posts multiple received lines together under one invoice number. Enter zero for a line to exclude it. Use **Supplier bills** to record payments by line. Review **Overdue lines** and **Supplier performance** for dated orders.
 
+## Find, move and value stock
+
+1. **Warehouse → New bin** creates a location. Enter an existing warehouse name to add a shelf, or a new name to open another warehouse. Earlier stock starts in Main / General. A keyboard scanner can enter a barcode in search. Check the matching SKU before posting.
+2. Receive into a bin. For a serialized item, start with zero stock and record one serial at a time. A pack of ten means ten base units. The order, receipt, cash sale and job forms can convert whole packs to units. The posted quantity, price and inventory all use base units.
+3. Use **Move** to transfer stock and its cost between bins. Use **Count** to enter what you found for one bin, lot and serial. Enter zero to remove all units there. Use **Record count** for an unlisted location or new serial. An increase uses catalog cost. A decrease uses recorded cost. Correct a count by counting again, or a transfer by moving stock back. Include a reason.
+4. **Ledger difference** compares the whole company's stock value with the Inventory account. Check that it is zero. Open the item and select an activity to see bin movements and matching journal lines. A CSV export is a view. Use a backup for a complete copy of costs and history.
+5. **Purchasing → Estimate demand and safety stock** projects the last 30 days of sales and job use, net of returns against those entries. Adjust extra days to see an estimate rounded up to packs. It counts all incoming stock and can understate shortages when orders are late or history is short. This calculation never places orders.
+
+Choose a costing method when creating an item. This choice stays fixed. Standard keeps the catalog unit cost and posts price and freight differences to Purchase price variance. FIFO uses the oldest available receipt first. Moving average pools remaining value. Both actual-cost methods work within the selected bin, lot and serial. They include freight recorded as paid in cash on that receipt. Fractional cents round on withdrawal and the last units take the remainder. The inventory list shows average carrying cost when stock is available. Item details show the catalog cost.
+
 ## Correct a mistake
 
 Open an item's activity or select the entry number in a table. Cancel remaining units on an order, reverse a mistaken posting, or record a partial customer or supplier return. Review the amount, enter a reason and confirm. Open the original entry again to see the linked correction. A reversal retains all original records. No external payment or refund takes place.
 
-For a paid invoice reverse the payment first, then the bill. A receipt reversal reopens units for delivery. A supplier return closes those units. Both require enough unbilled quantity on the order and enough stock in the lot. If part has already been returned, use a return for any remainder.
+For a paid invoice reverse the payment first, then the bill. A receipt reversal reopens units for delivery. A supplier return closes those units. Both require enough unbilled quantity on the order and enough stock in the original bin and lot. FIFO also requires the original receipt layer. A reversal undoes recorded freight and requires the original cost. A return leaves freight paid and posts cost differences to variance. If part has already been returned, use a return for any remainder.
 
-Open **Company setup** to choose purchasing, sales and jobs. Turning a workflow off blocks new work and keeps history, reports and corrections. Re-enable it to finish outstanding orders.
+Open **Company setup** to choose purchasing, warehouse controls, sales and jobs. Turning a workflow off blocks new work and keeps history, reports and corrections. Re-enable it to finish outstanding orders.
 
 ## Data and operating limits
 
 - The default folder is `.freerp` under your home directory. `sample.sqlite` and `books.sqlite` are separate. Keep the directory private. The server listens on IPv4 loopback. Anyone with local access can read or modify the records. There are no logins, permissions or database encryption. Do not expose the port to a network.
 - **Download data** exports all companies in the selected database as JSON. **Export CSV** exports the current view. **Purchasing → Download draft** groups replenishment suggestions by supplier. For a restorable snapshot choose **Company setup → Back up now**. Read the [backup and upgrade guide](docs/recovery.md) before upgrading.
-- Reorder when on-hand plus outstanding units falls below the minimum. Round the gap to target up to a full pack. All stock moves in whole units at fixed cost. Opening stock uses the unnamed lot. Every sale or job issue checks availability in its selected lot.
-- The journal uses integer USD cents, cash sales, exact invoice matching and full bill-line payments. Each command posts atomically. A receipt at a quoted price posts the difference from standard inventory cost to Purchase price variance. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
+- Reorder when on-hand plus outstanding units falls below the minimum. Round the gap to target up to a full pack. All stock moves in whole units. Opening stock uses the unnamed lot. Every sale or job issue checks availability in its selected lot.
+- The journal uses integer USD cents, cash sales, exact invoice matching and full bill-line payments. Each command posts atomically. For standard costing, a receipt at a quoted price posts the difference from standard inventory cost to Purchase price variance. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
 - Use test records. There are no period locks, tax calculations or bank reconciliation. The app reads the full database into the browser. It has not been validated for live financial books or shared operation.
 
 ## Local API v1
@@ -66,7 +76,10 @@ Read `GET /api/v1/sample` or `GET /api/v1/books` with header `X-freeRP: 1`. Each
 | purchase | entityId, promised (YYYY-MM-DD), lines (itemId, qty, optional quoteId) |
 | match | entityId, purchaseId, ref, lines (orderId, cost, qty) |
 | order | entityId, itemId, qty |
-| receive | entityId, orderId, qty |
+| bin | entityId, warehouse, name |
+| transfer | entityId, itemId, binId, toBinId, qty, reason |
+| count | entityId, itemId, binId, qty (actual quantity), reason |
+| receive | entityId, orderId, qty. Optional freight in cents |
 | bill | entityId, orderId, ref, qty, cost |
 | pay | entityId, billId |
 | sale | entityId, itemId, qty, party |
@@ -74,9 +87,9 @@ Read `GET /api/v1/sample` or `GET /api/v1/books` with header `X-freeRP: 1`. Each
 | cancel | entityId, orderId, reason |
 | reverse | entityId, eventId, reason |
 | return | entityId, eventId, qty, reason |
-| modules | entityId, enabled (array containing any of purchasing, sales, jobs) |
+| modules | entityId, enabled (array containing any of purchasing, warehouse, sales, jobs) |
 
-IDs, quantities and amounts are JSON integers. Send cost and price in cents. Text is limited to 120 characters. Event tags include person, department and project. Receipts, sales and issues also accept lot. Lot names are case-sensitive. Empty means unassigned. A purchase links its purchaseId to separate orderId values in purchaseLines. Batch import and match commands return an array of IDs. The browser uses this same interface.
+IDs, quantities and amounts are JSON integers. Send cost and price in cents. Text is limited to 120 characters. Event tags include person, department and project. Items accept optional costing (standard, fifo, average), serialized (boolean), and barcode. Receipts, sales, issues, counts and transfers accept binId, lot and serial. Bin defaults to the first location. Serialized items require a serial. Stock, bins and moves are included in state. Lot names are case-sensitive. Empty means unassigned. A purchase links its purchaseId to separate orderId values in purchaseLines. Batch import and match commands return an array of IDs. The browser uses this same interface.
 
 ## Research and contributions
 

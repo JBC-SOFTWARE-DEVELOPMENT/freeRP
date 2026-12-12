@@ -5,10 +5,12 @@ const $ = selector => document.querySelector(selector)
 const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
 const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', jobs: 'Jobs', contacts:'Contacts',
-  bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
+  warehouse:'Warehouse', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
 const labels = { import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
+  bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
 const paths = {
+  warehouse:'M2 21V8L12 3L22 8V21H2 M6 21V11H18V21 M6 16H18 M12 16V21',
   contacts: 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2Z',
   logo: 'M2 8 12 2 22 8 12 14Z M6 12 2 15 12 21 22 15 18 12',
   inventory: 'M2 7 12 2 22 7 22 17 12 22 2 17Z M2 7 12 12 22 7 M12 12V22',
@@ -48,7 +50,7 @@ const order = id => orders.find(o => o.id === id)
 const company = id => data.entities.find(c => c.id === id)?.name
 const endpoint = () => '/api/v1/' + mode
 const headers = { 'X-freeRP': '1' }
-const modules = { purchasing:'Purchasing and supplier bills', sales:'Sales', jobs:'Jobs' }
+const modules = { purchasing:'Purchasing and supplier bills', sales:'Sales', jobs:'Jobs', warehouse:'Warehouse transfers and counts' }
 let enabled
 const available = key => !Object.hasOwn(modules,key) || enabled.includes(key)
 
@@ -101,14 +103,14 @@ function render() {
     ${data.entities.map(c => option(c.id,c.name,c.id === entityId)).join('')}
     ${option('new','+ New company')}${option('switch',mode === 'sample' ? 'Open my books' : 'Try sample data')}
     </select>${icon('down')}</div>
-    <nav><h2>Workspace</h2>${['inventory','purchasing','sales','jobs','contacts'].map(nav).join('')}
+    <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','jobs','contacts'].map(nav).join('')}
     <h2>Finance</h2>${['bills','ledger','reports'].map(nav).join('')}</nav>
     <footer>${entityId ? btn('setup',icon('company') + 'Company setup') : ''}
     ${btn('download',icon('download') + 'Download data')}
     <div><i></i>Local database${mode === 'sample' ? ' · Sample' : ''}</div></footer>`
   document.title = pages[page] + ' · freeRP'
   const actions = { inventory:['item','New item'], contacts:['contact','New contact'], sales:['sale','New sale'], jobs:['issue','Issue parts'], bills:['bill','New bill'] }
-  const action = actions[page]
+  const action = page === 'warehouse' ? ['bin','New bin'] : actions[page]
   main.innerHTML = `<header>${btn('menu', icon('menu') + '<span class="sr">Menu</span>')}
     <h1>${pages[page]}</h1>${entityId ? btn('csv',icon('download') + 'Export CSV') +
       (page === 'inventory' ? btn('import','Import CSV') : '') +
@@ -120,6 +122,7 @@ function render() {
     return
   }
   if (page === 'inventory') inventory()
+  else if (page === 'warehouse') warehouse()
   else if (page === 'contacts') {
     $('#body').innerHTML = `<section><div class="bar"><h2>Suppliers and customers</h2>${search('contacts')}</div><div id="results"></div></section>`
     contactRows()
@@ -142,9 +145,92 @@ const search = placeholder => `<label class="search">${icon('search')}<input typ
 const match = (...values) => values.join(' ').toLowerCase().includes(query.trim().toLowerCase())
 const low = i => i.suggested > 0
 const incoming = i => i.onOrder > 0
+const binName = id => {
+  const b = data.bins.find(b => b.id === id)
+  return b.warehouse + ' / ' + b.name
+}
+const bins = () => data.bins.filter(b => b.entityId === entityId)
+const binOptions = (selected,exclude) => bins().filter(b => b.id !== exclude)
+  .map(b => option(b.id,binName(b.id),b.id === selected)).join('')
+const methods = { standard:'Standard',fifo:'First in, first out',average:'Moving average' }
+
+function warehouse() {
+  const stock = data.stock.filter(s => item(s.itemId).entityId === entityId)
+  const journal = new Set(events.map(e => e.id))
+  const value = sum(stock,s => s.value)
+  const difference = value - sum(data.lines,l => l.account === 'Inventory' && journal.has(l.eventId) ? l.debit-l.credit : 0)
+  $('#body').innerHTML = stats([['Warehouses',new Set(bins().map(b => b.warehouse.toLowerCase())).size],
+    ['Storage bins',bins().length],['Stock value',money(value)],['Ledger difference',money(difference)]]) +
+    `<section><div class="bar"><h2>Stock by location</h2>${btn('count','Record count')}${search('barcode, serial or bin')}</div>
+    <div id="results"></div></section>
+    <section><div class="bar"><h2>Bin totals</h2></div>
+    ${table(['Warehouse','Bin','#Units','#Value'],bins().map(b => {
+      const rows = stock.filter(s => s.binId === b.id)
+      return [esc(b.warehouse),esc(b.name),sum(rows,r=>r.qty),money(sum(rows,r=>r.value))]
+    }))}</section>`
+  warehouseRows()
+}
+
+function warehouseRows() {
+  const rows = []
+  csv = [['Warehouse','Bin','SKU','Item','Lot','Serial','Barcode','Units','Unit','Value','Method']]
+  data.stock.forEach((s,n) => {
+    const i = item(s.itemId)
+    if (i.entityId !== entityId || !match(i.sku,i.name,i.barcode,s.lot,s.serial,binName(s.binId))) return
+    const b = data.bins.find(b=>b.id===s.binId)
+    const detail = [binName(s.binId),s.lot && 'Lot '+s.lot,s.serial && 'Serial '+s.serial,money(s.value)].filter(Boolean)
+    rows.push([btn('detail',sub(i.name,i.sku),i.id,'link')+'<small class="bin-note">'+esc(detail.join(' · '))+'</small>',
+      esc(binName(s.binId)),esc(s.lot),esc(s.serial),s.qty+' '+esc(i.unit),money(s.value),btn('count','Count',n+1)+(bins().length>1 ? btn('transfer','Move',n+1) : '')])
+    csv.push([b.warehouse,b.name,i.sku,i.name,s.lot,s.serial,i.barcode,s.qty,i.unit,s.value/100,i.costing])
+  })
+  $('#results').innerHTML = table(['Item','Location','Lot','Serial','#On hand','#Value',''],rows,'No stock matches. Receive an order or record a count.') +
+    (bins().length===1 ? '<p>Add a second bin to move stock. Use a new warehouse name to open another location.</p>' : '')
+}
+
+function warehouseForm(type,id) {
+  const row = data.stock[id-1]
+  const move = type === 'transfer'
+  const add = type === 'bin'
+  if (!add && !items.length) return dialog('No items yet',btn('item','New item'))
+  const title = add ? 'New bin' : move ? 'Move stock' : 'Record count'
+  let fields = input('warehouse','Warehouse','Main') + input('name','Bin name')
+  if (!add) {
+    fields = select('itemId','Item',items.filter(i=>!row || i.id===row.itemId).map(i=>option(i.id,i.sku+' · '+i.name)).join('')) +
+      select('binId',move?'From':'Location',move ? option(row.binId,binName(row.binId)) : binOptions(row?.binId)) +
+      (move ? select('toBinId','To',binOptions(null,row.binId)) : '') +
+      input('lot','Lot (optional)',row?.lot,false) + input('serial','Serial number',row?.serial,false) +
+      number('qty',move?'Units to move':'Actual units counted',move ? 1 : '',move ? 1 : 0) +
+      input('person','Counted or moved by (optional)','',false) + input('reason','Reason')
+  }
+  dialog(title,`<form data-type="${type}"><div class="fields">${fields}</div>
+    <p id="preview" aria-live="polite"></p><p role="alert"></p>
+    <div class="actions">${btn('close','Cancel')}<button class="primary">${add?'Save bin':move?'Move stock':'Post count'}</button></div></form>`)
+  if (add) return
+  const f = $('form').elements
+  if (row) {
+    f.lot.readOnly = f.serial.readOnly = true
+    if (!move) f.binId.innerHTML = option(row.binId,binName(row.binId))
+  }
+  function preview() {
+    const i = item(+f.itemId.value)
+    f.serial.required = Boolean(i.serialized)
+    f.serial.closest('label').hidden = !i.serialized
+    if (!i.serialized) f.serial.value = ''
+    const current = data.stock.find(s => s.itemId === i.id && s.binId === +f.binId.value &&
+      s.lot === f.lot.value.trim() && s.serial === f.serial.value.trim())?.qty ?? 0
+    const change = +f.qty.value-current
+    $('#preview').textContent = move ? `${current} available. Total stock and value stay the same.` :
+      `${current} on record in this bin for this lot and serial. ` + (f.qty.value === '' ? 'Enter the quantity you found.' :
+        change > 0 ? `Add ${change} at ${money(i.cost)} each.` : change < 0 ? `Remove ${-change} at recorded cost.` : 'No adjustment needed.')
+  }
+  $('form').oninput = preview
+  preview()
+  if (row) f.qty.focus()
+}
+
 function inventory() {
   $('#body').innerHTML = stats([
-    ['Stock value', money(sum(items,i => i.qty * i.cost))], ['Total items', count(items.length)],
+    ['Stock value', money(sum(items,i => i.value))], ['Total items', count(items.length)],
     ['Low stock', '<i class="amber"></i>' + items.filter(low).length], ['On order', count(sum(items,i => i.onOrder))]
   ]) + `<section><div class="bar"><div class="tabs">${[['All items',items],['Low stock',items.filter(low)],['On order',items.filter(incoming)]]
     .map(([label,rows]) => btn('filter',label + ' <span>' + rows.length + '</span>',label,filter === label ? 'active' : '')).join('')}</div>
@@ -153,13 +239,13 @@ function inventory() {
 }
 function inventoryRows() {
   const visible = items.filter(i => (filter === 'All items' || (filter === 'Low stock' ? low(i) : incoming(i))) &&
-    match(i.name,i.sku,i.supplier))
+    match(i.name,i.sku,i.supplier,i.barcode))
   const status = i => low(i) ? ['Low stock','orange'] : incoming(i) ? ['On order','blue'] :
     i.qty ? ['In stock','green'] : ['Out of stock','orange']
-  csv = [['Item','SKU','Supplier','On hand','Reorder at','Target','Pack','Unit cost','Price','Status','On order','Suggested','Unit','Lead days'],
-    ...visible.map(i => [i.name,i.sku,i.supplier,i.qty,i.min,i.target,i.pack,(i.cost/100).toFixed(2),(i.price/100).toFixed(2),status(i)[0],i.onOrder,i.suggested,i.unit,i.leadDays])]
+  csv = [['Item','SKU','Supplier','On hand','Reorder at','Target','Pack','Unit cost','Price','Status','On order','Suggested','Unit','Lead days','Barcode','Costing','Serialized','Stock value'],
+    ...visible.map(i => [i.name,i.sku,i.supplier,i.qty,i.min,i.target,i.pack,(i.cost/100).toFixed(2),(i.price/100).toFixed(2),status(i)[0],i.onOrder,i.suggested,i.unit,i.leadDays,i.barcode,i.costing,i.serialized,i.value/100])]
   $('#results').innerHTML = table(['Item','Supplier','#On hand','#Reorder at','#Unit cost','Status',''],visible.map(i => [
-    btn('detail',sub(i.name,'SKU: ' + i.sku),i.id,'link'),esc(i.supplier),count(i.qty),count(i.min),money(i.cost),
+    btn('detail',sub(i.name,'SKU: ' + i.sku),i.id,'link'),esc(i.supplier),count(i.qty),count(i.min),money(i.qty ? i.value/i.qty : i.cost),
     badge(...status(i)),icon('right')
   ]), items.length ? 'No matching items.' : 'Use New item to add your first SKU.')
 }
@@ -184,6 +270,10 @@ function transactions() {
     page === 'ledger' ? 'Journal entries' : pages[page]}</h2>${search(pages[page].toLowerCase())}</div>
     <p>Open an entry to see linked records, corrections and returns.</p><div id="results"></div></section>`
   transactionRows()
+  if (buying) {
+    $('#buffer').oninput = buying.forecast
+    buying.forecast()
+  }
 }
 function transactionRows() {
   let names, rows, empty
@@ -267,7 +357,8 @@ function dialog(title,content) {
 function detail(i) {
   const history = events.filter(e => e.itemId === i.id)
   const changes = data.changes.filter(c => c.itemId === i.id).reverse()
-  dialog(i.name,`<p>${esc(i.sku)} · ${esc(i.supplier)} · ${i.leadDays} days · Cost ${money(i.cost)} per ${esc(i.unit)} · Price ${money(i.price)}</p>
+  dialog(i.name,`<p>${esc(i.sku)} · ${esc(i.supplier)} · ${i.leadDays} days · Base cost ${money(i.cost)} per ${esc(i.unit)} · Price ${money(i.price)}</p>
+    <p>${methods[i.costing]} · Stock value ${money(i.value)}${i.serialized?' · Serial tracking':''}${i.barcode?' · Barcode '+esc(i.barcode):''}</p>
     ${stats([['On hand',i.qty],['On order',i.onOrder],['Minimum',i.min],['Target',i.target]])}
     <p>${i.suggested ? 'Buy ' + i.suggested + ' units to replenish stock.' : 'No reorder needed.'} Pack size ${i.pack}.</p>
     <div class="actions">${available('purchasing') ? btn('order','Create order',i.id,'primary') : ''}
@@ -275,7 +366,7 @@ function detail(i) {
       ${i.qty && available('jobs') ? btn('issue','Issue to job',i.id) : ''}${btn('editItem','Edit item',i.id)}</div>
     ${changes.length ? '<details><summary>Previous settings</summary>' + table(['Date','Name','Supplier','Price','Min','Target','Pack','Days','Reason'],
       changes.map(({previous:p,created,reason}) => [date(created),esc(p.name),esc(p.supplier),money(p.price),p.min,p.target,p.pack,p.leadDays,esc(reason)])) + '</details>' : ''}
-    <h3>Available stock</h3>${table(['Lot','#Quantity'],data.lots.filter(l => l.itemId === i.id).map(l => [esc(l.lot || 'Unassigned'),l.qty]),'No units available.')}
+    <h3>Available stock</h3>${table(['Location','Lot','Serial','#Quantity','#Value'],data.stock.filter(l => l.itemId === i.id).map(l => [esc(binName(l.binId)),esc(l.lot || 'Unassigned'),esc(l.serial),l.qty,money(l.value)]),'No units available.')}
     <h3>Activity</h3><p>Open an event to review its posting, correct it or record a return.</p>
     ${table(['Event','Lot','Reference','#Stock change','#Value'],history.map(e => [
       btn('trace',sub(labels[e.type] + ' #' + e.id,date(e.created)),e.id,'link'),esc(e.lot),
@@ -286,8 +377,10 @@ function detail(i) {
 function returnLimit(e) {
   const remaining = e.qty - e.returned
   if (e.type === 'sale') return remaining
-  const lot = data.lots.find(l => l.itemId === e.itemId && l.lot === e.lot)
-  return Math.min(remaining,order(e.orderId).unbilled,lot?.qty || 0)
+  const source = data.moves.find(m => m.eventId === e.id)
+  const units = sum(data.moves.filter(m => m.itemId === e.itemId && m.lot === e.lot && m.binId === source.binId &&
+    m.serial === source.serial && m.layer === source.layer),m => m.qty)
+  return Math.min(remaining,order(e.orderId).unbilled,units)
 }
 function trace(id) {
   const e = events.find(row => row.id === id)
@@ -310,7 +403,7 @@ function trace(id) {
     if (max) actions = btn('return',e.type === 'sale' ? 'Customer return' : 'Return to supplier',id)
     if (max === e.qty) actions += btn('reverse','Reverse entry',id)
     if (e.returned) note = `${e.returned} of ${e.qty} units returned. `
-    if (max < e.qty - e.returned) note += 'Only unbilled units still in this lot can be returned. Reverse related payments and bills first if needed.'
+    if (max < e.qty - e.returned) note += 'Only unbilled stock still available in the original bin and lot can be returned. Reverse related payments and bills first if needed.'
   }
   dialog(labels[e.type] + ' · Entry ' + id,`<p>${esc(i.name)} · ${esc(i.sku)} · ${new Date(e.created).toLocaleString()}</p>
     <p>${esc(refs.filter(Boolean).join(' · '))}</p>
@@ -318,6 +411,10 @@ function trace(id) {
     ${stats([['Before',stock],['Change',e.movement],['After',stock+e.movement],['Value',money(e.amount)]])}
     ${o ? `<p>${po(o.id)} now · ${o.open} open · ${o.received} received · ${o.unbilled} unbilled · ${o.cancelled} cancelled · ${o.returned} returned</p>` : ''}
     ${note ? '<p>' + note + '</p>' : ''}<div class="actions">${actions}</div>
+    ${e.type === 'count' ? '<p>Physical count · '+e.qty+' on hand in this bin for the selected lot and serial.</p>' : ''}
+    ${data.moves.some(m=>m.eventId===id) ? '<h3>Stock movements</h3>'+table(['Location','Serial','Cost source','#Change','#Value'],
+      data.moves.filter(m=>m.eventId===id).map(m=>[esc(binName(m.binId)),esc(m.serial),
+        m.layer && m.layer!==id ? btn('trace','Entry '+m.layer,m.layer,'link') : methods[i.costing],m.qty,money(m.value)])) : ''}
     <h3>Journal</h3>
     ${table(['Account','#Debit','#Credit'],entries.map(l => [esc(l.account),money(l.debit),money(l.credit)]),'No financial posting for this event.')}
     ${linked.length ? '<h3>Linked entries</h3>' + table(['Event','#Units','#Value','Reason'],linked.map(r => [
@@ -358,7 +455,7 @@ function correction(type,id) {
     const amount = money(e.amount / e.qty * qty)
     const effect = {
       order: 'Close the remaining units. Stock and journal balances stay unchanged.',
-      receive: returning ? 'Remove the units and close them on the order.' : 'Remove the units and reopen them on the order.',
+      receive: returning ? 'Remove the units and close them on the order. Paid freight stays paid.' : 'Remove the units, reverse any freight payment and reopen the order.',
       sale: 'Restore stock and reduce cash and sales by ' + amount + '.',
       issue: 'Restore stock and reduce job costs by ' + amount + '.',
       bill: 'Void the bill, reduce payables and make these units available to bill again.',
@@ -397,7 +494,10 @@ function form(type,id) {
     submit = 'Save item'
     if (i) context = i.sku + ' · ' + money(i.cost) + ' per ' + i.unit + '. Existing orders and posted values stay unchanged.'
     fields = (i ? `<input type="hidden" name="itemId" value="${id}">` : input('sku','SKU') +
-      number('qty','Opening units',0,0) + input('unit','Unit of measure','each') + dollars('cost','Unit cost ($)')) +
+      number('qty','Opening units',0,0) + input('unit','Unit of measure','each') + dollars('cost','Unit cost ($)') +
+      select('costing','How to value stock',Object.entries(methods).map(([k,v])=>option(k,v)).join('')) +
+      select('serialized','Track each serial number?',option('no','No')+option('yes','Yes · start at zero'))) +
+      input('barcode','Barcode (optional)',i?.barcode,false) +
       input('name','Item name',i?.name) + input('supplier','Supplier',i?.supplier) + number('leadDays','Supplier lead time (days)',i?.leadDays ?? 0,0) +
       dollars('price','Sale price ($)',i ? (i.price/100).toFixed(2) : '') + number('min','Reorder below',i?.min ?? 0,0) +
       number('target','Target stock',i?.target ?? 0,0) + number('pack','Pack size',i?.pack ?? 1) + (i ? input('reason','Why is this changing?') : '')
@@ -408,7 +508,7 @@ function form(type,id) {
     title = {order:'New purchase order',sale:'New sale',issue:'Issue parts to job'}[type]
     submit = {order:'Create order',sale:'Record cash sale',issue:'Issue parts'}[type]
     fields = select('itemId','Item',available.map(i => option(i.id,i.name + ' · ' + i.sku,i.id === id)).join('')) +
-      number('qty','Quantity',1) + (buying ? '' : select('lot','Stock lot','')) +
+      number('qty','Quantity',1) + (buying ? '' : select('binId','Location','') + select('lot','Stock lot','') + select('serial','Serial number','')) +
       (type === 'sale' ? input('party','Customer') : '')
     context = buying ? 'This records a local purchase order. Nothing is sent to the supplier.' : ''
   } else if (type === 'pay') {
@@ -425,8 +525,10 @@ function form(type,id) {
     title = receiving ? 'Receive stock' : 'Match supplier bill'
     submit = receiving ? 'Post receipt' : 'Post bill'
     fields = select('orderId','Purchase order',choices.map(o => option(o.id,po(o.id) + ' · ' + item(o.itemId).name,o.id === id)).join('')) +
-      number('qty','Quantity') + (receiving ? input('lot','Lot (optional)','',false) : dollars('cost','Invoice unit cost ($)') + input('ref','Invoice reference'))
+      number('qty','Quantity') + (receiving ? select('binId','Receive into',binOptions()) + input('lot','Lot (optional)','',false) +
+        input('serial','Serial number','',false) + number('freight','Freight paid in cash ($)',0,0,0.01) : dollars('cost','Invoice unit cost ($)') + input('ref','Invoice reference'))
   }
+  if (['order','receive','sale','issue'].includes(type)) fields += '<label>Quantity entered in<select id="quantity-unit"></select></label>'
   if (!['item','entity','editItem','contact'].includes(type)) {
     fields += input('project',type === 'issue' ? 'Job or project' : 'Project (optional)','',type === 'issue') +
       input('department','Department (optional)','',false) + input('person','Person (optional)','',false)
@@ -450,14 +552,40 @@ function form(type,id) {
     if (f.itemId) {
       const i = item(+f.itemId.value)
       f.qty.value = type === 'order' ? i.suggested || i.pack : 1
-      if (f.lot) f.lot.innerHTML = data.lots.filter(l => l.itemId === i.id).map(l =>
-        option(l.lot,(l.lot || 'Unassigned') + ' · ' + l.qty + ' available')).join('')
+      if (f.lot) {
+        const rows = data.stock.filter(s=>s.itemId===i.id)
+        f.binId.innerHTML = [...new Set(rows.map(s=>s.binId))].map(b=>option(b,binName(b))).join('')
+        f.binId.onchange = () => {
+          const here = rows.filter(s=>s.binId===+f.binId.value)
+          f.lot.innerHTML = [...new Set(here.map(s=>s.lot))].map(l=>
+            option(l,(l || 'Unassigned')+' · '+sum(here,s=>s.lot===l?s.qty:0)+' available')).join('')
+          f.lot.onchange = () => {
+            f.serial.innerHTML = here.filter(s=>s.lot===f.lot.value).map(s=>option(s.serial,s.serial)).join('')
+            preview()
+          }
+          f.lot.onchange()
+        }
+        f.binId.onchange()
+      }
     }
     if (f.orderId) {
       linked = +f.orderId.value
       const o = order(linked)
-      f.qty.value = type === 'bill' ? o.unbilled : o.open
+      f.qty.value = type === 'bill' ? o.unbilled : item(o.itemId).serialized ? 1 : o.open
+      if (f.serial) f.serial.value = ''
       if (f.cost) f.cost.value = (o.cost/100).toFixed(2)
+    }
+    const unit = $('#quantity-unit')
+    if (unit) {
+      const i = item(f.itemId ? +f.itemId.value : order(linked).itemId)
+      unit.innerHTML = option(1,i.unit)+option(i.pack,'Packs of '+i.pack)
+      unit.closest('label').hidden = i.pack === 1 || Boolean(i.serialized && type !== 'order')
+    }
+    if (f.serial) {
+      const i = item(f.itemId ? +f.itemId.value : order(linked).itemId)
+      f.serial.required = Boolean(i.serialized)
+      f.serial.closest('label').hidden = !i.serialized
+      f.qty.max = i.serialized ? 1 : 1000000
     }
     if (linked) {
       const source = events.find(e => e.orderId === linked && e.type === 'order')
@@ -470,11 +598,17 @@ function form(type,id) {
     if (!f.itemId && !f.orderId) return
     const o = f.orderId && order(+f.orderId.value)
     const i = item(o ? o.itemId : +f.itemId.value)
-    const qty = +f.qty.value
+    const qty = +f.qty.value * Number($('#quantity-unit')?.value || 1)
     const unit = type === 'sale' ? i.price : o?.cost ?? i.cost
     let note = `${qty} × ${money(unit)} = ${money(qty*unit)}`
     if (type === 'order') note = `${i.supplier} · ${i.qty} on hand + ${i.onOrder} incoming · Target ${i.target} · Suggested ${i.suggested}. ` + note
-    if (type === 'receive') note += ` · ${o.supplier} · ${o.open} open · New stock ${i.qty+qty}`
+    if (type === 'issue' && i.costing !== 'standard') note = `${qty} units at ${methods[i.costing].toLowerCase()} cost in the selected bin and lot.`
+    if (type === 'receive') {
+      note += ` · ${o.supplier} · ${o.open} open · New stock ${i.qty+qty}`
+      const freight = Math.round(+f.freight.value*100)
+      if (freight) note += ` · Cash decreases by ${money(freight)}. ` + (i.costing==='standard' ?
+        'Freight goes to price variance.' : 'Stock value increases by '+money(qty*unit+freight)+'.')
+    }
     if (type === 'bill') {
       const difference = (Math.round(f.cost.value*100)-unit)*qty
       note = `${o.supplier} · ${o.qty} ordered · ${o.received} received · ${o.unbilled} unbilled. PO value for ${note}.`
@@ -538,10 +672,13 @@ modal.onsubmit = async event => {
     }
   } else if (command.type === 'modules') command.enabled = fields.getAll('enabled')
   else for (const [key,value] of fields) {
-    if (['cost','price'].includes(key)) command[key] = Math.round(Number(value)*100)
+    if (['cost','price','freight'].includes(key)) command[key] = Math.round(Number(value)*100)
+    else if (['binId','toBinId'].includes(key)) command[key] = Number(value)
+    else if (key === 'serialized') command.serialized = value === 'yes'
     else if (['qty','min','target','pack','leadDays','terms','itemId','orderId','billId','eventId'].includes(key)) command[key] = Number(value)
     else command[key] = value
   }
+  if ($('#quantity-unit')) command.qty *= Number($('#quantity-unit').value)
   const submit = form.querySelector('.primary')
   if (submit.disabled) return
   submit.disabled = true
@@ -617,6 +754,7 @@ document.onclick = event => {
   else if (action === 'backup') saveBackup(control)
   else if (action === 'purchasing') { modal.close(); location.hash = action }
   else if (action === 'filter') { filter = control.dataset.id; inventory() }
+  else if (['count','transfer','bin'].includes(action)) warehouseForm(action,id)
   else if (action === 'detail') detail(item(id))
   else if (action === 'trace') trace(id)
   else if (['cancel','return','reverse'].includes(action)) correction(action,id)
@@ -635,6 +773,7 @@ document.oninput = event => {
   if (event.target.id !== 'search') return
   query = event.target.value
   if (page === 'inventory') inventoryRows()
+  else if (page === 'warehouse') warehouseRows()
   else if (page === 'contacts') contactRows()
   else if (page === 'reports') {
     const position = event.target.selectionStart

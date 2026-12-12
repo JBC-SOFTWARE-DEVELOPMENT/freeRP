@@ -24,6 +24,16 @@ test('duplicate SKUs identify the CSV row and the conflict before import', () =>
   assert.throws(() => catalogCommand({}), /review/)
 })
 
+test('catalog retains barcodes and costing settings and stops lossy opening stock imports', () => {
+  const csv = header + ',Barcode,Costing,Serialized,Stock value\n' + row + ',0007,fifo,1,24.15'
+  assert.throws(()=>parseCatalog(csv),/cost layer/)
+  const zero = csv.replace(',3,',',0,')
+  const [item] = parseCatalog(zero)
+  assert.deepEqual([item.barcode,item.costing,item.serialized],['0007','fifo',true])
+  assert.throws(()=>parseCatalog(zero,[{sku:'xx',barcode:'0007'}]),/barcode/)
+  assert.throws(()=>parseCatalog(zero.replace('fifo','unknown')),/Costing/)
+})
+
 test('catalog rejects malformed CSV, incomplete rows and invalid opening values', () => {
   assert.throws(() => parseCatalog('Name,SKU'), /headers/)
   assert.throws(() => parseCatalog(header + ',sku'), /duplicate/)
