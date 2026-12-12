@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.2.0 · Single-operator preview · [MIT license](LICENSE)**
+**0.3.0 · Single-operator preview · [MIT license](LICENSE)**
 
 All features are free, with no seat fees or license limits. Shared accounts and permissions are still in development. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -28,6 +28,13 @@ On first use, Atlas Supply has twelve fictional items. The sample keeps your cha
 
 For an empty workspace, choose **Atlas Supply → Open my books → Create company**. On a small screen, open **Menu** first. **New company** adds a company to the selected database. **Try sample data** switches back.
 
+## Set up purchasing
+
+1. In **Inventory → Import CSV**, download the template. Enter whole quantities, dollar prices, a unit of measure and supplier lead days. Check the preview before posting. Each batch adds up to 500 new items. Duplicates stop the whole batch. Use **Edit item** for an existing SKU. The item history keeps prior settings and reasons.
+2. In **Contacts**, add a customer or supplier. The combination of name and type identifies one contact. Terms are stored for reference. The directory also includes names from existing records.
+3. Open **Purchasing → Supplier quotes** to compare cost and lead time. In **New purchase order**, choose one supplier, enter the quantities and check the promised date. Use **View and print purchase orders** to print or save as PDF locally. Orders created directly from item details use the catalog price and have no promised date.
+4. Receive by line. **Match invoice** posts multiple received lines together under one invoice number. Enter zero for a line to exclude it. Use **Supplier bills** to record payments by line. Review **Overdue lines** and **Supplier performance** for dated orders.
+
 ## Correct a mistake
 
 Open an item's activity or select the entry number in a table. Cancel remaining units on an order, reverse a mistaken posting, or record a partial customer or supplier return. Review the amount, enter a reason and confirm. Open the original entry again to see the linked correction. A reversal retains all original records. No external payment or refund takes place.
@@ -41,7 +48,7 @@ Open **Company setup** to choose purchasing, sales and jobs. Turning a workflow 
 - The default folder is `.freerp` under your home directory. `sample.sqlite` and `books.sqlite` are separate. Keep the directory private. The server listens on IPv4 loopback. Anyone with local access can read or modify the records. There are no logins, permissions or database encryption. Do not expose the port to a network.
 - **Download data** exports all companies in the selected database as JSON. **Export CSV** exports the current view. **Purchasing → Download draft** groups replenishment suggestions by supplier. For a restorable snapshot choose **Company setup → Back up now**. Read the [backup and upgrade guide](docs/recovery.md) before upgrading.
 - Reorder when on-hand plus outstanding units falls below the minimum. Round the gap to target up to a full pack. All stock moves in whole units at fixed cost. Opening stock uses the unnamed lot. Every sale or job issue checks availability in its selected lot.
-- The journal uses integer USD cents, cash sales, exact invoice matching and full bill payments. Each command posts atomically. One order holds one SKU. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
+- The journal uses integer USD cents, cash sales, exact invoice matching and full bill-line payments. Each command posts atomically. A receipt at a quoted price posts the difference from standard inventory cost to Purchase price variance. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
 - Use test records. There are no period locks, tax calculations or bank reconciliation. The app reads the full database into the browser. It has not been validated for live financial books or shared operation.
 
 ## Local API v1
@@ -52,6 +59,12 @@ Read `GET /api/v1/sample` or `GET /api/v1/books` with header `X-freeRP: 1`. Each
 |---|---|
 | entity | name |
 | item | entityId, sku, name, supplier, qty, min, target, pack, cost, price |
+| editItem | entityId, itemId, name, supplier, min, target, pack, price, leadDays, reason |
+| contact | entityId, kind (customer or supplier), name. Optional contact, phone, email, address, terms in days |
+| import | entityId, items (array of new item fields, including optional unit and leadDays) |
+| quote | entityId, itemId, supplier, cost, leadDays |
+| purchase | entityId, promised (YYYY-MM-DD), lines (itemId, qty, optional quoteId) |
+| match | entityId, purchaseId, ref, lines (orderId, cost, qty) |
 | order | entityId, itemId, qty |
 | receive | entityId, orderId, qty |
 | bill | entityId, orderId, ref, qty, cost |
@@ -63,7 +76,7 @@ Read `GET /api/v1/sample` or `GET /api/v1/books` with header `X-freeRP: 1`. Each
 | return | entityId, eventId, qty, reason |
 | modules | entityId, enabled (array containing any of purchasing, sales, jobs) |
 
-IDs, quantities and amounts are JSON integers. Send cost and price in cents. Text is limited to 120 characters. Event tags include person, department and project. Receipts, sales and issues also accept lot. Lot names are case-sensitive. Empty means unassigned. The browser uses this same interface.
+IDs, quantities and amounts are JSON integers. Send cost and price in cents. Text is limited to 120 characters. Event tags include person, department and project. Receipts, sales and issues also accept lot. Lot names are case-sensitive. Empty means unassigned. A purchase links its purchaseId to separate orderId values in purchaseLines. Batch import and match commands return an array of IDs. The browser uses this same interface.
 
 ## Research and contributions
 

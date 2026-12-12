@@ -1,0 +1,22 @@
+.proc-panel .bar { margin-bottom:0 }
+.proc-panel details, #proc-prices, .proc-panel .scroll { margin-top:14px }
+.proc-line { grid-template-columns:minmax(0,1fr) minmax(110px,30%); align-items:end; margin-bottom:12px }
+.proc-line label, .proc-paper h2 { overflow-wrap:anywhere }
+.proc-paper h2 { text-transform:none; letter-spacing:normal; font-size:18px }
+.proc-paper td { white-space:normal; overflow-wrap:anywhere }
+.proc-paper .num { white-space:nowrap }
+@media print {
+  @page { margin: 16mm }
+  body:has(dialog[open] .proc-paper) { background:white; font-size:11pt }
+  body:has(dialog[open] .proc-paper) > :not(dialog),
+  dialog:has(.proc-paper) > :not(.proc-paper) { display:none }
+  dialog:has(.proc-paper)::backdrop { display:none }
+  dialog[open]:has(.proc-paper) {
+    position:static; margin:0; padding:0; width:100%; max-width:none; height:auto;
+    max-height:none; overflow:visible; box-shadow:none
+  }
+  .proc-paper .scroll { overflow:visible }
+  .proc-paper h2 { border-bottom:2px solid #28234a; padding-bottom:12pt }
+  .proc-paper tr { break-inside:avoid }
+  .proc-paper th,.proc-paper td { padding:6pt 4pt; max-width:none }
+}

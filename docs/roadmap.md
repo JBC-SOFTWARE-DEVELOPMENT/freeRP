@@ -2,7 +2,9 @@
 
 Proposed sequence for a parts distributor or service shop, starting from 0.1.0. Each milestone ends with a test a business user can repeat. Versions indicate order, not delivery dates.
 
-## Current baseline
+## Current progress
+
+See [local releases](releases.md) for the tested 0.2 and 0.3 workflows. Requisitions, printable requests for supplier quotes, authenticated approvals and forecasting remain open on the longer procurement track. The next operational milestone is warehouse control and costing. All releases must meet the [six project principles](../AGENTS.md).
 
 One local operator can reorder, receive by lot, match a supplier bill, record a full payment, sell for cash and issue materials to a job. Journal entries and stock history share the same transaction. Reports group by company, project, department or person. The sample database is separate. See [verified scope](evidence.md) and [workflow research](strengths.md).
 
@@ -20,7 +22,7 @@ One local operator can reorder, receive by lot, match a supplier bill, record a 
 
 ## Public open-source preview
 
-This track can run alongside 0.2. The code has an MIT license and a local ZIP. The repository has no initial commit or public release yet.
+The local repository has an MIT license, source tags, contributor and security guides, release notes and a test workflow. Public distribution, a maintained reporting channel, project website, community documentation, external CI runs and name review remain open.
 
 1. Confirm name and license, review source and sample data for private information and third-party rights, and create a clean versioned baseline.
 2. Add automated test runs, contributor guidance, a security reporting process, release notes, versioned upgrade instructions and a reproducible source archive.

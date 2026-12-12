@@ -18,10 +18,9 @@ demo.exec('BEGIN IMMEDIATE')
 if (!demo.prepare('SELECT 1 FROM entities LIMIT 1').get()) seed(demo)
 demo.exec('COMMIT')
 
-const files = new Map([['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css']])
-const revision = db => '"' + db.prepare(
-  'SELECT (SELECT count(*) FROM events) + (SELECT count(*) FROM entities) + (SELECT count(*) FROM moduleChanges) AS n'
-).get().n + '"'
+const files = new Map([['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css'],
+  ['/import.js','text/javascript'], ['/procurement.js','text/javascript'], ['/procurement.css','text/css']])
+const revision = db => '"' + db.prepare('SELECT token FROM revision').get().token + '"'
 
 const server = createServer(async (req, res) => {
   const host = '127.0.0.1:' + server.address().port
@@ -62,7 +61,7 @@ const server = createServer(async (req, res) => {
     req.setEncoding('utf8')
     for await (const chunk of req) {
       body += chunk
-      if (body.length > 16384) return send(413, 'Request too large.')
+      if (body.length > 2 * 1024 * 1024) return send(413, 'Request too large.')
     }
     let command
     try { command = JSON.parse(body) } catch { return send(400, 'Invalid JSON.') }

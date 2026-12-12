@@ -1,6 +1,8 @@
 import { initModules, configure, checkEnabled, moduleState } from './modules.mjs'
+import { initProcurement, purchase, purchaseState } from './procurement.mjs'
+import { check, text, integer } from './validation.mjs'
 
-export const schemaVersion = 1
+export const schemaVersion = 3
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -69,8 +71,26 @@ export function init(db) {
   try {
     const version = db.prepare('PRAGMA user_version').get().user_version
     if (version === 0) db.exec(firstSchema)
-    else if (version !== schemaVersion) throw new Error('Unsupported freeRP database version.')
+    else if (version < 0 || version > schemaVersion) throw new Error('Unsupported freeRP database version.')
     initModules(db)
+    if (version < 2) {
+      initProcurement(db)
+      db.exec(`ALTER TABLE items ADD COLUMN unit TEXT NOT NULL DEFAULT 'each';
+        ALTER TABLE items ADD COLUMN leadDays INTEGER NOT NULL DEFAULT 0;
+        CREATE INDEX orderEvents ON events(orderId,type);
+        PRAGMA user_version = 2`)
+    }
+    if (version < 3) db.exec(`
+      CREATE TABLE changes(id INTEGER PRIMARY KEY, entityId INTEGER NOT NULL REFERENCES entities,
+        itemId INTEGER NOT NULL REFERENCES items, previous TEXT NOT NULL, reason TEXT NOT NULL, created TEXT NOT NULL) STRICT;
+      CREATE TABLE contacts(id INTEGER PRIMARY KEY, entityId INTEGER NOT NULL REFERENCES entities,
+        kind TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE, contact TEXT NOT NULL, phone TEXT NOT NULL,
+        email TEXT NOT NULL, address TEXT NOT NULL, terms INTEGER NOT NULL, created TEXT NOT NULL) STRICT;
+      ALTER TABLE orders ADD COLUMN description TEXT NOT NULL DEFAULT '';
+      UPDATE orders SET description=(SELECT name FROM items WHERE id=orders.itemId);
+      CREATE TABLE revision(token TEXT NOT NULL) STRICT;
+      INSERT INTO revision VALUES (hex(randomblob(16)));
+      PRAGMA user_version=3`)
     db.exec('COMMIT')
   } catch (error) {
     db.exec('ROLLBACK')
@@ -98,28 +118,15 @@ export function state(db) {
   for (const event of events) event.reversed = Boolean(event.reversed)
   return {
     ...moduleState(db),
+    ...purchaseState(db),
+    contacts: db.prepare('SELECT * FROM contacts ORDER BY id').all(),
+    changes: db.prepare('SELECT * FROM changes ORDER BY id').all().map(r => ({...r,previous:JSON.parse(r.previous)})),
     entities: db.prepare('SELECT * FROM entities ORDER BY id').all(),
     lots: db.prepare('SELECT * FROM lots WHERE qty > 0 ORDER BY itemId, lot').all(),
-    items, orders: db.prepare('SELECT * FROM orderStatus ORDER BY id').all(), bills, events,
+    items, orders: db.prepare(`SELECT o.*, e.party AS supplier FROM orderStatus o
+      JOIN events e ON e.orderId=o.id AND e.type='order' ORDER BY o.id`).all(), bills, events,
     lines: db.prepare('SELECT * FROM lines ORDER BY rowid').all()
   }
-}
-
-function check(valid, message) {
-  if (!valid) throw Object.assign(new Error(message), { status: 400 })
-}
-
-function text(value, field, required = true) {
-  check(typeof value === 'string' && value.length <= 120 && !/[\x00-\x1f\x7f]/u.test(value),
-    `Use up to 120 characters on one line for ${field}.`)
-  check(!required || value.trim(), `Enter a value for ${field}.`)
-  return value.trim()
-}
-
-function integer(value, field, min = 1, max = Number.MAX_SAFE_INTEGER) {
-  check(Number.isSafeInteger(value) && value >= min && value <= max,
-    `Use a whole number between ${min} and ${max} for ${field}.`)
-  return value
 }
 
 export function post(db, command) {
@@ -127,6 +134,7 @@ export function post(db, command) {
   db.exec(nested ? 'SAVEPOINT posting' : 'BEGIN IMMEDIATE')
   try {
     const id = record(db, command)
+    db.exec('UPDATE revision SET token=hex(randomblob(16))')
     db.exec(nested ? 'RELEASE posting' : 'COMMIT')
     return id
   } catch (error) {
@@ -188,7 +196,7 @@ function correct(db, cmd) {
   return journal(db, { ...source, type, qty, amount: scale(source.amount), sourceId: source.id, reason }, entries)
 }
 
-function record(db, cmd) {
+function record(db, cmd, quote, sameInvoice = false) {
   check(cmd && typeof cmd === 'object' && !Array.isArray(cmd), 'Expected a transaction.')
   const { type, entityId, person = '', department = '', project = '' } = cmd
   if (type === 'entity') {
@@ -197,8 +205,22 @@ function record(db, cmd) {
   check(db.prepare('SELECT id FROM entities WHERE id = ?').get(integer(entityId, 'company')), 'Unknown company.')
   if (type === 'modules') return configure(db, cmd)
   checkEnabled(db, cmd)
-  if (['cancel', 'reverse', 'return'].includes(type)) return correct(db, cmd)
   const created = new Date().toISOString()
+  if (type === 'contact') {
+    check(['supplier','customer'].includes(cmd.kind),'Choose supplier or customer.')
+    const email = text(cmd.email ?? '', 'email', false)
+    check(!email || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),'Enter an email address or leave it blank.')
+    return db.prepare(`INSERT INTO contacts(entityId,kind,name,contact,phone,email,address,terms,created)
+      VALUES (?,?,?,?,?,?,?,?,?)`).run(entityId,cmd.kind,text(cmd.name,'name'),text(cmd.contact ?? '','contact',false),
+      text(cmd.phone ?? '','phone',false),email,text(cmd.address ?? '','address',false),
+      integer(cmd.terms ?? 0,'payment terms',0,3650),created).lastInsertRowid
+  }
+  if (type === 'import') {
+    check(Array.isArray(cmd.items) && cmd.items.length && cmd.items.length <= 500, 'Import 1 to 500 items at once.')
+    return cmd.items.map(row => record(db, { ...row, type:'item', entityId }))
+  }
+  if (['purchase','quote','match'].includes(type)) return purchase(db,cmd,record)
+  if (['cancel', 'reverse', 'return'].includes(type)) return correct(db, cmd)
   const lot = text(cmd.lot === undefined ? '' : cmd.lot, 'lot', false)
   check(!lot || ['receive', 'sale', 'issue'].includes(type), 'This transaction does not use a lot.')
   let itemId, qty, amount, party = '', orderId = null, billId = null
@@ -206,17 +228,29 @@ function record(db, cmd) {
   const pair = (debit, credit, cents) => {
     if (cents) entries.push([debit, cents, 0], [credit, 0, cents])
   }
-  if (type !== 'pay') qty = integer(cmd.qty, 'quantity', type === 'item' ? 0 : 1, 1000000)
-  if (type === 'item') {
+  if (!['pay','editItem'].includes(type)) qty = integer(cmd.qty, 'quantity', type === 'item' ? 0 : 1, 1000000)
+  if (type === 'item' || type === 'editItem') {
     const min = integer(cmd.min, 'minimum', 0, 1000000)
     const target = integer(cmd.target, 'target', min, 1000000)
     const pack = integer(cmd.pack, 'pack size', 1, 1000000)
     check(Math.ceil(target / pack) * pack <= 1000000, 'Target rounded to a full pack exceeds 1,000,000 units.')
-    const cost = integer(cmd.cost, 'cost in cents', 1, 1000000000)
     const price = integer(cmd.price, 'price in cents', 1, 1000000000)
-    itemId = db.prepare(`INSERT INTO items(entityId,sku,name,supplier,min,target,pack,cost,price)
-      VALUES (?,?,?,?,?,?,?,?,?)`).run(entityId, text(cmd.sku, 'SKU'), text(cmd.name, 'item name'),
-      text(cmd.supplier, 'supplier'), min, target, pack, cost, price).lastInsertRowid
+    const values = [text(cmd.name,'item name'),text(cmd.supplier,'supplier'),min,target,pack,price,
+      integer(cmd.leadDays ?? 0,'lead time',0,3650)]
+    if (type === 'editItem') {
+      itemId = integer(cmd.itemId,'item')
+      const previous = db.prepare('SELECT * FROM items WHERE entityId=? AND id=?').get(entityId,itemId)
+      check(previous,'Unknown item for this company.')
+      check(['sku','unit','qty','cost'].every(key => !(key in cmd)),'Stock, cost, SKU and unit cannot be edited here.')
+      db.prepare('INSERT INTO changes(entityId,itemId,previous,reason,created) VALUES (?,?,?,?,?)')
+        .run(entityId,itemId,JSON.stringify(previous),text(cmd.reason,'reason'),created)
+      db.prepare('UPDATE items SET name=?,supplier=?,min=?,target=?,pack=?,price=?,leadDays=? WHERE id=?')
+        .run(...values,itemId)
+      return itemId
+    }
+    const cost = integer(cmd.cost, 'cost in cents', 1, 1000000000)
+    itemId = db.prepare(`INSERT INTO items(entityId,sku,name,supplier,min,target,pack,price,leadDays,cost,unit)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(entityId,text(cmd.sku,'SKU'),...values,cost,text(cmd.unit ?? 'each','unit')).lastInsertRowid
     amount = qty * cost
     pair('Inventory', 'Opening equity', amount)
   } else if (['order', 'sale', 'issue'].includes(type)) {
@@ -225,9 +259,11 @@ function record(db, cmd) {
     check(item, 'Unknown item for this company.')
     amount = qty * item.cost
     if (type === 'order') {
-      party = item.supplier
-      orderId = db.prepare('INSERT INTO orders(entityId,itemId,qty,cost,created) VALUES (?,?,?,?,?)')
-        .run(entityId, itemId, qty, item.cost, created).lastInsertRowid
+      party = quote?.supplier ?? item.supplier
+      const cost = quote?.cost ?? item.cost
+      amount = qty * cost
+      orderId = db.prepare('INSERT INTO orders(entityId,itemId,qty,cost,created,description) VALUES (?,?,?,?,?,?)')
+        .run(entityId, itemId, qty, cost, created,item.name).lastInsertRowid
     } else {
       checkStock(db, itemId, lot, qty)
       if (type === 'sale') {
@@ -252,7 +288,8 @@ function record(db, cmd) {
     } else {
       orderId = integer(cmd.orderId, 'order')
     }
-    const order = db.prepare(`SELECT o.*, i.supplier FROM orderStatus o JOIN items i ON i.id = o.itemId
+    const order = db.prepare(`SELECT o.*, e.party AS supplier, i.cost AS standardCost FROM orderStatus o
+      JOIN items i ON i.id = o.itemId JOIN events e ON e.orderId=o.id AND e.type='order'
       WHERE o.id = ? AND o.entityId = ?`).get(orderId, entityId)
     check(order, 'Unknown order for this company.')
     itemId = order.itemId
@@ -261,12 +298,14 @@ function record(db, cmd) {
     if (type === 'receive') {
       check(qty <= order.open, 'Quantity exceeds the remaining units on this order.')
       db.prepare('UPDATE orders SET received = received + ? WHERE id = ?').run(qty, orderId)
-      pair('Inventory', 'Received not billed', amount)
+      const value = qty * order.standardCost
+      entries.push(['Inventory',value,0], ['Received not billed',0,amount])
+      if (amount !== value) entries.push(['Purchase price variance',Math.max(0,amount-value),Math.max(0,value-amount)])
     } else if (type === 'bill') {
       const ref = text(cmd.ref, 'invoice reference')
       check(cmd.cost === order.cost, 'Unit cost does not match the purchase order.')
-      check(!db.prepare(`SELECT b.id FROM bills b JOIN orders o ON o.id = b.orderId JOIN items i ON i.id = o.itemId
-        WHERE b.entityId = ? AND NOT b.voided AND i.supplier = ? COLLATE NOCASE AND b.ref = ?`).get(entityId, party, ref),
+      check(sameInvoice || !db.prepare(`SELECT b.id FROM bills b JOIN events e ON e.orderId=b.orderId AND e.type='order'
+        WHERE b.entityId = ? AND NOT b.voided AND e.party = ? COLLATE NOCASE AND b.ref = ?`).get(entityId, party, ref),
         'That invoice reference already exists for this supplier.')
       check(qty <= order.unbilled, 'Quantity exceeds the units received and still unbilled.')
       billId = db.prepare('INSERT INTO bills(entityId,orderId,ref,qty,cost,created) VALUES (?,?,?,?,?,?)')

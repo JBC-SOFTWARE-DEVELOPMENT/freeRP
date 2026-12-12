@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { init, post, state } from './ledger.mjs'
+import { init, post, state, schemaVersion } from './ledger.mjs'
 
 function setup(t) {
   const db = new DatabaseSync(':memory:')
@@ -142,12 +142,18 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
     ALTER TABLE orders DROP COLUMN returned;
     ALTER TABLE bills DROP COLUMN voided;
     DROP TABLE moduleChanges;
+    DROP TABLE changes; DROP TABLE contacts; DROP TABLE revision;
+    ALTER TABLE orders DROP COLUMN description;
+    DROP TABLE purchaseLines; DROP TABLE purchaseOrders; DROP TABLE quotes;
+    DROP INDEX orderEvents;
+    ALTER TABLE items DROP COLUMN unit;
+    ALTER TABLE items DROP COLUMN leadDays;
     CREATE VIEW lots AS SELECT itemId,lot,sum(CASE WHEN type IN ('sale','issue') THEN -qty ELSE qty END) AS qty
       FROM events WHERE type IN ('item','receive','sale','issue') GROUP BY itemId, lot;
     PRAGMA user_version = 0;
   `)
   init(db)
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, 1)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version, schemaVersion)
   assert.deepEqual(read(), expected)
   send({ type: 'return', eventId: receipt, qty: 2 })
   const after = read()
@@ -156,7 +162,7 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
   assert.equal(after.orders[0].unbilled, 0)
   assert.equal(after.items[0].qty, 4)
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), [])
-  db.exec('PRAGMA user_version = 2')
+  db.exec('PRAGMA user_version = 9999')
   assert.throws(() => init(db), /Unsupported/)
   assert.deepEqual(read(), after)
 })

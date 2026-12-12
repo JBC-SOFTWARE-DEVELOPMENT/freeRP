@@ -1,0 +1,123 @@
+const required = ['Item','SKU','Supplier','On hand','Reorder at','Target','Pack','Unit cost','Price']
+const maxSize = 1024 * 1024
+const previews = new WeakMap()
+
+// Item fields are single-line. Keep physical CSV row numbers in validation errors.
+function fields(line, row) {
+  const cells = []
+  const pattern = /(?:"((?:[^"]|"")*)"|([^",]*))(?:,|$)/y
+  do {
+    const match = pattern.exec(line)
+    if (!match) throw Error(`Row ${row} has invalid quotes. Use two quotes inside a quoted field and keep each item on one line.`)
+    cells.push((match[2] ?? match[1].replaceAll('""','"')).trim())
+    if (cells.length > 64) throw Error(`Row ${row} has too many columns. Check commas and quoted fields.`)
+    if (!match[0].endsWith(',')) return cells
+  } while (true)
+}
+
+export function parseCatalog(text, items = []) {
+  if (typeof text !== 'string' || text.length > maxSize) throw Error('Choose a CSV file up to 1 MiB.')
+  const lines = text.replace(/^\uFEFF/,'').split(/\r\n?|\n/)
+  const headers = fields(lines[0],1).map(h => h.toLowerCase())
+  if (new Set(headers).size !== headers.length) throw Error('Row 1 has duplicate column names. Use each header once.')
+  const missing = required.filter(h => !headers.includes(h.toLowerCase()))
+  if (missing.length) throw Error('Row 1 needs these headers — ' + missing.join(', ') + '. Use the CSV template.')
+  const seen = new Map(items.map(i => [i.sku.toLowerCase(),'this company']))
+  const rows = []
+  let total = 0
+  for (let n = 1; n < lines.length; n++) {
+    if (!lines[n].trim()) continue
+    if (rows.length === 500) throw Error('Import up to 500 items at once. Split the file and keep the headers in each copy.')
+    const row = n + 1
+    const cells = fields(lines[n],row)
+    const fail = msg => { throw Error(`Row ${row} — ${msg}`) }
+    if (cells.length !== headers.length) fail(`Expected ${headers.length} columns, found ${cells.length}. Check for missing or extra commas.`)
+    const get = key => cells[headers.indexOf(key.toLowerCase())]
+    function label(key) {
+      const value = (get(key) || (key === 'Unit' ? 'each' : '')).replace(/^'(?=[=+@\-＝＋＠－])/u,'')
+      if (!value || value.length > 120 || /[\x00-\x1f\x7f]/.test(value)) fail(`${key} needs 1 to 120 characters on one line.`)
+      return value
+    }
+    function whole(key, min = 0) {
+      const value = get(key)
+      if (!/^\d+$/.test(value) || +value < min || +value > 1000000) fail(`${key} must be a whole number from ${min} to 1,000,000.`)
+      return +value
+    }
+    function cents(key) {
+      const value = get(key)
+      if (!/^(?:\d+|\d*\.\d{1,2})$/.test(value)) fail(`Enter ${key} in dollars, for example 12.50.`)
+      const [dollars, fraction = ''] = value.split('.')
+      const amount = Number(dollars + fraction.padEnd(2,'0'))
+      if (amount < 1 || amount > 1000000000) fail(`${key} must be between $0.01 and $10,000,000.`)
+      return amount
+    }
+    const sku = label('SKU')
+    const duplicate = seen.get(sku.toLowerCase())
+    if (duplicate) fail(`SKU “${sku}” already exists in ${duplicate}. Use a unique SKU.`)
+    seen.set(sku.toLowerCase(),'row ' + row)
+    const min = whole('Reorder at'), target = whole('Target'), pack = whole('Pack',1)
+    if (target < min) fail('Target must be at least the reorder level.')
+    if (Math.ceil(target / pack) * pack > 1000000) fail('Target rounded to a full pack exceeds 1,000,000.')
+    const qty = whole('On hand'), cost = cents('Unit cost')
+    total += qty * cost
+    if (!Number.isSafeInteger(total)) fail('Opening stock value exceeds the supported total.')
+    const item = { sku, name:label('Item'), supplier:label('Supplier'), qty, min, target, pack, cost, price:cents('Price'), unit:label('Unit') }
+    if (get('Lead days')) {
+      item.leadDays = whole('Lead days')
+      if (item.leadDays > 3650) fail('Lead days cannot exceed 3,650.')
+    }
+    rows.push(item)
+  }
+  if (!rows.length) throw Error('Add at least one item below the header row.')
+  return rows
+}
+
+export function catalogCommand(form) {
+  const items = previews.get(form)
+  if (!items) throw Error('Choose a CSV file and review the items first.')
+  return { type:'import', items }
+}
+
+export function importCatalog({dialog,items,esc,table,btn}) {
+  const template = '\ufeff' + [...required,'Unit','Lead days'].join(',') + '\r\n'
+  dialog('Import items',`<form data-type="import">
+    <p>Add up to 500 new items from a UTF-8 CSV file (1 MiB). Use whole quantities and dollar amounts like 12.50. Extra columns are ignored.</p>
+    <p><a href="data:text/csv;charset=utf-8,${encodeURIComponent(template)}" download="freeRP-items.csv">Download CSV template</a></p>
+    <label>Choose CSV file <input type="file" accept=".csv,text/csv" required></label>
+    <p role="alert"></p><p role="status">Check the preview before posting opening stock.</p>
+    <div class="actions">${btn('close','Cancel')}<button class="primary" disabled>Import items</button></div>
+    <div id="catalog-preview"></div>
+  </form>`)
+  const form = document.querySelector('dialog form[data-type="import"]')
+  const input = form.querySelector('input')
+  const submit = form.querySelector('.primary')
+  const preview = form.querySelector('#catalog-preview')
+  const status = form.querySelector('[role=status]')
+  const alert = form.querySelector('[role=alert]')
+  const usd = new Intl.NumberFormat('en-US',{ style:'currency', currency:'USD' })
+  input.onchange = async () => {
+    const file = input.files[0]
+    submit.disabled = true
+    previews.delete(form)
+    preview.textContent = alert.textContent = status.textContent = ''
+    if (!file) return
+    try {
+      if (file.size > maxSize) throw Error('Choose a CSV file up to 1 MiB.')
+      const bytes = await file.arrayBuffer()
+      if (input.files[0] !== file) return
+      const rows = parseCatalog(new TextDecoder('utf-8',{fatal:true}).decode(bytes),items)
+      const total = rows.reduce((sum,i) => sum + i.qty*i.cost,0)
+      preview.innerHTML = table(['Item','Supplier','#On hand','#Unit cost','#Price','#Reorder at','#Target','#Pack'],rows.map(i => [
+        '<b>' + esc(i.name) + '</b><small>' + esc(i.sku) + '</small>',esc(i.supplier),i.qty + ' ' + esc(i.unit),
+        usd.format(i.cost/100),usd.format(i.price/100),i.min,i.target,i.pack
+      ]))
+      status.textContent = `${rows.length} new ${rows.length === 1 ? 'item' : 'items'} · Opening stock value ${usd.format(total/100)}. Review the rows below before importing.`
+      previews.set(form,rows)
+      submit.disabled = false
+    } catch (error) {
+      if (input.files[0] === file) alert.textContent = error instanceof TypeError || error instanceof DOMException ?
+        'Cannot read this file. Save it as a UTF-8 CSV and try again.' : error.message
+    }
+  }
+  input.focus()
+}

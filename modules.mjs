@@ -1,5 +1,5 @@
 const workflows = {
-  purchasing: ['order','receive','bill','pay'],
+  purchasing: ['order','receive','bill','pay','purchase','quote','match'],
   sales: ['sale'],
   jobs: ['issue']
 }
