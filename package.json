@@ -1,6 +1,7 @@
 {
   "name": "freerp",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "type": "module",
   "private": true,
   "license": "MIT",
   "engines": { "node": ">=24.2.0" },

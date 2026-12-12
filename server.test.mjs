@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
+import { verify } from './recovery.mjs'
 
 test('isolated books, local request checks and stale write protection', { timeout: 10000 }, async t => {
   const dir = mkdtempSync(join(tmpdir(), 'freerp-test-'))
@@ -30,4 +31,13 @@ test('isolated books, local request checks and stale write protection', { timeou
   const sample = await (await fetch(url + 'sample', { headers })).json()
   assert.deepEqual(sample.entities.map(c => c.name), ['Atlas Supply'])
   assert.equal(sample.items.find(i => i.sku === 'CPL-12').suggested, 7)
+  const current = await fetch(url + 'books', { headers })
+  request.headers['If-Match'] = current.headers.get('etag')
+  request.body = JSON.stringify({ type:'modules', entityId:1, enabled:[] })
+  assert.equal((await fetch(url + 'books', request)).status, 201)
+  assert.equal((await fetch(url + 'books', request)).status, 409)
+  assert.equal((await fetch(url + 'backup', { method:'POST' })).status, 403)
+  const snapshot = await fetch(url + 'backup', { method:'POST', headers })
+  assert.equal(snapshot.status, 201)
+  await verify((await snapshot.json()).folder)
 })

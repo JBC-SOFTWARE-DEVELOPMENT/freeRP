@@ -1,0 +1,36 @@
+const workflows = {
+  purchasing: ['order','receive','bill','pay'],
+  sales: ['sale'],
+  jobs: ['issue']
+}
+
+export function initModules(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS moduleChanges (
+    id INTEGER PRIMARY KEY, entityId INTEGER NOT NULL REFERENCES entities,
+    enabled TEXT NOT NULL, created TEXT NOT NULL
+  ) STRICT`)
+}
+
+export function moduleState(db) {
+  const moduleChanges = db.prepare('SELECT * FROM moduleChanges ORDER BY id').all()
+  for (const change of moduleChanges) change.enabled = JSON.parse(change.enabled)
+  return { moduleChanges }
+}
+
+export function configure(db, { entityId, enabled }) {
+  if (!Array.isArray(enabled) || enabled.some(k => typeof k !== 'string' || !Object.hasOwn(workflows,k)) ||
+      new Set(enabled).size !== enabled.length) {
+    throw Object.assign(new Error('Choose each available module at most once.'), { status: 400 })
+  }
+  return db.prepare('INSERT INTO moduleChanges(entityId,enabled,created) VALUES (?,?,?)')
+    .run(entityId, JSON.stringify(enabled), new Date().toISOString()).lastInsertRowid
+}
+
+export function checkEnabled(db, { entityId, type }) {
+  const key = Object.keys(workflows).find(k => workflows[k].includes(type))
+  if (!key) return
+  const change = db.prepare('SELECT enabled FROM moduleChanges WHERE entityId=? ORDER BY id DESC LIMIT 1').get(entityId)
+  if (change && !JSON.parse(change.enabled).includes(key)) {
+    throw Object.assign(new Error('This workflow is off. Enable it in Company setup first.'), { status: 400 })
+  }
+}

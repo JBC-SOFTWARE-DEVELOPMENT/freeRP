@@ -5,9 +5,11 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { init, post, state } from './ledger.mjs'
 import { seed } from './sample.mjs'
+import { backup, startupBackup } from './recovery.mjs'
 
 const dir = process.env.FREERP_HOME || join(homedir(), '.freerp')
 mkdirSync(dir, { recursive: true, mode: 0o700 })
+await startupBackup(dir)
 const books = new DatabaseSync(join(dir, 'books.sqlite'))
 const demo = new DatabaseSync(join(dir, 'sample.sqlite'))
 init(books)
@@ -18,7 +20,7 @@ demo.exec('COMMIT')
 
 const files = new Map([['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css']])
 const revision = db => '"' + db.prepare(
-  'SELECT (SELECT count(*) FROM events) + (SELECT count(*) FROM entities) AS n'
+  'SELECT (SELECT count(*) FROM events) + (SELECT count(*) FROM entities) + (SELECT count(*) FROM moduleChanges) AS n'
 ).get().n + '"'
 
 const server = createServer(async (req, res) => {
@@ -41,9 +43,12 @@ const server = createServer(async (req, res) => {
       return res.end(bytes)
     }
     if (req.url === '/favicon.ico') return res.writeHead(204).end()
+    if (req.headers['x-freerp'] !== '1') return send(403, 'Missing X-freeRP header.')
+    if (req.url === '/api/v1/backup' && req.method === 'POST') {
+      return send(201, { folder: await backup(dir) })
+    }
     const db = req.url === '/api/v1/sample' ? demo : req.url === '/api/v1/books' ? books : null
     if (!db) return send(404, 'Unknown route.')
-    if (req.headers['x-freerp'] !== '1') return send(403, 'Missing X-freeRP header.')
     if (req.method === 'GET') {
       db.exec('BEGIN')
       const data = state(db)

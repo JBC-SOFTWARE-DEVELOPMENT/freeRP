@@ -2,7 +2,9 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.1.0 · Single-operator pilot · [MIT license](LICENSE)**
+**0.2.0 · Single-operator preview · [MIT license](LICENSE)**
+
+All features are free, with no seat fees or license limits. Shared accounts and permissions are still in development. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
 ## Run it
 
@@ -26,13 +28,21 @@ On first use, Atlas Supply has twelve fictional items. The sample keeps your cha
 
 For an empty workspace, choose **Atlas Supply → Open my books → Create company**. On a small screen, open **Menu** first. **New company** adds a company to the selected database. **Try sample data** switches back.
 
+## Correct a mistake
+
+Open an item's activity or select the entry number in a table. Cancel remaining units on an order, reverse a mistaken posting, or record a partial customer or supplier return. Review the amount, enter a reason and confirm. Open the original entry again to see the linked correction. A reversal retains all original records. No external payment or refund takes place.
+
+For a paid invoice reverse the payment first, then the bill. A receipt reversal reopens units for delivery. A supplier return closes those units. Both require enough unbilled quantity on the order and enough stock in the lot. If part has already been returned, use a return for any remainder.
+
+Open **Company setup** to choose purchasing, sales and jobs. Turning a workflow off blocks new work and keeps history, reports and corrections. Re-enable it to finish outstanding orders.
+
 ## Data and operating limits
 
 - The default folder is `.freerp` under your home directory. `sample.sqlite` and `books.sqlite` are separate. Keep the directory private. The server listens on IPv4 loopback. Anyone with local access can read or modify the records. There are no logins, permissions or database encryption. Do not expose the port to a network.
-- **Download data** exports the current database, including every company, as JSON. **Export CSV** exports the current view. **Purchasing → Download draft** groups replenishment suggestions by supplier. The JSON files have no restore command. To back up, stop the server and copy the entire database folder. To check a copy, start freeRP with `FREERP_HOME` pointing at the copied folder.
+- **Download data** exports all companies in the selected database as JSON. **Export CSV** exports the current view. **Purchasing → Download draft** groups replenishment suggestions by supplier. For a restorable snapshot choose **Company setup → Back up now**. Read the [backup and upgrade guide](docs/recovery.md) before upgrading.
 - Reorder when on-hand plus outstanding units falls below the minimum. Round the gap to target up to a full pack. All stock moves in whole units at fixed cost. Opening stock uses the unnamed lot. Every sale or job issue checks availability in its selected lot.
 - The journal uses integer USD cents, cash sales, exact invoice matching and full bill payments. Each command posts atomically. One order holds one SKU. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
-- Use test records. There are no reversals, returns, order cancellations, period locks, tax calculations or bank reconciliation. The app reads the full database into the browser. It has not been validated for live financial books or shared operation.
+- Use test records. There are no period locks, tax calculations or bank reconciliation. The app reads the full database into the browser. It has not been validated for live financial books or shared operation.
 
 ## Local API v1
 
@@ -48,6 +58,10 @@ Read `GET /api/v1/sample` or `GET /api/v1/books` with header `X-freeRP: 1`. Each
 | pay | entityId, billId |
 | sale | entityId, itemId, qty, party |
 | issue | entityId, itemId, qty, project |
+| cancel | entityId, orderId, reason |
+| reverse | entityId, eventId, reason |
+| return | entityId, eventId, qty, reason |
+| modules | entityId, enabled (array containing any of purchasing, sales, jobs) |
 
 IDs, quantities and amounts are JSON integers. Send cost and price in cents. Text is limited to 120 characters. Event tags include person, department and project. Receipts, sales and issues also accept lot. Lot names are case-sensitive. Empty means unassigned. The browser uses this same interface.
 

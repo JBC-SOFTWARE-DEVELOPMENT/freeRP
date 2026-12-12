@@ -1,6 +1,8 @@
-export function init(db) {
-  db.exec(`
-    PRAGMA foreign_keys = ON;
+import { initModules, configure, checkEnabled, moduleState } from './modules.mjs'
+
+export const schemaVersion = 1
+
+const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
       id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE
     ) STRICT;
@@ -35,18 +37,52 @@ export function init(db) {
       debit INTEGER NOT NULL, credit INTEGER NOT NULL, PRIMARY KEY (eventId, account)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS eventLots ON events(itemId, lot);
-    CREATE VIEW IF NOT EXISTS lots AS
-      SELECT itemId, lot, sum(CASE WHEN type IN ('sale','issue') THEN -qty ELSE qty END) AS qty
-      FROM events WHERE type IN ('item','receive','sale','issue')
-      GROUP BY itemId, lot;
-  `)
+    ALTER TABLE events ADD COLUMN sourceId INTEGER REFERENCES events;
+    ALTER TABLE events ADD COLUMN reason TEXT NOT NULL DEFAULT '';
+    ALTER TABLE orders ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE orders ADD COLUMN returned INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE bills ADD COLUMN voided INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX eventSource ON events(sourceId, type);
+    CREATE INDEX orderBills ON bills(orderId);
+    CREATE VIEW history AS
+      SELECT e.*,
+        CASE
+          WHEN e.type IN ('item','receive') OR src.type IN ('sale','issue') THEN e.qty
+          WHEN e.type IN ('sale','issue') OR src.type = 'receive' THEN -e.qty
+          ELSE 0
+        END AS movement,
+        EXISTS(SELECT 1 FROM events r WHERE r.sourceId = e.id AND r.type = 'reverse') AS reversed,
+        coalesce((SELECT sum(r.qty) FROM events r WHERE r.sourceId = e.id AND r.type = 'return'),0) AS returned
+      FROM events e LEFT JOIN events src ON src.id = e.sourceId;
+    DROP VIEW IF EXISTS lots;
+    CREATE VIEW lots AS
+      SELECT itemId, lot, sum(movement) AS qty FROM history GROUP BY itemId, lot;
+    CREATE VIEW orderStatus AS
+      SELECT o.*, qty - received - cancelled - returned AS open,
+        received - coalesce((SELECT sum(b.qty) FROM bills b WHERE b.orderId = o.id AND NOT b.voided),0) AS unbilled
+      FROM orders o;
+    PRAGMA user_version = 1;
+`
+
+export function init(db) {
+  db.exec('PRAGMA foreign_keys = ON; BEGIN IMMEDIATE')
+  try {
+    const version = db.prepare('PRAGMA user_version').get().user_version
+    if (version === 0) db.exec(firstSchema)
+    else if (version !== schemaVersion) throw new Error('Unsupported freeRP database version.')
+    initModules(db)
+    db.exec('COMMIT')
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 
 export function state(db) {
   const items = db.prepare(`
     SELECT i.*, coalesce((SELECT sum(qty) FROM lots WHERE itemId = i.id), 0) AS qty,
-      coalesce(sum(o.qty - o.received), 0) AS onOrder
-    FROM items i LEFT JOIN orders o ON o.itemId = i.id
+      coalesce(sum(o.open), 0) AS onOrder
+    FROM items i LEFT JOIN orderStatus o ON o.itemId = i.id
     GROUP BY i.id ORDER BY i.id
   `).all()
   for (const item of items) {
@@ -54,12 +90,17 @@ export function state(db) {
     item.suggested = available < item.min ? Math.ceil((item.target - available) / item.pack) * item.pack : 0
   }
   const bills = db.prepare('SELECT * FROM bills ORDER BY id').all()
-  for (const bill of bills) bill.paid = Boolean(bill.paid)
+  for (const bill of bills) {
+    bill.paid = Boolean(bill.paid)
+    bill.voided = Boolean(bill.voided)
+  }
+  const events = db.prepare('SELECT * FROM history ORDER BY id').all()
+  for (const event of events) event.reversed = Boolean(event.reversed)
   return {
+    ...moduleState(db),
     entities: db.prepare('SELECT * FROM entities ORDER BY id').all(),
     lots: db.prepare('SELECT * FROM lots WHERE qty > 0 ORDER BY itemId, lot').all(),
-    items, orders: db.prepare('SELECT * FROM orders ORDER BY id').all(), bills,
-    events: db.prepare('SELECT * FROM events ORDER BY id').all(),
+    items, orders: db.prepare('SELECT * FROM orderStatus ORDER BY id').all(), bills, events,
     lines: db.prepare('SELECT * FROM lines ORDER BY rowid').all()
   }
 }
@@ -96,6 +137,57 @@ export function post(db, command) {
   }
 }
 
+function checkStock(db, itemId, lot, qty) {
+  const stock = db.prepare('SELECT qty FROM lots WHERE itemId = ? AND lot = ?').get(itemId, lot)
+  check(stock && qty <= stock.qty, 'Insufficient stock in that lot.')
+}
+
+function correct(db, cmd) {
+  const { type, entityId } = cmd
+  const reason = text(cmd.reason, 'reason')
+  const source = type === 'cancel'
+    ? db.prepare("SELECT * FROM history WHERE entityId = ? AND orderId = ? AND type = 'order'")
+      .get(entityId, integer(cmd.orderId, 'order'))
+    : db.prepare('SELECT * FROM history WHERE entityId = ? AND id = ?')
+      .get(entityId, integer(cmd.eventId, 'transaction'))
+  check(source, 'Unknown transaction for this company.')
+  check(!source.reversed, 'This transaction was already reversed.')
+  const { orderId, billId, itemId, lot } = source
+  let qty = source.qty
+  if (type === 'cancel') {
+    qty = db.prepare('SELECT open FROM orderStatus WHERE id = ?').get(orderId).open
+    check(qty > 0, 'No open units remain to cancel.')
+    db.prepare('UPDATE orders SET cancelled = cancelled + ? WHERE id = ?').run(qty, orderId)
+  } else {
+    if (type === 'return') {
+      check(['sale', 'receive'].includes(source.type), 'Return units against a sale or receipt.')
+      qty = integer(cmd.qty, 'return quantity', 1, 1000000)
+      check(qty <= source.qty - source.returned, 'Return exceeds the remaining units on this transaction.')
+    } else {
+      check(['pay', 'bill', 'receive', 'sale', 'issue'].includes(source.type), 'This transaction cannot be reversed.')
+      check(!source.returned, 'Units have already been returned. Return only the remaining units.')
+    }
+    if (source.type === 'pay') {
+      db.prepare('UPDATE bills SET paid = 0 WHERE id = ?').run(billId)
+    } else if (source.type === 'bill') {
+      check(!db.prepare('SELECT paid FROM bills WHERE id = ?').get(billId).paid, 'Reverse the payment first.')
+      db.prepare('UPDATE bills SET voided = 1 WHERE id = ?').run(billId)
+    } else if (source.type === 'receive') {
+      const { unbilled } = db.prepare('SELECT unbilled FROM orderStatus WHERE id = ?').get(orderId)
+      check(qty <= unbilled, 'Reverse the linked bill before removing billed units.')
+      checkStock(db, itemId, lot, qty)
+      db.prepare('UPDATE orders SET received = received - ?, returned = returned + ? WHERE id = ?')
+        .run(qty, type === 'return' ? qty : 0, orderId)
+    }
+  }
+
+  // Scale original whole-cent unit values before multiplication, even on partial returns.
+  const scale = cents => cents / source.qty * qty
+  const entries = db.prepare('SELECT * FROM lines WHERE eventId = ?').all(source.id)
+    .map(line => [line.account, scale(line.credit), scale(line.debit)])
+  return journal(db, { ...source, type, qty, amount: scale(source.amount), sourceId: source.id, reason }, entries)
+}
+
 function record(db, cmd) {
   check(cmd && typeof cmd === 'object' && !Array.isArray(cmd), 'Expected a transaction.')
   const { type, entityId, person = '', department = '', project = '' } = cmd
@@ -103,6 +195,9 @@ function record(db, cmd) {
     return db.prepare('INSERT INTO entities(name) VALUES (?)').run(text(cmd.name, 'company')).lastInsertRowid
   }
   check(db.prepare('SELECT id FROM entities WHERE id = ?').get(integer(entityId, 'company')), 'Unknown company.')
+  if (type === 'modules') return configure(db, cmd)
+  checkEnabled(db, cmd)
+  if (['cancel', 'reverse', 'return'].includes(type)) return correct(db, cmd)
   const created = new Date().toISOString()
   const lot = text(cmd.lot === undefined ? '' : cmd.lot, 'lot', false)
   check(!lot || ['receive', 'sale', 'issue'].includes(type), 'This transaction does not use a lot.')
@@ -134,8 +229,7 @@ function record(db, cmd) {
       orderId = db.prepare('INSERT INTO orders(entityId,itemId,qty,cost,created) VALUES (?,?,?,?,?)')
         .run(entityId, itemId, qty, item.cost, created).lastInsertRowid
     } else {
-      const stock = db.prepare('SELECT qty FROM lots WHERE itemId = ? AND lot = ?').get(itemId, lot)
-      check(stock && qty <= stock.qty, 'Insufficient stock in that lot.')
+      checkStock(db, itemId, lot, qty)
       if (type === 'sale') {
         party = text(cmd.party, 'customer')
         amount = qty * item.price
@@ -151,30 +245,30 @@ function record(db, cmd) {
       billId = integer(cmd.billId, 'bill')
       const bill = db.prepare('SELECT * FROM bills WHERE id = ? AND entityId = ?').get(billId, entityId)
       check(bill, 'Unknown bill for this company.')
+      check(!bill.voided, 'This bill was reversed.')
       check(!bill.paid, 'This bill was already paid.')
       orderId = bill.orderId
       qty = bill.qty
     } else {
       orderId = integer(cmd.orderId, 'order')
     }
-    const order = db.prepare(`SELECT o.*, i.supplier FROM orders o JOIN items i ON i.id = o.itemId
+    const order = db.prepare(`SELECT o.*, i.supplier FROM orderStatus o JOIN items i ON i.id = o.itemId
       WHERE o.id = ? AND o.entityId = ?`).get(orderId, entityId)
     check(order, 'Unknown order for this company.')
     itemId = order.itemId
     party = order.supplier
     amount = qty * order.cost
     if (type === 'receive') {
-      check(qty <= order.qty - order.received, 'Quantity exceeds the remaining units on this order.')
+      check(qty <= order.open, 'Quantity exceeds the remaining units on this order.')
       db.prepare('UPDATE orders SET received = received + ? WHERE id = ?').run(qty, orderId)
       pair('Inventory', 'Received not billed', amount)
     } else if (type === 'bill') {
       const ref = text(cmd.ref, 'invoice reference')
       check(cmd.cost === order.cost, 'Unit cost does not match the purchase order.')
       check(!db.prepare(`SELECT b.id FROM bills b JOIN orders o ON o.id = b.orderId JOIN items i ON i.id = o.itemId
-        WHERE b.entityId = ? AND i.supplier = ? COLLATE NOCASE AND b.ref = ?`).get(entityId, party, ref),
+        WHERE b.entityId = ? AND NOT b.voided AND i.supplier = ? COLLATE NOCASE AND b.ref = ?`).get(entityId, party, ref),
         'That invoice reference already exists for this supplier.')
-      const { billed } = db.prepare('SELECT coalesce(sum(qty),0) AS billed FROM bills WHERE orderId = ?').get(orderId)
-      check(qty <= order.received - billed, 'Quantity exceeds the units received and still unbilled.')
+      check(qty <= order.unbilled, 'Quantity exceeds the units received and still unbilled.')
       billId = db.prepare('INSERT INTO bills(entityId,orderId,ref,qty,cost,created) VALUES (?,?,?,?,?,?)')
         .run(entityId, orderId, ref, qty, order.cost, created).lastInsertRowid
       pair('Received not billed', 'Accounts payable', amount)
@@ -183,16 +277,25 @@ function record(db, cmd) {
       pair('Accounts payable', 'Cash', amount)
     }
   }
-  const eventId = db.prepare(`INSERT INTO events(entityId,type,itemId,orderId,billId,qty,amount,party,person,department,project,lot,created)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(entityId, type, itemId, orderId, billId, qty, amount, party,
-    text(person, 'person', false), text(department, 'department', false), text(project, 'project', type === 'issue'), lot, created).lastInsertRowid
+  const eventId = journal(db, { entityId, type, itemId, orderId, billId, qty, amount, party, lot,
+    person: text(person, 'person', false), department: text(department, 'department', false),
+    project: text(project, 'project', type === 'issue') }, entries, created)
+  if (type === 'item') return itemId
+  if (type === 'order') return orderId
+  if (type === 'bill') return billId
+  return eventId
+}
+
+function journal(db, event, entries, created = new Date().toISOString()) {
+  const { entityId, type, itemId, orderId, billId, qty, amount, party, person, department, project, lot,
+    sourceId = null, reason = '' } = event
+  const eventId = db.prepare(`INSERT INTO events(entityId,type,itemId,orderId,billId,qty,amount,party,person,department,project,lot,created,sourceId,reason)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(entityId, type, itemId, orderId, billId, qty, amount, party,
+    person, department, project, lot, created, sourceId, reason).lastInsertRowid
   const insert = db.prepare('INSERT INTO lines(eventId,account,debit,credit) VALUES (?,?,?,?)')
   for (const entry of entries) insert.run(eventId, ...entry)
   check(db.prepare(`SELECT (SELECT sum(amount) FROM events) <= ? AND
     (SELECT coalesce(sum(debit),0) FROM lines) <= ? AS valid`).get(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER).valid,
     'This transaction would exceed the exact integer range for totals.')
-  if (type === 'item') return itemId
-  if (type === 'order') return orderId
-  if (type === 'bill') return billId
   return eventId
 }
