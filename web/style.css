@@ -209,3 +209,9 @@ footer button { white-space:normal; overflow-wrap:anywhere }
   dialog { padding:15px }
   dialog header h2 { font-size:20px }
 }
+.qm-spec-row { display:grid; grid-template-columns:2fr 1.1fr repeat(4, minmax(60px, 1fr)) auto auto auto; gap:6px; align-items:end; margin-bottom:8px }
+.qm-spec-row input, .qm-spec-row select { min-width:0 }
+.qm-res-row { display:grid; grid-template-columns:2fr 1.2fr 1.5fr auto; gap:8px; align-items:end }
+@media (max-width:720px) {
+  .qm-spec-row, .qm-res-row { grid-template-columns:1fr 1fr }
+}

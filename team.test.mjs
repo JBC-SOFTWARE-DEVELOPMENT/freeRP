@@ -654,3 +654,34 @@ test('accounts payable vouchers, holds, credits and payment runs enforce owner a
   assert.equal(d.apCredits[0].operator,'admin')
   assert.equal(d.paymentRuns[0].operator,'admin')
 })
+
+test('quality management enforces owner-only access and stamps operator across plans, lots, results, holds and NCRs',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const receiver=await staff('recv2','receiver','A')
+  const {id:itemId}=await admin.send({...item,entityId,qty:6})
+  const binId=(await admin.read()).bins[0].id
+  await admin.send({type:'modules',entityId,enabled:['purchasing','warehouse','finance','quality']})
+
+  await receiver.send({type:'qmPlan',entityId,name:'Blocked',triggerType:'receiving',specs:[{name:'Dim',kind:'numeric',minVal:100,maxVal:200}]},403)
+  const {id:planId}=await admin.send({type:'qmPlan',entityId,name:'Receiving Dim',itemId,triggerType:'receiving',specs:[{name:'Dim',kind:'numeric',minVal:900,maxVal:1100,unit:'mm'}]})
+  const specId=(await admin.read()).qmSpecs.find(s=>s.planId===planId).id
+
+  await receiver.send({type:'qmLot',entityId,planId,itemId,sourceType:'stock',binId,qty:2},403)
+  const {id:lotId}=await admin.send({type:'qmLot',entityId,planId,itemId,sourceType:'stock',binId,qty:2})
+  await receiver.send({type:'qmResult',entityId,lotId,results:[{specId,measuredVal:1500}]},403)
+  await admin.send({type:'qmResult',entityId,lotId,results:[{specId,measuredVal:1500}]})
+  await receiver.send({type:'qmDecide',entityId,lotId,decision:'quarantine',reason:'Blocked'},403)
+  await admin.send({type:'qmDecide',entityId,lotId,decision:'quarantine',reason:'Out of spec'})
+
+  await receiver.send({type:'qmNcr',entityId,lotId,severity:'major',summary:'Blocked'},403)
+  const {id:ncrId}=await admin.send({type:'qmNcr',entityId,lotId,severity:'major',summary:'Oversize batch'})
+  await receiver.send({type:'qmNcrUpdate',entityId,ncrId,status:'investigating'},403)
+  await admin.send({type:'qmNcrUpdate',entityId,ncrId,status:'closed',rootCause:'Misaligned die',correctiveAction:'Recalibrated'})
+
+  const d=await admin.read()
+  assert.equal(d.qmPlans[0].operator,'admin')
+  assert.equal(d.qmLots[0].operator,'admin')
+  assert.equal(d.qmResults[0].operator,'admin')
+  assert.equal(d.stockHolds[0].operator,'admin')
+  assert.equal(d.qmNcrs[0].operator,'admin')
+})

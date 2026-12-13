@@ -528,7 +528,8 @@ test('upgrade a pre-maintenance register, restore a service payment and reject d
   const entityId=post(db,{type:'entity',name:'Practice'})
   const send=(type,fields)=>post(db,{type,entityId,postingDate:'2024-01-05',reason:'Inspection',...fields})
   const assetId=send('assetCreate',{name:'Van',code:'FA-V',cost:150000,lifeMonths:48})
-  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
+  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP TABLE qmNcrs; DROP TABLE qmResults; DROP TABLE qmLots; DROP TABLE qmSpecs; DROP TABLE qmPlans;
+    DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
     DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds; DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers; DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans; PRAGMA user_version=18`)
   await verify(await startupBackup(dir))
   init(db)
@@ -652,4 +653,60 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   const pre20Snap = await startupBackup(copy4)
   assert.ok(pre20Snap)
   await verify(pre20Snap)
+})
+
+test('quality plans, lots, results, holds, scrap, NCRs and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'QmRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('modules', { enabled: ['purchasing', 'warehouse', 'finance', 'quality'] })
+  const itemId = send('item', { sku: 'QM-1', name: 'Valve', supplier: 'ValveCo', qty: 8, min: 2, target: 8, pack: 1, cost: 700, price: 1200 })
+  const binId = state(db).bins[0].id
+  const planId = send('qmPlan', {
+    name: 'Valve inspection', itemId, triggerType: 'receiving',
+    specs: [{ name: 'Pressure', kind: 'numeric', minVal: 9000, maxVal: 11000, unit: 'bar', required: true }]
+  })
+  const specId = state(db).qmSpecs.find(s => s.planId === planId).id
+  const l1 = send('qmLot', { planId, itemId, sourceType: 'stock', binId, stockLot: '', qty: 2 })
+  send('qmResult', { lotId: l1, results: [{ specId, measuredVal: 8000 }] })
+  send('qmDecide', { lotId: l1, decision: 'quarantine', reason: 'Low pressure' })
+  const ncrId = send('qmNcr', { lotId: l1, severity: 'major', summary: 'Seal leak' })
+  send('qmNcrUpdate', { ncrId, status: 'closed', rootCause: 'Damaged O-ring', correctiveAction: 'Replace supplier batch' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'qmcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: invalid passed flag on numeric test result
+  r1.prepare('UPDATE qmResults SET passed=1 WHERE lotId=?').run(l1)
+  await assert.rejects(backup(copy1), /does not match limits/)
+
+  // Tamper 2: closed NCR missing root cause
+  const copy2 = await restore(snap, join(dir, 'qmcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare("UPDATE qmNcrs SET rootCause='' WHERE id=?").run(ncrId)
+  await assert.rejects(backup(copy2), /missing root cause/)
+
+  // Tamper 3: broken hold link on quarantined lot
+  const copy3 = await restore(snap, join(dir, 'qmcopy3'))
+  const r3 = open('books.sqlite', copy3)
+  r3.prepare('UPDATE qmLots SET qty=5 WHERE id=?').run(l1)
+  await assert.rejects(backup(copy3), /hold link is inconsistent/)
+
+  // Tamper 4: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy4 = await restore(snap, join(dir, 'qmcopy4'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy4)
+    d.exec(`
+      DROP TABLE qmNcrs; DROP TABLE qmResults; DROP TABLE qmLots; DROP TABLE qmSpecs; DROP TABLE qmPlans;
+      PRAGMA user_version = 21;
+    `)
+    if (file === 'books.sqlite') d.exec('DELETE FROM stockHolds')
+  }
+  const pre22Snap = await startupBackup(copy4)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
 })

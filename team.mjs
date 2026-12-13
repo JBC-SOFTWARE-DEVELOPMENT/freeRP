@@ -269,6 +269,15 @@ export function submit(db,actor,cmd,sample,headers) {
     if (cmd.type==='apHold') db.prepare('UPDATE apHolds SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='apCredit') db.prepare('UPDATE apCredits SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='apPaymentRun') db.prepare('UPDATE paymentRuns SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='qmPlan') db.prepare('UPDATE qmPlans SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='qmLot') db.prepare('UPDATE qmLots SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='qmResult') db.prepare('UPDATE qmResults SET operator=? WHERE lotId=?').run(actor.login,result.id)
+    if (cmd.type==='qmDecide') {
+      db.prepare('UPDATE qmLots SET operator=? WHERE id=?').run(actor.login,result.id)
+      const qmHold=db.prepare('SELECT holdId FROM qmLots WHERE id=?').get(result.id)?.holdId
+      if (qmHold!=null) db.prepare('UPDATE stockHolds SET operator=? WHERE id=?').run(actor.login,qmHold)
+    }
+    if (cmd.type==='qmNcr' || cmd.type==='qmNcrUpdate') db.prepare('UPDATE qmNcrs SET operator=? WHERE id=?').run(actor.login,result.id)
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId

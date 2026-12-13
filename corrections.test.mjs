@@ -148,6 +148,7 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
     DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
     DROP TABLE decisions; DROP TABLE operations; DROP TABLE approvalRules; DROP TABLE teamLog;
     DROP VIEW activeStatements; DROP TABLE cleared; DROP TABLE statements;
+    DROP TABLE qmNcrs; DROP TABLE qmResults; DROP TABLE qmLots; DROP TABLE qmSpecs; DROP TABLE qmPlans;
     DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans;
     DROP TABLE recurringRuns; DROP TABLE recurringTemplates; DROP TABLE assetDepreciations; DROP TABLE fixedAssets;
     DROP INDEX assetRole; ALTER TABLE accounts DROP COLUMN assetRole;
