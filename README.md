@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.16.0 · Local team preview · [MIT license](LICENSE)**
+**0.17.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -153,6 +153,14 @@ Manufacturing is optional and starts turned off. Open **Company setup** and turn
 8. Choose **Finish build** and select the destination bin, optional lot or serial number. Moving-average and FIFO finished items capitalize the full **Work in progress** balance; standard-cost items receive at catalog standard cost and post any difference to **Production variance**.
 
 You can cancel a planned, in-progress or completed work order as long as its finished stock has not moved or been reserved. Cancellation reverses applied costs, returns issued components to their original bins and cost layers, and stays available from **Trace** even if the manufacturing switch is later turned off. In this version, only the owner accesses Manufacturing.
+
+## Manage jobs and service orders
+
+1. Open **Jobs → New job** to create a **Time & materials** or **Fixed price** job or service order (`JOB-...`) for a customer, with estimated cost budget, payment terms defaulted from **Contacts**, schedule dates, site, manager, notes and optional initial task. Activate it immediately or later via **Status**.
+2. Open **Tasks** to add scheduled checklist steps or mark tasks done. Use **Log cost** on active jobs to record hourly labor (`Applied job labor`), equipment (`Accrued job costs`), subcontractor charges or direct expenses (accrued or paid from `Cash`) against `Job costs`, marking each line billable or internal.
+3. Use **Issue parts** on active jobs to pull unreserved bin/lot/serial inventory into the job at inventory cost while staging customer billable charges (defaulted from item selling price). Reversing an unbilled material issue removes it from the billable queue automatically.
+4. Click **Job sheet** for a printable summary of budget vs. actual cost, gross margin, tasks, charges, issued parts, invoices and status log.
+5. Use **Bill job** on active or completed jobs to invoice unbilled T&M lines or fixed-price milestones into **Job receivables** and **Job revenue** (with optional **Sales tax payable** and Net due date), then record partial or full collections under **Job invoices & collections**. Closing a job enforces completed tasks, collected invoices and open posting periods.
 
 ## Correct a mistake
 

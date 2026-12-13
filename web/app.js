@@ -7,6 +7,7 @@ import { financeDesk, financeLabels, journalLines } from './finance.js'
 import { cashLabels } from './statements.js'
 import { salesDesk, salesLabels } from './sales.js'
 import { procurement, procurementLabels } from './procurement.js'
+import { jobsDesk, jobLabels, jobCommand } from './jobs.js'
 import { importCatalog, catalogCommand } from './import.js'
 import { productionDesk, productionLabels, productionCommand, workSummary, effectiveSchedule } from './production.js'
 
@@ -15,7 +16,7 @@ const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
 const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', manufacturing: 'Manufacturing', jobs: 'Jobs', contacts:'Contacts',
   team:'Team', statements:'Statements', warehouse:'Warehouse', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
-const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...productionLabels, ...procurementLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
+const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...productionLabels, ...procurementLabels, ...jobLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
   requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
@@ -57,7 +58,7 @@ const option = (value, label, selected) => `<option value="${esc(value)}" ${sele
 let mode = localStorage.getItem('mode') === 'books' ? 'books' : 'sample'
 let entityId = Number(localStorage.getItem('company-' + mode))
 let page = 'inventory', filter = 'All items', query = '', group = 'account', all = false
-let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, making, lineNumbers, directory, requests
+let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, making, workingJobs, lineNumbers, directory, requests
 const pagesOf=lists(table)
 const itemIndex=new Map()
 const item = id => itemIndex.get(id)
@@ -314,12 +315,13 @@ function transactions() {
   buying = page === 'purchasing' ? procurement({data,entityId,items,orders,directory,btn,badge,stats,number,input,select,sum,esc,money,table,list:pagesOf.render,dialog,option,po}) : null
   selling = page === 'sales' ? salesDesk({data,entityId,company,items,directory,btn,table,list:pagesOf.render,search,esc,option,binName,dialog,
     money,number,input,select,dollars,sum,match}) : null
+  workingJobs = page === 'jobs' ? jobsDesk({data,entityId,items,directory,binName,btn,badge,stats,number,input,select,sum,esc,money,table,list:pagesOf.render,dialog,option}) : null
   const suggestions = items.filter(low)
   const draft = page === 'purchasing' && suggestions.length ? `<section><div class="bar"><h2>Suggested purchases</h2>
     ${btn('draft','Download draft')}</div>` + pagesOf.render('purchase suggestions',['Supplier','Item','#Free','#Inbound','#Target','#Buy',''],
       suggestions.sort((a,b) => a.supplier.localeCompare(b.supplier)).map(i => [esc(i.supplier),esc(i.name),i.available,i.onOrder,i.target,i.suggested,
         btn('proc-new','Order',i.id)])) + '</section>' : ''
-  $('#body').innerHTML = (buying?.panel || selling?.panel || '') + (buying?requests.panel:'') + draft + `<section><div class="bar"><h2>${page === 'purchasing' ? 'Order lines' : page === 'jobs' ? 'Materials issued' :
+  $('#body').innerHTML = (buying?.panel || selling?.panel || workingJobs?.panel || '') + (buying?requests.panel:'') + draft + `<section><div class="bar"><h2>${page === 'purchasing' ? 'Order lines' : page === 'jobs' ? 'Materials issued' :
     page === 'ledger' ? 'Journal entries' : 'Cash sales'}</h2>${selling?'':search(pages[page].toLowerCase())}</div>
     <p>Open an entry to see linked records, corrections and returns.</p><div id="results"></div></section>`
   transactionRows()
@@ -794,9 +796,10 @@ modal.onsubmit = async event => {
   const fields = new FormData(form)
   const sourcingForm=command.type.startsWith('src-')
   const prodForm=Object.hasOwn(productionLabels,command.type) || command.type==='mrp-requisition'
-  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm) {
+  const jobForm=command.type.startsWith('job-')
+  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm) {
     try {
-      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : buying.command(form))
+      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : buying.command(form))
     } catch (error) {
       form.querySelector('[role=alert]').textContent = error.message
       return
@@ -947,6 +950,7 @@ document.onclick = event => {
     reason: 'MRP sub-assembly for ' + control.dataset.name
   })
   else if (action === 'mrp-requisition' || Object.hasOwn(productionLabels,action)) (making ?? makeDesk()).open(action,id)
+  else if (action.startsWith('job-')) workingJobs.action(action,id)
   else if (action.startsWith('proc-')) buying.action(action,id)
   else if (action === 'backup') saveBackup(control)
   else if (action === 'purchasing') { modal.close(); location.hash = action }

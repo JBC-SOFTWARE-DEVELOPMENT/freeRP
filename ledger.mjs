@@ -12,8 +12,9 @@ import { initTeam } from './identity.mjs'
 import { initSourcing, sourcingState } from './sourcing.mjs'
 import { conversion, unitChoices } from './web/units.js'
 import { initProduction, initScheduling, production, productionState, productionTypes } from './production.mjs'
+import { initJobs, jobs, jobState, jobTypes, jobIssueContext, linkJobMaterial } from './jobs.mjs'
 
-export const schemaVersion = 14
+export const schemaVersion = 15
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -129,6 +130,7 @@ export function init(db) {
     if (version<12) initProduction(db)
     if (version<13) initScheduling(db)
     if (version<14) initPurchasingV2(db)
+    if (version<15) initJobs(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -175,6 +177,7 @@ export function state(db) {
     ...moduleState(db),
     ...financeState(db),
     ...productionState(db),
+    ...jobState(db),
     ...purchaseState(db),
     ...sourcingState(db),
     ...warehouseState(db),
@@ -202,6 +205,7 @@ export function post(db, command) {
     if (error.errcode === 2067) check(false, command.type === 'entity'
       ? 'That company already exists.' : command.type === 'bin' ? 'That bin already exists in this warehouse.'
         : command.type === 'station' ? 'That work station already exists in this company.'
+        : command.type === 'job' ? 'That job code already exists in this company.'
         : error.message.includes('items.barcode') ? 'That barcode already exists.' : 'This SKU already exists in that company.')
     throw error
   }
@@ -261,6 +265,13 @@ function correct(db, cmd, journal) {
       if (cost !== amount) entries.push(['Purchase price variance',Math.max(0,cost-amount),Math.max(0,amount-cost)])
     }
   } else if (['issue','sale'].includes(source.type)) {
+    if (source.type === 'issue') {
+      const mat = db.prepare('SELECT billedByEventId FROM jobMaterials WHERE eventId=?').get(source.id)
+      if (mat) {
+        check(mat.billedByEventId == null, 'This material issue has already been billed on a job invoice.')
+        db.prepare('DELETE FROM jobMaterials WHERE eventId=?').run(source.id)
+      }
+    }
     moves = restoreStock(db,source,qty)
     if (type === 'return') {
       const cost = -removed(moves)
@@ -285,6 +296,7 @@ function record(db, cmd, quote, sameInvoice = false) {
   const journal = (db,event,entries,created)=>writeJournal(db,event,entries,created,cmd.postingDate)
   if (financeTypes.includes(type)) return finance(db,cmd,journal)
   if (productionTypes.includes(type) || type==='cancelWork') return production(db,cmd,journal)
+  if (jobTypes.includes(type)) return jobs(db,cmd,journal)
   if (salesTypes.includes(type)) return sales(db,cmd,journal)
   if (['bin','transfer','count'].includes(type)) return warehouse(db,cmd,journal)
   const created = new Date().toISOString()
@@ -306,7 +318,7 @@ function record(db, cmd, quote, sameInvoice = false) {
   const lot = text(cmd.lot === undefined ? '' : cmd.lot, 'lot', false)
   check(!lot || ['receive', 'sale', 'issue'].includes(type), 'This transaction does not use a lot.')
   let tax = 0, taxRate = 0
-  let itemId, qty, amount, party = '', orderId = null, billId = null, moves = [], enteredUnit
+  let itemId, qty, amount, party = '', orderId = null, billId = null, moves = [], enteredUnit, jobCtx = null, effectiveProject = project, effectiveDept = department
   function convert(item) {
     if (cmd.quantityUnit===undefined || cmd.quantityUnit==='') return
     enteredUnit=conversion(item,cmd.quantityUnit)
@@ -377,6 +389,12 @@ function record(db, cmd, quote, sameInvoice = false) {
         amount += tax
         pair('Cost of goods sold', 'Inventory', removed(moves))
       } else {
+        if (cmd.jobId != null) {
+          jobCtx = jobIssueContext(db, cmd, qty, item)
+          effectiveProject = jobCtx.project
+          effectiveDept = jobCtx.department
+          party = jobCtx.party
+        }
         pair('Job costs', 'Inventory', amount)
       }
     }
@@ -434,8 +452,9 @@ function record(db, cmd, quote, sameInvoice = false) {
     }
   }
   const eventId = journal(db, { entityId, type, itemId, orderId, billId, qty, amount, party, lot, moves, tax, taxRate,
-    person: text(person, 'person', false), department: text(department, 'department', false),
-    project: text(project, 'project', type === 'issue') }, entries, created)
+    person: text(person, 'person', false), department: text(effectiveDept, 'department', false),
+    project: text(effectiveProject, 'project', type === 'issue') }, entries, created)
+  if (jobCtx) linkJobMaterial(db, eventId, jobCtx)
   if (enteredUnit) db.prepare('UPDATE events SET enteredUnit=?,unitFactor=? WHERE id=?')
     .run(enteredUnit.label,enteredUnit.factor,eventId)
   if (type === 'item') return itemId

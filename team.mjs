@@ -237,6 +237,10 @@ export function submit(db,actor,cmd,sample,headers) {
     if (cmd.type==='confirmPO') db.prepare('UPDATE poConfirmations SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='holdPO') db.prepare('UPDATE poHolds SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='blanket') db.prepare('UPDATE blankets SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='job') db.prepare('UPDATE jobs SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='jobTask') db.prepare('UPDATE jobTasks SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='jobStatus') db.prepare('UPDATE jobStatusLog SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='jobCost') db.prepare('UPDATE jobEntries SET operator=? WHERE eventId=?').run(actor.login,result.id)
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId

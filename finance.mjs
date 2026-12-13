@@ -60,8 +60,8 @@ export function initFinance(db) {
 export function financeState(db) {
   return {
     accounts:[...Object.entries(defaults).flatMap(([kind,names])=>names.map(name=>({name,kind,controlled:protectedAccounts.has(name)}))),
-      ...db.prepare('SELECT * FROM accounts ORDER BY id').all().map(({productionRole,...a})=>
-        productionRole?{...a,productionRole,controlled:true}:a)],
+      ...db.prepare('SELECT * FROM accounts ORDER BY id').all().map(({productionRole,jobRole,...a})=>
+        (productionRole||jobRole)?{...a,...(productionRole?{productionRole}:{}),...(jobRole?{jobRole}:{}),controlled:true}:a)],
     periods:db.prepare('SELECT * FROM periods ORDER BY id').all(),
     cashClasses:db.prepare('SELECT * FROM cashClasses ORDER BY id').all(),
     budgets:db.prepare('SELECT * FROM budgets ORDER BY id').all(),
@@ -137,7 +137,7 @@ export function returnedTax(source,qty,prior) {
 
 function kindOf(db,id,name) {
   return Object.keys(defaults).find(k=>defaults[k].includes(name)) ??
-    db.prepare("SELECT kind FROM accounts WHERE entityId=? AND name=? COLLATE BINARY AND productionRole=''").get(id,name)?.kind
+    db.prepare("SELECT kind FROM accounts WHERE entityId=? AND name=? COLLATE BINARY AND productionRole='' AND jobRole=''").get(id,name)?.kind
 }
 
 function reconcile(db,cmd,created) {

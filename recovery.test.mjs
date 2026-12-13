@@ -371,3 +371,52 @@ test('startupBackup verifies a pre-upgrade schema 13 database without schema 14 
   assert.ok(folder)
   await verify(folder)
 })
+
+test('jobs, tasks, labor, materials, invoices and pre-15 startupBackup survive backup and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'JobRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  const part = send('item', { sku: 'P1', name: 'Gasket', supplier: 'Sup', qty: 10, min: 1, target: 5, pack: 1, cost: 200, price: 500 })
+  const jobId = send('job', { code: 'J-900', title: 'Overhaul', customer: 'Port Authority', billingMode: 'tm', budgetCost: 10000, status: 'active' })
+  const taskId = send('jobTask', { jobId, title: 'Replace seals', plannedMinutes: 60 })
+  send('jobCost', { jobId, taskId, category: 'labor', description: 'Tech work', minutes: 60, costRate: 3000, billRate: 8000 })
+  send('issue', { jobId, taskId, itemId: part, qty: 2, reason: 'Parts fitted' })
+  const invId = send('jobBill', { jobId, ref: 'JR-1' })
+  send('jobPay', { invoiceId: invId, amount: 3000 })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'jcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: mismatched collected vs GL Job receivables
+  r1.prepare('UPDATE jobInvoices SET collected=0 WHERE eventId=?').run(invId)
+  await assert.rejects(backup(copy1), /Job receivables do not match/)
+
+  // Tamper 2: wrong jobRole kind
+  const copy2 = await restore(snap, join(dir, 'jcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare("UPDATE accounts SET kind='liability' WHERE entityId=? AND jobRole='receivable'").run(entityId)
+  await assert.rejects(backup(copy2), /Job account roles/)
+
+  // Tamper 3: pre-upgrade schema 14 database succeeds under startupBackup before schema 15 migration
+  const copy3 = await restore(snap, join(dir, 'jcopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE jobInvoices; DROP TABLE jobMaterials; DROP TABLE jobEntries; DROP TABLE jobStatusLog; DROP TABLE jobTasks; DROP TABLE jobs;
+      DROP INDEX jobRole; ALTER TABLE accounts DROP COLUMN jobRole;
+      PRAGMA user_version = 14;
+    `)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type IN ('jobCost','jobBill','jobPay'))").run()
+      d.prepare("DELETE FROM events WHERE type IN ('jobCost','jobBill','jobPay')").run()
+      d.prepare("DELETE FROM accounts WHERE name LIKE 'Job %' OR name LIKE 'Applied job %' OR name LIKE 'Accrued job %'").run()
+    }
+  }
+  const pre15Snap = await startupBackup(copy3)
+  assert.ok(pre15Snap)
+  await verify(pre15Snap)
+})
