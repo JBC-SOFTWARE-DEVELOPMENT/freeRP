@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { init,post,state } from './ledger.mjs'
+import { statements } from './web/statements.js'
 
 function setup(t) {
   const db = new DatabaseSync(':memory:')
@@ -26,8 +27,98 @@ function setup(t) {
     assert.equal(s.lines.reduce((n,l)=>n+l.debit-l.credit,0),0)
     assert.equal(s.items[0].available,s.items[0].qty-s.stock.reduce((n,r)=>n+r.reserved,0))
   }
-  return {send,itemId,customer,read,row,account,reject,reconcile}
+  const doc=id=>read().sales.filter(l=>l.documentId===id)
+  return {send,itemId,customer,read,row,account,reject,reconcile,doc}
 }
+
+test('a split order holds exactly the quote, rolls back on a bad last bin and rounds invoice tax once',t=>{
+  const {itemId,send,reject,read,doc,row,account,reconcile}=setup(t)
+  const binId=read().stock[0].binId
+  const second=send('bin',{warehouse:'West',name:'B'})
+  send('transfer',{itemId,toBinId:second,qty:1,reason:'Stage'})
+  const eventId=send('estimate',{party:'Customer',qty:2,itemId,price:5})
+  const a={eventId,binId,qty:1},b={...a,binId:second}
+  for (const lines of [[],[a],[a,a],[a,b,b],[a,{...b,lot:'missing'}],[{...a,qty:2},b]]) reject('reserve',{eventId,lines})
+  const order=send('reserve',{eventId,lines:[a,b]})
+  reject('reserve',{eventId,lines:[a,b]})
+  reject('ship',{eventId:order,qty:1})
+  const lines=doc(order).map(r=>({eventId:r.id,qty:1}))
+  reject('ship',{eventId:order,lines:[lines[0],lines[0]]})
+  const shipment=send('ship',{eventId:order,lines})
+  send('unship',{eventId:shipment,reason:'Wrong route'})
+  assert.equal(read().items[0].reserved,2)
+  const again=send('ship',{eventId:order,lines})
+  const invoice=send('invoice',{eventId:again,taxRate:1000})
+  assert.deepEqual(doc(invoice).map(l=>l.amount),[6,5])
+  assert.equal(account('Sales tax payable'),-1)
+  reject('credit',{eventId:invoice,qty:1,reason:'Choose a line'})
+  send('credit',{eventId:invoice,lines:doc(invoice).map(r=>({eventId:r.id,qty:1})),reason:'Returned'})
+  assert.equal(account('Sales tax payable'),0)
+  assert.equal(row(invoice).remaining,0)
+  assert.equal(read().stock.find(s=>s.binId===second).qty,1)
+  reconcile()
+})
+
+test('combined shipments settle across item lines including historical aging, corrections and later returns',t=>{
+  const {itemId,send,reject,read,doc,account}=setup(t)
+  const other=send('item',{name:'Seal',sku:'S',supplier:'Parts',qty:3,cost:100,price:1000,pack:1,min:1,target:3})
+  const lines=[{itemId,qty:2},{itemId:other,qty:1}]
+  const estimate=send('estimate',{party:'Buyer',lines})
+  reject('reserve',{eventId:estimate})
+  const allocation=doc(estimate).map(r=>({eventId:r.id,qty:r.qty,binId:read().stock[0].binId}))
+  reject('reserve',{eventId:estimate,lines:allocation.slice(0,1)})
+  const order=send('reserve',{eventId:estimate,lines:allocation})
+  const [a,b]=doc(order).map(r=>send('ship',{eventId:order,lines:[{eventId:r.id,qty:r.qty}]}))
+  for (const {party,terms} of [{party:'Buyer',terms:5},{party:'Someone else',terms:0}]) {
+    const q=send('estimate',{party,itemId,terms,qty:1})
+    const c=send('ship',{eventId:send('reserve',{eventId:q}),qty:1})
+    reject('invoice',{eventId:a,shipmentIds:[a,c]})
+  }
+  reject('invoice',{eventId:a,shipmentIds:[a,a]})
+  const eventId=send('invoice',{eventId:a,shipmentIds:[a,b]})
+  reject('invoice',{eventId:a})
+  const [first,last]=doc(eventId)
+  const aging=()=>statements(read(),1,first.postingDate.slice(0,7)).open.map(r=>r.balance)
+  assert.deepEqual(aging(),[2000])
+  reject('collect',{eventId:last.id,amount:1000})
+  const cash=send('collect',{eventId,amount:1000})
+  assert.deepEqual(aging(),[1000])
+  send('credit',{eventId,lines:[{eventId:first.id,qty:2}],reason:'Return'})
+  assert.equal(account('Accounts receivable'),0)
+  assert.deepEqual(doc(eventId).map(l=>l.balance),[0,null])
+  assert.deepEqual(aging(),[])
+  reject('refund',{eventId,amount:1})
+  reject('collect',{eventId,amount:1})
+  send('credit',{eventId,lines:[{eventId:last.id,qty:1}],reason:'Return'})
+  assert.deepEqual(aging(),[-1000])
+  const refund=send('refund',{eventId,amount:1000})
+  reject('undoCash',{eventId:cash,reason:'Undo refund first'})
+  send('undoCash',{eventId:refund,reason:'Incorrect'})
+  send('undoCash',{eventId:cash,reason:'Incorrect'})
+  assert.deepEqual(aging(),[])
+  assert.equal(account('Cash'),0)
+  assert.equal(account('Cost of goods sold'),0)
+})
+
+test('a later credit on a sibling blocks backdated settlement and aging retains prior balances',t=>{
+  const postingDate=new Date().toISOString().slice(0,10)
+  const later=postingDate.slice(0,7)+'-01'
+  const earlier=new Date(Date.parse(later)-86400000).toISOString().slice(0,10)
+  const db=new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  init(db)
+  const entityId=post(db,{type:'entity',name:'Timeline'})
+  const add=(type,fields)=>post(db,{entityId,type,postingDate:earlier,...fields})
+  const itemId=add('item',{name:'Part',sku:'P',supplier:'Depot',qty:3,cost:100,price:500,pack:1,min:1,target:3})
+  const shipment=()=>add('ship',{eventId:add('reserve',{eventId:add('estimate',{itemId,qty:1,party:'Shop'})}),qty:1})
+  const first=shipment()
+  const eventId=add('invoice',{eventId:first,shipmentIds:[first,shipment()]})
+  const last=state(db).sales.at(-1)
+  add('credit',{eventId,postingDate:later,reason:'Return',lines:[{eventId:last.id,qty:1}]})
+  assert.throws(()=>add('collect',{eventId,amount:500}),/later/)
+  assert.deepEqual(statements(state(db),entityId,earlier.slice(0,7)).open.map(d=>d.balance),[1000])
+  assert.deepEqual(statements(state(db),entityId,later.slice(0,7)).open.map(d=>d.balance),[500])
+})
 
 test('quote and reservation protect stock across all warehouse exits and can be released',t=>{
   const {itemId,customer,send,read,row,reject,reconcile} = setup(t)

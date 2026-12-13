@@ -67,6 +67,24 @@ async function server(t) {
 
 const item={type:'item',name:'Coupling',sku:'C1',qty:1,min:2,target:5,pack:1,cost:500,price:800,supplier:'Depot'}
 
+test('signed multi-line quotes enforce permissions, retries, stale records and the sales switch',async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const {id:itemId}=await admin.send({...item,entityId})
+  const seller=await staff('cashier','seller')
+  const line={itemId,qty:1,operator:'Alias',entityId:99,type:'collect'}
+  const cmd={type:'estimate',entityId,party:'Sample',lines:[line,line]}
+  await seller.send(cmd,403)
+  const key=randomUUID(), {etag}=await admin.call('books')
+  const quote=await admin.send(cmd,201,etag,key)
+  assert.deepEqual(await admin.send(cmd,201,etag,key),quote)
+  await admin.send(cmd,409,etag)
+  await admin.send({entityId,type:'modules',enabled:['warehouse']})
+  await admin.send(cmd,400)
+  const {sales}=await admin.read()
+  assert.equal(sales.length,2)
+  assert.ok(sales.every(r=>r.entityId===entityId && r.type==='estimate' && r.operator==='admin' && r.documentId===quote.id))
+})
+
 test('staff pack prices and quantities are rechecked on approval and receipts disclose no cost', {timeout:45000},async t=>{
   const {admin,entityId,staff}=await server(t)
   const {id:itemId}=await admin.send({...item,entityId,conversions:'Case=24; Box=6'})

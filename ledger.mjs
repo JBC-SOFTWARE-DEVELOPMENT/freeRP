@@ -12,7 +12,7 @@ import { initTeam } from './identity.mjs'
 import { initSourcing, sourcingState } from './sourcing.mjs'
 import { conversion, unitChoices } from './web/units.js'
 
-export const schemaVersion = 9
+export const schemaVersion = 10
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -110,6 +110,13 @@ export function init(db) {
       ALTER TABLE events ADD COLUMN enteredUnit TEXT NOT NULL DEFAULT '';
       ALTER TABLE events ADD COLUMN unitFactor INTEGER NOT NULL DEFAULT 1;
       PRAGMA user_version=9`)
+    if (version < 10) db.exec(`ALTER TABLE salesDetails ADD COLUMN documentId INTEGER REFERENCES salesDetails(eventId);
+      ALTER TABLE salesDetails ADD COLUMN documentSize INTEGER NOT NULL DEFAULT 1;
+      CREATE INDEX salesDocument ON salesDetails(documentId);
+      CREATE VIEW salesLines AS SELECT f.*,coalesce(d.documentId,f.id) AS documentId,d.documentSize
+        FROM salesFlow f JOIN salesDetails d ON d.eventId=f.id;
+      UPDATE revision SET token=hex(randomblob(16));
+      PRAGMA user_version=10`)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -141,13 +148,23 @@ export function state(db) {
   }
   const events = db.prepare('SELECT * FROM history ORDER BY id').all()
   for (const event of events) event.reversed = Boolean(event.reversed)
+  const sales = db.prepare('SELECT * FROM salesLines ORDER BY id').all()
+  const invoices = new Map()
+  for (const line of sales) {
+    if (line.type!=='invoice') continue
+    if (line.id===line.documentId) invoices.set(line.id,line)
+    else {
+      invoices.get(line.documentId).balance+=line.balance
+      line.balance=null
+    }
+  }
   return {
     ...moduleState(db),
     ...financeState(db),
     ...purchaseState(db),
     ...sourcingState(db),
     ...warehouseState(db),
-    sales: db.prepare('SELECT * FROM salesFlow ORDER BY id').all(),
+    sales,
     contacts: db.prepare('SELECT * FROM contacts ORDER BY id').all(),
     changes: db.prepare('SELECT * FROM changes ORDER BY id').all().map(r => ({...r,previous:JSON.parse(r.previous)})),
     entities: db.prepare('SELECT * FROM entities ORDER BY id').all(),

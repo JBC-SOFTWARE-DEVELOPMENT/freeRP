@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { init, post, state } from './ledger.mjs'
 import { seed } from './sample.mjs'
+import { statements } from './web/statements.js'
 import { backup, restore, startupBackup, verify } from './recovery.mjs'
 
 function workspace(t) {
@@ -23,6 +24,59 @@ function workspace(t) {
   }
   return { dir, open }
 }
+
+test('pilot month closes, restores open multi-line balances and settles in February without changing January',async t=>{
+  const {dir,open}=workspace(t)
+  open('sample.sqlite')
+  const db=open('books.sqlite')
+  const entityId=post(db,{type:'entity',name:'Practice shop'})
+  const send=(type,fields)=>post(db,{entityId,type,postingDate:'2025-01-10',reason:'Rehearsal',...fields})
+  const opening=send('opening',{lines:[{account:'Cash',debit:100000},{account:'Opening equity',credit:100000}]})
+  const cash=[opening],bills=[],lines=[]
+  for (const [name,cost,price,qty,payment] of [['Bolt',200,500,10,1200],['Cap',300,800,5,500]]) {
+    const itemId=send('item',{name,sku:name,supplier:'Supply',qty:0,cost,price,pack:1,min:1,target:5})
+    const orderId=send('order',{itemId,qty})
+    send('receive',{orderId,qty})
+    const billId=send('bill',{orderId,qty,cost,ref:'Jan-'+name})
+    cash.push(send('pay',{billId,amount:payment}))
+    bills.push(billId)
+    lines.push({itemId,qty:name==='Bolt'?4:2})
+  }
+  const side=send('bin',{warehouse:'Main',name:'Side'})
+  send('transfer',{itemId:lines[0].itemId,qty:8,toBinId:side})
+  const doc=id=>state(db).sales.filter(l=>l.documentId===id)
+  const binId=state(db).bins.find(b=>b.id!==side).id
+  const quote=send('estimate',{party:'Buyer',terms:30,lines})
+  const [bolt,cap]=doc(quote)
+  const order=send('reserve',{eventId:quote,lines:[{eventId:bolt.id,qty:2,binId},
+    {eventId:bolt.id,qty:2,binId:side},{eventId:cap.id,qty:2,binId}]})
+  const picks=doc(order).map(r=>({eventId:r.id,qty:r.qty}))
+  const first=send('ship',{eventId:order,lines:picks.slice(0,2)})
+  const second=send('ship',{eventId:order,lines:picks.slice(2)})
+  const eventId=send('invoice',{eventId:first,shipmentIds:[first,second],taxRate:1000})
+  cash.push(send('collect',{eventId,amount:2000}))
+  send('credit',{eventId,lines:[{eventId:doc(eventId)[0].id,qty:1}]})
+  const through='2025-01-31'
+  send('reconcile',{through,account:'Cash',eventIds:cash,ending:100300})
+  send('close',{through})
+  const january=statements(state(db),entityId,'2025-01')
+  assert.deepEqual([january.assets,january.liabilities,january.equity,january.profit],[104010,2110,101900,1900])
+  assert.deepEqual(january.open.map(d=>d.balance),[800,1000,1410])
+  assert.equal(january.trial.find(a=>a.name==='Inventory').balance,2300)
+  const copy=await restore(await backup(dir),join(dir,'copy'))
+  const restored=open('books.sqlite',copy)
+  assert.deepEqual(state(restored),state(db))
+  const collection={type:'collect',entityId,eventId,amount:1410}
+  assert.throws(()=>post(restored,{...collection,postingDate:through}),/closed/)
+  const postingDate='2025-02-01'
+  post(restored,{...collection,postingDate})
+  for (const billId of bills) post(restored,{type:'pay',billId,entityId,postingDate})
+  assert.deepEqual(statements(state(restored),entityId,'2025-01'),january)
+  const february=statements(state(restored),entityId,'2025-02')
+  assert.deepEqual(february.open,[])
+  assert.equal(february.ending,99910)
+  assert.equal(doc(eventId)[0].balance,1410)
+})
 
 test('online backup, restore and checksum rejection preserve both original databases', async t => {
   const { dir, open } = workspace(t)
@@ -75,6 +129,17 @@ test('inventory values must agree with the journal before a backup is verified',
   seed(sample)
   sample.exec('UPDATE moves SET value=value+1 WHERE rowid=1')
   await assert.rejects(backup(dir),/valuation/)
+})
+
+test('backups reject a split quote with corrupt membership even with no journal activity',async t=>{
+  const {dir,open}=workspace(t)
+  open('books.sqlite')
+  const db=open('sample.sqlite')
+  seed(db)
+  const id=post(db,{type:'estimate',entityId:1,party:'Test',lines:[{itemId:1,qty:2},{itemId:2,qty:1}]})
+  await verify(await backup(dir))
+  db.prepare('UPDATE salesDetails SET documentId=eventId WHERE documentId=?').run(id)
+  await assert.rejects(backup(dir),/Incomplete sales document/)
 })
 
 test('a balanced journal with a missing customer invoice fails verification',async t=>{

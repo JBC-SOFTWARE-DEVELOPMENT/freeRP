@@ -347,8 +347,8 @@ function transactionRows() {
   const visible = rows.filter(row => match(...clean(row)))
   csv = [clean(names).map(n => n.replace(/^#/,'')), ...visible.map(clean)]
   if (salesRows) {
-    for (const row of csv.slice(1)) row.push('','','')
-    csv[0].push('Due','Balance','Source')
+    for (const row of csv.slice(1)) row.push('','','',row[0],'','')
+    csv[0].push('Due','Document balance','Source','Document','Location','Serial')
     csv.push(...salesRows)
   }
   $('#results').innerHTML = table(names,visible.map(row => row.map((value,n) => n === 0 ?
@@ -392,7 +392,7 @@ function dialog(title,content) {
     ${btn('close',icon('close') + '<span class="sr">Close</span>')}</header>${content}`
   const posting = modal.querySelector('form[data-type]')
   if (posting && !posting.dataset.team && ['item','sale','issue','receive','bill','pay','transfer','count','reverse','return','order','ship',
-    'invoice','credit','collect','refund','undoCash','unship','proc-match','proc-purchase','reserve','estimate','lead'].includes(posting.dataset.type)) {
+    'invoice','credit','collect','refund','undoCash','unship','release','decline','proc-match','proc-purchase','reserve','estimate','lead'].includes(posting.dataset.type)) {
     const day = new Date().toISOString().slice(0,10)
     posting.querySelector('[role=alert]').insertAdjacentHTML('beforebegin',
       `<label>Posting date <input type="date" required name="postingDate" max="${day}" value="${day}"></label>`)
@@ -441,7 +441,10 @@ function trace(id) {
   const refs = [e.qty && e.type!=='pay' && units(e.qty),o && po(o.id),b?.ref,e.party,
     e.lot && 'Lot ' + e.lot, e.project, e.department, e.person]
   const stock = i ? sum(events.filter(r => r.itemId === i.id && r.id < id), r => r.movement) : 0
+  const salesDoc = data.sales.find(r=>r.id===id)?.documentId
+  const siblings = new Set(salesDoc ? data.sales.filter(r=>r.documentId===salesDoc).map(r=>r.id) : [])
   const linked = events.filter(r => r.id !== id && (r.id === e.sourceId || r.sourceId === id ||
+    siblings.has(r.id) ||
     (o && r.orderId === o.id && (e.type === 'order' || r.type === 'order')) || (b && r.billId === b.id)))
   let actions = '', note = ''
   if (e.reversed) note = 'Reversed. The original posting is preserved below.'
@@ -458,6 +461,7 @@ function trace(id) {
   if (e.type==='sale') actions += btn('receipt','Cash receipt',id)
   dialog(labels[e.type] + ' · Entry ' + id,`<p>${i ? esc(i.name)+' · '+esc(i.sku)+' · ' : ''}Posted ${e.postingDate}</p><p>Recorded ${new Date(e.created).toLocaleString()}</p>
     <p>${esc(refs.filter(Boolean).join(' · '))}</p>
+    ${siblings.size>1?'<p>Part of '+labels[e.type]+' #'+salesDoc+' · '+siblings.size+' lines</p>':''}
     ${e.enteredUnit?'<p>Entered as '+esc(entered(e))+' = '+e.qty+' '+esc(i.unit)+'</p>':''}
     <p>${e.operator?'Signed in as '+esc(e.operator):'No verified operator · earlier or sample entry'}
       ${e.requestId?btn('team-review','Approval #'+e.requestId,e.requestId):''}
@@ -753,7 +757,7 @@ modal.onsubmit = async event => {
   } else if (command.type === 'modules') command.enabled = fields.getAll('enabled')
   else for (const [key,value] of fields) {
     if (['cost','price','freight','amount','taxRate','ending'].includes(key)) command[key] = Math.round(Number(value)*100)
-    else if (key==='place') Object.assign(command,selling.place(value))
+    else if (key==='shipmentIds') command.shipmentIds=fields.getAll(key).map(Number)
     else if (['binId','toBinId','statementId','assignee','taskId'].includes(key)) command[key] = Number(value)
     else if (key === 'serialized') command.serialized = value === 'yes'
     else if (['qty','min','target','pack','leadDays','terms','itemId','orderId','billId','eventId'].includes(key)) command[key] = Number(value)
@@ -762,6 +766,7 @@ modal.onsubmit = async event => {
   if (command.type==='rules') Object.assign(command,{purchases:fields.has('purchases'),payments:fields.has('payments')})
   if (fields.has('requestId')) command.requestId=Number(fields.get('requestId'))
   if (fields.has('postingDate')) command.postingDate=fields.get('postingDate')
+  if (form.salesLines) command.lines=form.salesLines()
   if (command.type==='journal' || command.type==='opening') command.lines=journalLines(form)
   if (command.type==='reconcile') command.eventIds=fields.getAll('cleared').map(Number)
   if (command.type==='closeBooks') command.type='close'

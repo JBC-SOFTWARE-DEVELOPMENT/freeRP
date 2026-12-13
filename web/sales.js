@@ -6,11 +6,26 @@ export const salesLabels = {
 
 export function salesDesk({data,entityId,company,items,directory,btn,table,esc,option,binName,dialog,
   money,number,input,select,dollars,sum,match}) {
-  const records = data.sales.filter(r=>r.entityId===entityId).reverse()
+  const lines = data.sales.filter(r=>r.entityId===entityId)
+  const groups = new Map()
+  const byId = new Map()
+  for (const line of lines) {
+    if (!groups.has(line.documentId)) groups.set(line.documentId,[])
+    groups.get(line.documentId).push(line)
+    byId.set(line.id,line)
+  }
+  const records = [...groups.values()].reverse().map(rows=>{
+    const doc={...rows[0],rows}
+    for (const key of ['qty','amount','tax','balance','remaining']) doc[key]=sum(rows,r=>r[key])
+    if (rows.length>1) doc.description=rows[0].description+' + '+(rows.length-1)+' more'
+    return doc
+  })
   const customers = directory.filter(c=>c.kind==='customer')
   const today = new Date().toISOString().slice(0,10)
   const stock = data.stock.filter(s=>s.qty>s.reserved)
-  const title = r=>salesLabels[r.type]+' #'+r.id
+  const title = r=>salesLabels[r.type]+' #'+r.documentId
+  const location = l=>[l.binId && binName(l.binId),l.lot && 'Lot '+l.lot,l.serial && 'Serial '+l.serial].filter(Boolean).join(' · ')
+  const product = l=>items.find(i=>i.id===l.itemId).sku+' · '+l.description
   const late = r=>r.balance>0 && r.due<today
   const totals = `<p>Customers owe <b>${money(sum(records,r=>Math.max(0,r.balance)))}</b>
     · Past due <b>${money(sum(records,r=>late(r)?r.balance:0))}</b>
@@ -25,9 +40,10 @@ export function salesDesk({data,entityId,company,items,directory,btn,table,esc,o
     const rows = []
     const history = [], csv = []
     for (const r of records) {
-      if (!match(r.description,r.party,r.id,title(r),r.project,r.lot,r.serial,r.due,r.reason)) continue
-      csv.push([r.id,r.postingDate,salesLabels[r.type],r.party,r.description,r.lot,r.qty,money(r.amount),
-        r.person,r.department,r.reason,r.due,r.type==='invoice'?money(r.balance):'',r.sourceId ?? ''])
+      if (!r.rows.some(l=>match(l.description,l.party,l.id,title(r),l.project,l.lot,l.serial,l.due,l.reason,location(l)))) continue
+      for (const l of r.rows) csv.push([l.id,l.postingDate,salesLabels[l.type],l.party,l.description,l.lot,l.qty,money(l.amount),
+        l.person,l.department,l.reason,l.due,l.type==='invoice' && l.id===r.id?money(r.balance):'',l.sourceId ?? '',
+        r.id,l.binId?binName(l.binId):'',l.serial])
       const active = r.remaining>0
       const buttons = (...types)=>types.map(t=>btn(t,actions[t],r.id)).join('')
       let todo = '', status = ''
@@ -63,15 +79,17 @@ export function salesDesk({data,entityId,company,items,directory,btn,table,esc,o
   function paper(r) {
     const pick = r.type==='reserve', pack = r.type==='ship'
     const name = pick?'Picking list':pack?'Packing slip':salesLabels[r.type]
-    const i = items.find(i=>i.id===r.itemId)
-    const refs = [r.binId && binName(r.binId),r.lot && 'Lot '+r.lot,r.serial && 'Serial '+r.serial].filter(Boolean)
     const cash = ['collect','refund','undoCash'].includes(r.type)
-    const next = records.filter(d=>d.sourceId===r.id)
+    const from = [...new Set(r.rows.filter(l=>l.sourceId).map(l=>title(byId.get(l.sourceId))))]
+    const next = records.filter(d=>d.rows.some(l=>byId.get(l.sourceId)?.documentId===r.id))
     dialog(name,`<article class="proc-paper"><h2>${esc(company(entityId))}</h2><h3>${name} #${r.id} · ${r.postingDate}</h3>
-      <p>${esc(r.party)}${r.sourceId ? ' · From entry '+r.sourceId:''}</p>
-      ${refs.length?'<p>'+esc(refs.join(' · '))+'</p>':''}
-      ${cash?'':table(['Item','#Units','Unit',...(pick||pack?[]:['#Price'])],
-        [[esc(i.sku+' · '+r.description),pick?r.remaining:r.qty,esc(i.unit),...(pick||pack?[]:[money(r.price)])]])}
+      <p>${esc(r.party)}${from.length?' · From '+from.join(', '):''}</p>
+      ${cash?'':table(['Item','#Units','Unit',...(pick||pack?[]:['#Price','#Subtotal'])],
+        r.rows.filter(l=>!pick || l.remaining).map(l=>{
+          const i=items.find(i=>i.id===l.itemId)
+          return [esc(product(l))+(pick||pack?'<small>'+esc(location(l))+'</small>':''),
+            pick?l.remaining:l.qty,esc(i.unit),...(pick||pack?[]:[money(l.price),money(l.price*l.qty)])]
+        }),'Nothing left to pick.')}
       ${r.tax?'<p>Sales tax · '+money(r.tax)+'</p>':''}
       ${pick || pack?'':'<h3>Amount · USD '+money(r.amount)+'</h3>'}
       ${r.due?'<p>Due '+r.due+' · '+(r.balance<0?'Refund owed ':'Balance ')+money(Math.abs(r.balance))+'</p>':''}
@@ -88,56 +106,156 @@ export function salesDesk({data,entityId,company,items,directory,btn,table,esc,o
     const start = !r
     const heading = start ? salesLabels[type] : actions[type]
     const notes = {
-      reserve:'This holds the whole quantity in one location. Choose a bin with enough free stock.',
+      reserve:'We split the order across available stock. Adjust the quantities if needed. Match the required total for each item.',
       release:'Release all units that have not shipped. Earlier shipments stay on record.',
-      ship:'Shipping removes units from stock. Invoice this shipment separately.',
-      invoice:'Invoice this shipment in full. Payment terms begin today.',
-      credit:'Receive the returned units into their original location. Any excess payment becomes a refund due.',
-      undoCash:'This creates an opposite entry for the full cash amount.'
+      ship:'Enter the quantities leaving now. Zero keeps that line reserved.',
+      invoice:'Select whole shipments to bill together. Payment terms begin on the invoice date.',
+      credit:'Enter only the units coming back to their original locations. Any excess payment becomes a refund due.',
+      undoCash:'This creates an opposite entry for the full cash amount.',
+      unship:'Return this whole shipment to reserved stock.'
     }
-    let fields = start ? select('itemId','Item',items.map(i=>option(i.id,i.name+' · '+i.sku)).join('')) +
+    let fields = start ?
       '<label>Customer<input name="party" required maxlength="120" list="buyers"></label><datalist id="buyers">'+
-      customers.map(c=>option(c.name,c.name)).join('')+'</datalist>'+number('qty','Quantity',1)+dollars('price','Unit price ($)')+
+      customers.map(c=>option(c.name,c.name)).join('')+'</datalist>'+
       number('terms','Payment terms (days)',0,0)+input('project','Project (optional)','',false)+input('department','Department (optional)','',false) :
       `<input name="eventId" type="hidden" value="${r.id}">`
-    if (type==='reserve') {
-      const choices = stock.filter(s=>s.itemId===r.itemId && s.qty-s.reserved>=r.qty)
-      if (!choices.length) return dialog('Not enough available stock','<p>Receive stock or move the required units into one bin and lot. Each serialized unit needs its own quote.</p>'+btn('close','Close'))
-      fields += select('place','Reserve from',choices.map(s=>option(stock.indexOf(s),
-        [binName(s.binId),s.lot,s.serial,(s.qty-s.reserved)+' free'].filter(Boolean).join(' · '))).join(''))
+    let extra = ''
+    const options=[]
+    function quantity(line,place,max,value,label) {
+      options.push({line,place})
+      return `<label>${esc(label)}<input data-pick="${options.length-1}" type="number" required
+        min="0" max="${max}" step="1" value="${value}"></label>`
     }
-    if (type==='invoice') fields+=number('taxRate','Sales tax (%)',0,0,0.01)
-    if (type==='ship' || type==='credit') fields+=number('qty',type==='ship'?'Units to ship':'Returned units',type==='ship'?r.remaining:1)
+    if (start) extra='<div id="products"></div>'+(type==='estimate'?'<button type="button" id="add-product">Add item</button>':'')
+    if (type==='reserve') {
+      const free=stock.map(s=>s.qty-s.reserved)
+      for (const l of r.rows) {
+        let needed=l.qty
+        extra+=`<fieldset><legend>${esc(product(l))} · ${l.qty} needed</legend><div class="fields">`
+        stock.forEach((s,n)=>{
+          if (s.itemId!==l.itemId) return
+          const suggested=Math.min(free[n],needed)
+          needed-=suggested
+          free[n]-=suggested
+          extra+=quantity(l,s,s.qty-s.reserved,suggested,location(s)+' · '+(s.qty-s.reserved)+' free')
+        })
+        if (needed) return dialog('Not enough available stock',`<p>${esc(product(l))} needs ${needed} more units.
+          Receive stock or release another order before reserving this quote.</p>`+btn('close','Close'))
+        extra+='</div></fieldset>'
+      }
+    }
+    if (type==='invoice') {
+      fields+=number('taxRate','Sales tax (%)',0,0,0.01)
+      const eligible=records.filter(d=>d.type==='ship' && d.remaining && ['party','terms','project','department'].every(k=>r[k]===d[k]))
+      extra=`<input type="hidden" name="shipmentIds" value="${id}"><p>Included · ${title(r)} · ${money(r.amount)}</p>`
+      if (eligible.length>1) extra+='<fieldset><legend>Other shipments for this customer</legend>'+
+        eligible.filter(d=>d.id!==id).map(d=>`<label><input type="checkbox" name="shipmentIds" value="${d.id}">
+        ${esc(title(d)+' · '+d.postingDate+' · '+d.description+' · '+money(d.amount))}</label>`).join('')+'</fieldset>'
+    }
+    if (type==='ship' || type==='credit') {
+      extra='<div class="fields">'+r.rows.filter(l=>l.remaining).map(l=>quantity(l,null,l.remaining,
+        type==='ship'?l.remaining:r.rows.length===1?1:0,product(l)+' · '+location(l)+' · '+money(l.price)+' each · '+l.remaining+' available')).join('')+'</div>'
+    }
     if (type==='collect' || type==='refund') fields+=dollars('amount','Amount ($)',(Math.abs(r.balance)/100).toFixed(2))
     if (['release','decline','unship','undoCash','credit'].includes(type)) fields+=input('reason','Reason')
     fields+=input('person','Person (optional)','',false)
     dialog(heading,`<form data-type="${type}">
       ${r?'<p>'+esc(title(r)+' · '+r.party+' · '+r.description)+'</p>':''}
       ${notes[type]?'<p>'+notes[type]+'</p>':''}
-      <div class="fields">${fields}</div><p id="preview" aria-live="polite"></p>
+      ${extra}<div class="fields">${fields}</div><p id="preview" aria-live="polite"></p>
       <p>Local record only. No payment or message is sent.</p><p role="alert"></p>
       <div class="actions">${btn('close','Cancel')}<button class="primary">${start?'Save '+heading.toLowerCase():heading}</button></div></form>`)
     const form = document.querySelector('dialog form'), f = form.elements
+    const products=form.querySelector('#products')
+    const cents=input=>Math.round(+input.value*100)
+    function addProduct() {
+      const row=document.createElement('div')
+      row.className='fields proc-line'
+      row.setAttribute('role','group')
+      row.innerHTML=select('itemId','Item',items.map(i=>option(i.id,i.name+' · '+i.sku)).join(''))+
+        number('qty','Quantity',1)+dollars('price','Unit price ($)')+(products.children.length?'<button type="button">Remove item</button>':'')
+      products.append(row)
+      const item=row.querySelector('select')
+      item.onchange=()=>{
+        row.querySelector('[name=price]').value=(items.find(i=>i.id===+item.value).price/100).toFixed(2)
+        form.oninput()
+      }
+      const remove=row.querySelector('button')
+      if (remove) remove.onclick=()=>{row.remove(); form.oninput(); form.querySelector('#add-product').focus()}
+      item.onchange()
+      item.focus()
+    }
     if (start) {
-      f.itemId.onchange = ()=>{ f.price.value=(items.find(i=>i.id===+f.itemId.value).price/100).toFixed(2); form.oninput() }
       f.party.onchange = ()=>{ f.terms.value=customers.find(c=>c.name.toLowerCase()===f.party.value.trim().toLowerCase())?.terms ?? 0 }
-    } else if (f.qty) f.qty.max=r.remaining
+      if (type==='estimate') {
+        form.querySelector('#add-product').onclick=addProduct
+        form.salesLines=()=>[...products.children].map(row=>({itemId:+row.querySelector('select').value,
+          qty:+row.querySelector('[name=qty]').value,price:cents(row.querySelector('[name=price]'))}))
+      }
+    }
+    if (options.length) {
+      const picks=[...form.querySelectorAll('[data-pick]')]
+      if (picks.length===1) picks[0].name='qty'
+      form.salesLines=()=>picks.flatMap((input,n)=>{
+        const {line,place}=options[n]
+        const pick={eventId:line.id,qty:+input.value}
+        if (place) Object.assign(pick,{binId:place.binId,lot:place.lot,serial:place.serial})
+        return pick.qty?[pick]:[]
+      })
+    }
     if (f.amount) f.amount.max=f.amount.value
     form.oninput=()=>{
-      const qty = +(f.qty?.value ?? (type==='release'?r.remaining:r?.qty))
-      const total = f.amount ? Math.round(+f.amount.value*100) : type==='undoCash'?r.amount:qty*(r?.price ?? Math.round(+f.price.value*100))
-      const tax = f.taxRate ? Math.round(total*Math.round(+f.taxRate.value*100)/10000) :
-        type==='credit' && qty>0 && Number.isSafeInteger(qty) ?
-          Math.round(r.tax*(r.qty-r.remaining+qty)/r.qty)-Math.round(r.tax*(r.qty-r.remaining)/r.qty) : 0
-      document.querySelector('#preview').textContent = (qty?qty+' units · ':'')+money(total+tax)+(tax?' including '+money(tax)+' tax':'')
+      let qty=0,total=0,tax=0
+      if (products) [...products.children].forEach((row,n)=>row.setAttribute('aria-label','Item line '+(n+1)))
+      if (form.salesLines) {
+        for (const pick of form.salesLines()) {
+          const l=byId.get(pick.eventId)
+          qty+=pick.qty
+          total+=pick.qty*(pick.price ?? l.price)
+          if (type==='credit' && Number.isSafeInteger(pick.qty)) {
+            const part=n=>Number((BigInt(l.tax)*BigInt(n)+BigInt(l.qty)/2n)/BigInt(l.qty))
+            tax+=part(l.qty-l.remaining+pick.qty)-part(l.qty-l.remaining)
+          }
+        }
+      } else if (type==='invoice') {
+        for (const key of new FormData(form).getAll('shipmentIds')) {
+          const d=records.find(d=>d.id===+key)
+          qty+=d.qty
+          total+=d.amount
+        }
+        if (Number.isSafeInteger(cents(f.taxRate))) tax=Number((BigInt(total)*BigInt(cents(f.taxRate))+5000n)/10000n)
+      } else if (start) {
+        qty=+f.qty.value
+        total=qty*cents(f.price)
+      } else if (type==='release') {
+        qty=r.remaining
+        total=sum(r.rows,l=>l.remaining*l.price)
+      } else {
+        qty=f.amount?0:r.qty
+        total=f.amount?cents(f.amount):r.amount
+      }
+      const preview=document.querySelector('#preview')
+      preview.textContent = (qty?qty+' units · ':'')+money(total+tax)+(tax?' including '+money(tax)+' tax':'')
+      if (options.length) {
+        const first=form.querySelector('[data-pick]')
+        let error=qty?'':'Enter a quantity for at least one item.'
+        if (type==='reserve') {
+          const picks=form.salesLines()
+          for (const l of r.rows) {
+            const selected=sum(picks,p=>p.eventId===l.id?p.qty:0)
+            if (selected!==l.qty) {
+              error=product(l)+' needs '+l.qty+' units. You selected '+selected+'.'
+              break
+            }
+          }
+        }
+        first.setCustomValidity(error)
+        if (error) preview.textContent=error
+      }
     }
-    if (start) f.itemId.onchange()
+    if (start) addProduct()
     else form.oninput()
     form.querySelector('input:not([type=hidden]),select').focus()
   }
-  function place(index) {
-    const {binId,lot,serial}=stock[index]
-    return {binId,lot,serial}
-  }
-  return {panel,action,render,place}
+  return {panel,action,render}
 }

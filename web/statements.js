@@ -40,8 +40,9 @@ export function statements(data,entityId,period) {
     const source = e.type==='undoCash'?events.get(e.sourceId):e
     const id = payable ? e.billId : source.type==='invoice' ? source.id : source.sourceId
     const doc = payable ? bills.get(id) : invoices.get(id)
-    const key = (payable?'Bill ':'Invoice ')+id
-    if (!balances.has(key)) balances.set(key,{key,ref:doc.ref ?? '#'+id,party:e.party,due:doc.due,payable,entry:e.id,balance:0})
+    const number = doc.documentId ?? id
+    const key = (payable?'Bill ':'Invoice ')+number
+    if (!balances.has(key)) balances.set(key,{key,ref:doc.ref ?? '#'+number,party:e.party,due:doc.due,payable,entry:e.id,balance:0})
     balances.get(key).balance += payable ? -delta : delta
   }
   const trial = [...accounts.values()]

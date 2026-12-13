@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.9.0 · Local team preview · [MIT license](LICENSE)**
+**0.10.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -86,13 +86,21 @@ Choose a costing method when creating an item. This choice stays fixed. Standard
 For an immediate cash sale, choose **Sales → New sale**. Open the entry in Cash sales for a printable receipt. To sell on terms, try this example in the sample company.
 
 1. Open **Sales → Add opportunity**. Choose Ball bearing 6204, enter five units at $5 and set terms to 30 days. Save, then **Make quote**. You can also start with **New quote**.
-2. Choose **Reserve stock** and select the bin. The order holds five units. Open the sales order number for a picking list. You can release unshipped units if the customer cancels.
+2. Choose **Reserve stock** and check the suggested quantities. The order holds five units. Open the sales order number for a picking list. You can release unshipped units if the customer cancels.
 3. Choose **Ship** and enter three. Open the shipment for a packing slip. Two units remain reserved. Undo an incorrect shipment before invoicing.
 4. Select **Invoice**. The three shipped units create a $15 invoice. Record a $12 payment. The customer owes $3.
 5. Choose **Return goods** for one unit and enter a reason. A $5 credit memo puts the unit back and leaves $2 due to the customer. **Record refund** settles the balance. The remaining two units are still reserved until you ship or release them.
 6. Open **All sales documents and corrections** to print the settled invoice, trace the journal or correct a cash entry. To return a paid order use the invoice's **Return goods** action there. Reverse later cash entries first when needed. Each action is local. No funds move.
 
-Each quote covers one item, one bin and one lot, or one serialized unit. Invoice each shipment in full. Terms use calendar days starting on the invoice posting date. Enter an optional sales tax percentage on the invoice or cash sale. A shipment moves cost from Inventory to Shipped not invoiced. Invoicing recognizes sales, receivables and cost of goods sold. The sales CSV contains separate steps, including quotes and shipments. Use journal reports to total revenue.
+### Combine several items and shipments
+
+Start a **New quote** and choose **Add item** for each extra product. Check prices and payment terms. **Reserve stock** suggests quantities by bin, lot and serial number. You can change them. Each line must be covered in full. For items with serial numbers, reserve one unit per serial. **Ship** lets you send part now and leave the rest reserved by entering zero on those lines.
+
+Choose **Invoice** on a shipment and tick any other shipments to include. Check the customer carefully. freeRP uses the exact customer name, company, payment terms, department and project to find matches. It cannot distinguish two customers with identical names. Each selected shipment is billed in full. The due date counts calendar days from the invoice posting date. The single optional tax rate applies to the whole invoice. The app rounds the running tax to cents and assigns each line the increase. A return restores that line's share of tax.
+
+Use **Record payment** for the whole invoice or a partial payment. For **Return goods**, enter only the units coming back. They go back to their original locations. A credit reduces the entire invoice balance before a refund becomes due. Use **Trace** on the document and follow the linked entries for other lines. The sales CSV shows one row per entry and one balance per invoice. Use journal reports to total revenue. Shipment moves cost from Inventory to Shipped not invoiced. Invoicing recognizes sales, receivables and cost of goods sold.
+
+For a full example with expected results, [rehearse a month and recover a copy](docs/pilot.md).
 
 ## Check a month of books
 
@@ -163,14 +171,14 @@ GET `/api/v1/books` for the current user's workspace. Only the owner can use `/a
 | pay | entityId, billId. Optional amount in cents, defaulting to remaining balance |
 | sale | entityId, itemId, qty, party |
 | issue | entityId, itemId, qty, project |
-| lead or estimate | entityId, itemId, party, qty. Optional price and terms. An estimate can instead reference a lead with eventId |
-| reserve | entityId, eventId of quote, binId, lot and serial as applicable |
+| lead or estimate | entityId, itemId, party, qty. Optional price and terms. An estimate can instead reference a lead with eventId or use party and lines of itemId, qty and optional price |
+| reserve | entityId, eventId of quote, binId, lot and serial as applicable. To split, provide lines of eventId, qty, binId and applicable lot or serial covering the entire quote |
 | decline or release | entityId, eventId, reason |
-| ship | entityId, eventId of reservation, qty |
+| ship | entityId, eventId of reservation, qty for a single line or lines of eventId and qty |
 | unship | entityId, eventId of uninvoiced shipment, reason |
-| invoice | entityId, eventId of shipment |
+| invoice | entityId, eventId of shipment. Optional shipmentIds array of whole shipments including eventId, taxRate in hundredths of a percent |
 | collect or refund | entityId, eventId of invoice, amount in cents |
-| credit | entityId, eventId of invoice, qty, reason |
+| credit | entityId, eventId of invoice, reason, qty for a single line or lines of eventId and qty |
 | undoCash | entityId, eventId of collection or refund, reason |
 | cancel | entityId, orderId, reason |
 | reverse | entityId, eventId, reason |
@@ -193,6 +201,8 @@ Items, item edits and imported items accept `conversions` such as `Box=6; Case=2
 Event commands accept postingDate (YYYY-MM-DD), defaulting to the current UTC date. Imports open stock on the current day. Enter transactions in date order. Closed dates, future dates and dates preceding related activity are rejected. Bills and matched invoices can specify terms in days. Cash sales and invoices accept taxRate in hundredths of a percent. For 8.25% send 825.
 
 IDs, quantities and amounts are JSON integers. Send cost and price in cents. Text is limited to 120 characters. Event tags include person, department and project. Items accept optional costing (standard, fifo, average), serialized (boolean), and barcode. Receipts, sales, issues, counts and transfers accept binId, lot and serial. Bin defaults to the first location. Serialized items require a serial. Stock, bins and moves are included in state. Lot names are case-sensitive. Empty means unassigned. A purchase links its purchaseId to separate orderId values in purchaseLines. Batch import and match commands return an array of IDs. The browser uses this same interface.
+
+For grouped sales, the top-level `eventId` identifies the source document's first entry. Read `sales` in the workspace and select rows with that `documentId`. Use each row's `id` as the line's `eventId` in reservations, shipments or credits. Enter quantities in whole base units and omit zero lines. Only the first invoice entry carries its net `balance`. Other invoice lines have a null balance. One payment, refund or cash correction applies to the entire document. An invalid line cancels the whole submission.
 
 ## Research and contributions
 

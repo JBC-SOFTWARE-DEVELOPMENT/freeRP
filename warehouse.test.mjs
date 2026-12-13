@@ -102,6 +102,24 @@ test('standard cost leaves freight in variance, reverses the whole posting and r
   assert.equal(read().lines.filter(l=>l.account==='Cash').reduce((sum,l)=>sum+l.debit-l.credit,0),0)
 })
 
+test('one quote for two serialized units requires separate serials and restores the selected return',t=>{
+  const {send,read,receive,itemId,reject}=setup(t,'fifo',true)
+  receive(1,200,0,'SN1')
+  receive(1,210,0,'SN2')
+  const eventId=send({type:'estimate',itemId,qty:2,party:'Shop'})
+  const lines=read().stock.map(({binId,serial})=>({eventId,binId,qty:1,serial}))
+  reject({type:'reserve',eventId,lines:[{...lines[0],qty:2}]})
+  reject({type:'reserve',eventId,lines:[lines[0],lines[0]]})
+  const order=send({type:'reserve',eventId,lines})
+  const pick=read().sales.filter(r=>r.documentId===order).map(r=>({eventId:r.id,qty:1}))
+  const shipment=send({type:'ship',eventId:order,lines:pick})
+  const invoice=send({type:'invoice',eventId:shipment})
+  const source=read().sales.find(r=>r.documentId===invoice && r.serial==='SN2')
+  send({type:'credit',eventId:invoice,lines:[{eventId:source.id,qty:1}]})
+  assert.deepEqual(read().stock.filter(s=>s.qty).map(s=>s.serial),['SN2'])
+  assert.equal(read().items[0].value,210)
+})
+
 test('serial number follows individual units across locations, issues and their corrections',t=>{
   const {send,read,receive,expect,itemId,binId,reject} = setup(t,'fifo',true)
   receive(1,200,0,'SN1')

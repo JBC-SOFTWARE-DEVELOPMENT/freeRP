@@ -1,5 +1,15 @@
 # Local preview releases
 
+## 0.10.0 · Multi-item sales and month-end rehearsal
+
+Try the [sales walkthrough](../README.md#combine-several-items-and-shipments) and [practice month](pilot.md). One quote can reserve several items across bins, lots and serials. Each shipment can include part of the order. Choose whole shipments for a combined invoice. A payment or refund settles against its net balance. A credit returns stock to the original location and cost source. Each line keeps its own receipt or shipment history, and each action posts in one database transaction. Older single-line records retain their entry numbers.
+
+REA inspected the public [ERPNext stock reservation guide](https://docs.frappe.io/erpnext/stock-reservation) for reserving a quantity against a sales order item and warehouse, evidence `ev_df0d89ffe44261c99c7c40bc82aef33a7696ea9c5ceaf9241000536f9b59f2a5`. The public [Business Central shipment guide](https://learn.microsoft.com/en-us/dynamics365/business-central/sales-how-to-combine-shipments-on-a-single-invoice) describes combining posted, uninvoiced shipments for the same customer and currency, evidence `ev_055f57a8317b678f5f311699ca6f0e9da3427a5169380d9972a37578d6549703`. These were documentation checks without signed-in product access. The freeRP design uses whole base units, USD, complete quote allocation, matching names and terms, one project and department, one tax rate and one payment balance. Confirm the customer's identity before combining shipments. Duplicate customer names can be ambiguous.
+
+Chromium exercised a two-item quote, two bins, partial shipping, picking and invoice PDFs, a 390-pixel reservation screen and line-level CSV export. A $70.95 invoice cleared after a $46.20 payment and a $24.75 return. A later $23.10 return became a refund. Seven earlier browser scenarios also passed. The automated checks cover failed allocations, serial returns, tax rounding, duplicate submissions, signed-in roles, closed dates, recovery and a second month after restore. Rehearsed upgrades from 0.1 through 0.9 on disposable databases, including an outstanding approval from 0.7.
+
+All 61 automated checks passed. A second browser exercise closed the practice month with $1,040.10 on both sides of the balance sheet. A restored copy on the same machine rejected a January payment and settled February at $999.10 cash. The original kept its open customer balance. Use fictional data only. These checks leave live books, multi-machine deployment, local tax handling and production capacity unverified.
+
 ## 0.9.0 · Excel catalog import and named quantities
 
 Try [importing a worksheet](../README.md#import-an-excel-catalog) and [buying and selling in different units](../README.md#buy-and-sell-in-different-units). The browser reads standard .xlsx files locally. CSV and Excel share item validation. Existing items retain their base units and reorder packs. Earlier entries keep their posted quantities. The upgrade cannot recover which size someone originally selected in an older browser.
