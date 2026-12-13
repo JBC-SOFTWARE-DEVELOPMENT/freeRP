@@ -1,5 +1,11 @@
 # Local preview releases
 
+## 0.24.0 · Payroll time review
+
+[Prepare payroll time](../README.md#prepare-payroll-time) combines approved minutes and calendar leave by employee over an inclusive date range. The owner can inspect source entries and resolve exceptions. The inbox supplies the owner’s books revision so the download checks for changes before creating the file locally. This release retains schema 21. Recheck a restored period against the original approved totals and source IDs.
+
+REA captured date selection and attendance validation in the public [Frappe HR Payroll Entry guide](https://docs.frappe.io/hr/payroll-entry), evidence `ev_52a7906bba568ed11c4d47f883abc21a8dc273e0aebcc65288aa4385d2e8671a`. This observation covers documentation only. freeRP's own checks cover pending entries, running clocks, employees with no approved records and stale downloads. Missing individual shifts still require manual comparison. The review does not calculate or post payroll.
+
 ## 0.23.0 · People, attendance and leave
 
 [People](../README.md#track-time-and-leave) starts off. An owner links each employee to one staff sign-in. Staff can submit shifts and leave for themselves. Owners review submissions and can void an approval with a reason. The monthly export counts approved minutes and calendar days only. There is no payroll posting or external service.

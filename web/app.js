@@ -918,6 +918,25 @@ function download(name,content,type) {
   a.click()
   setTimeout(() => URL.revokeObjectURL(a.href),5000)
 }
+function downloadCsv(name,rows) {
+  download(name,'\ufeff' + rows.map(row => row.map(cell).join(',')).join('\r\n'),'text/csv;charset=utf-8')
+}
+async function payrollTime(control) {
+  const file=attendance.payFile()
+  if (!file) return
+  document.querySelector('#pay-warning').textContent=''
+  control.disabled=true
+  try {
+    const response=await fetch('/api/v1/inbox',{headers,cache:'no-store'})
+    if (!control.isConnected || document.querySelector('#pay-checked:not(:checked)')) return
+    if (response.ok && response.headers.get('ETag')===version) downloadCsv(file.name,file.csv)
+    else document.querySelector('#pay-warning').textContent='Refresh records and review the period again before downloading.'
+  } catch {
+    if (control.isConnected) document.querySelector('#pay-warning').textContent='Could not check for changes. Reconnect and retry.'
+  } finally {
+    control.disabled=false
+  }
+}
 function cell(v) {
   const s = String(v)
   const prefix = typeof v === 'string' && /^\s*[=+@\-＝＋＠－]/u.test(s) ? "'" : ''
@@ -978,6 +997,7 @@ document.onclick = event => {
   else if (action==='password') dialog('Change passphrase',`<form data-type="password"><div class="stack">${changeFields()}</div>
     <p role="alert"></p><div class="actions">${btn('close','Cancel')}<button class="primary">Save passphrase</button></div></form>`)
   else if (action.startsWith('team-')) team.open(action.slice(5),id)
+  else if (action==='people-pay') payrollTime(control)
   else if (action.startsWith('people-')) attendance.show(action.slice(7),id)
   else if (action.startsWith('src-')) (requests ??= sourcingDesk()).act(action.slice(4),id)
   else if (action === 'setup') setupCompany()
@@ -1008,7 +1028,7 @@ document.onclick = event => {
   else if (action === 'detail') detail(item(id))
   else if (action === 'trace') trace(id)
   else if (['cancel','return','reverse'].includes(action)) correction(action,id)
-  else if (action === 'csv') download(page + '.csv','\ufeff' + csv.map(row => row.map(cell).join(',')).join('\r\n'),'text/csv;charset=utf-8')
+  else if (action === 'csv') downloadCsv(page + '.csv',csv)
   else if (action === 'download') dialog('Download data',`<p>Export all companies, orders, stock, bills and journal entries in ${mode === 'sample' ? 'the sample database' : 'your books'} as JSON. Keep the file private.</p>
     ${data.people?.profiles.length?'<label><input type="checkbox" id="include-people"> Include private People profiles, hours, leave and decisions for all companies</label>':''}
     ${btn('json','Download JSON','','primary')}`)
@@ -1022,6 +1042,8 @@ document.onclick = event => {
   } else form(action,id)
 }
 document.oninput = event => {
+  if (event.target.id==='pay-checked') document.querySelector('#pay-warning').textContent=''
+  if (event.target.matches('#pay-period input')) return attendance.changePeriod(event.target)
   if (event.target.id==='staff-search') {
     $('#staff-rows').innerHTML=team.workRows(event.target.value)
     return

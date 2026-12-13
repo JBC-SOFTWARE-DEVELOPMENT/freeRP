@@ -52,7 +52,11 @@ const server = createServer(async (req, res) => {
     if (req.headers['x-freerp'] !== '1') return send(403, 'Missing X-freeRP header.')
     const login=req.url==='/api/v1/session'
     if (login && req.method==='GET') return send(200,{...auth.status(req),copy})
-    if (req.url==='/api/v1/inbox' && req.method==='GET') return send(200,inbox(books,auth.requireActor(req,false)))
+    if (req.url==='/api/v1/inbox' && req.method==='GET') {
+      const actor=auth.requireActor(req,false)
+      if (actor.role==='owner') res.setHeader('ETag',revision(books,actor))
+      return send(200,inbox(books,actor))
+    }
     if (req.url === '/api/v1/backup' && req.method === 'POST') {
       if (auth.requireActor(req).role!=='owner') deny()
       return send(201, { folder: await backup(dir) })

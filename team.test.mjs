@@ -97,8 +97,12 @@ test('private employee time and leave require separate review, survive recovery 
   for (const bad of [{start:'07:99'},{breakMinutes:510},{firstDay:'2023-12-31'},{end:'05:00'},{firstDay:'9999-01-01'}])
     await employee.send({...shift,...bad},400)
   const before=(await other.call('inbox')).result
+  assert.equal((await other.call('inbox')).etag,null)
+  const prior=(await admin.call('books')).etag
+  assert.equal((await admin.call('inbox')).etag,prior)
   const key=randomUUID(),{etag}=await employee.call('books')
   const worked=await employee.send(shift,201,etag,key)
+  assert.notEqual((await admin.call('inbox')).etag,prior)
   assert.deepEqual(await employee.send(shift,201,etag,key),worked)
   await employee.send(shift,400)
   const extra=await employee.send({...shift,start:'16:30',end:'17:00',breakMinutes:0})

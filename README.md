@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.23.0 · Local team preview · [MIT license](LICENSE)**
+**0.24.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -196,6 +196,14 @@ Use a new **practice workspace** with fictional people. Choose **Open my books**
 For live attendance use **Clock in**, then **Clock out** after at least one working minute. Signing out keeps a shift open. The server uses local wall time to the minute. Shifts end at midnight at the latest. Record later hours separately. Check daylight-saving transitions manually. Leave and work cannot overlap. A pending request holds those dates until it is resolved.
 
 **Privacy and limits.** The owner can see all company records. Staff can only see their own People records. The general JSON download excludes the People section unless you tick the private records box. It still contains staff accounts and other business history. Backups include everything. Store all exports privately. This is an attendance summary. It does not calculate wages, overtime, leave entitlements, withholding or payroll filings.
+
+### Prepare payroll time
+
+1. As owner, open **People → Prepare payroll time**. Enter January 30 through February 1, 2024 for the example above. Both dates count. You should see 8 hours and 2 calendar days of leave. Select a numbered entry to check its source.
+2. Resolve any open shifts and pending submissions in that period. Compare each person's time with your schedule, including people whose sign-ins were disabled. If anyone has no approved entries, verify the omission before checking the box. A person who missed just one shift may still have approved time.
+3. Choose **Download payroll time**. Look for 480 worked minutes and 2 leave days. Each row includes company, employee and source entry IDs. The **Export CSV** button at the top still exports the monthly attendance details separately.
+
+If records changed, refresh and check the dates again. The private CSV is a snapshot. Replace it after corrections. Keep track of the periods you have used so you do not send overlapping dates for payment. freeRP does not send the file, lock the period, classify paid leave or make payments.
 
 ## Try a purchase with staff
 

@@ -3,7 +3,28 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { init,post } from './ledger.mjs'
 import { peopleCommand,peopleState,verifyPeople } from './people.mjs'
-import { approvedRegister } from './web/people.js'
+import { approvedRegister, payrollReview } from './web/people.js'
+
+test('pay period clips leave, flags missing or unresolved time, and exports only approved company totals with source IDs',()=>{
+  const profile={entityId:1,userId:5,since:'2024-01-01',name:'Ali'}
+  const work={entityId:1,userId:5,kind:'time',status:'approved',firstDay:'2024-02-29',lastDay:'2024-02-29',
+    startMinute:480,endMinute:900,breakMinutes:20,activity:'Private',id:1}
+  const people={profiles:[profile,{...profile,name:'Alison'},{...profile,userId:6},{...profile,userId:7,since:'2024-03-02'},
+    {...profile,userId:8,entityId:2}],today:'2024-03-04',entries:[
+    work,{...work,id:2,kind:'leave',firstDay:'2024-03-01',lastDay:'2024-03-03'},
+    {...work,id:3,status:'voided'},{...work,id:4,entityId:2,userId:8,status:'running'},
+    {...work,id:5,status:'pending',firstDay:'2024-02-28',lastDay:'2024-02-28'}]}
+  const report=(from='2024-02-29',to='2024-03-01')=>payrollReview(people,1,from,to)
+  assert.deepEqual(report().csv.slice(1),[[1,'2024-02-29','2024-03-01',5,'Alison',400,1,'#1 #2']])
+  assert.deepEqual(report().missing.map(p=>p.id),[6])
+  assert.equal(report('2024-02-28').csv,null)
+  assert.equal(report('2024-02-27','2024-02-27').csv,null)
+  for (const date of ['','2024-02-30','2024-03-02']) assert.ok(report(date).error)
+  assert.ok(report(undefined,'2024-03-05').error)
+  people.entries.push({...work,id:6,userId:6,status:'running',endMinute:null})
+  assert.deepEqual(report().rows[1].open,[6])
+  assert.equal(report().csv,null)
+})
 
 test('clock uses host time, ends at midnight, preserves breaks and allows corrections without erasing decisions',t=>{
   const db=new DatabaseSync(':memory:')
