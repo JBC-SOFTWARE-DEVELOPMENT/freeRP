@@ -9,7 +9,7 @@ export function supplierPerformance(documents,events,today) {
   const lastDelivery = new Map()
   for (const event of events) {
     if (event.type !== 'receive' || event.reversed) continue
-    const day = localDay(0,new Date(event.created))
+    const day = event.postingDate
     if (day > (lastDelivery.get(event.orderId) || '')) lastDelivery.set(event.orderId,day)
   }
   const suppliers = new Map()
@@ -41,7 +41,7 @@ export function demandPlan(items, events, now, bufferDays) {
   }
   for (const e of events) {
     if (e.reversed || unshipped.has(e.id) || !['sale','issue','ship'].includes(e.type)) continue
-    const age = now-Date.parse(e.created)
+    const age = now-Date.parse(e.postingDate)
     if (age < 0 || age >= 30*86400000) continue
     recent.set(e.itemId,(recent.get(e.itemId) ?? 0)+e.qty-e.returned-(returns.get(e.id) ?? 0))
   }
@@ -54,11 +54,12 @@ export function demandPlan(items, events, now, bufferDays) {
   }).filter(r=>r.used).sort((a,b)=>b.buy-a.buy)
 }
 
-export function procurement({data,entityId,items,orders,btn,esc,money,table,dialog,option,po}) {
+export function procurement({data,entityId,items,orders,btn,esc,money,table,list,dialog,option,po}) {
   const scoped = r => r.entityId === entityId
   const catalog = new Map(items.map(i => [i.id,i]))
   const quotes = data.quotes.filter(scoped).reverse()
   const lines = new Map(orders.map(o => [o.id,o]))
+  const dates = new Map(data.events.filter(e=>scoped(e) && e.type==='order').map(e=>[e.orderId,e.postingDate]))
   const documents = data.purchaseOrders.filter(scoped).reverse().map(p => ({
     ...p, number:'PO-M' + String(p.id).padStart(4,'0'), rows:p.lines.map(id => lines.get(id))
   }))
@@ -76,21 +77,21 @@ export function procurement({data,entityId,items,orders,btn,esc,money,table,dial
   const panel = `<section class="proc-panel">
     <div class="bar"><h2>Supplier orders</h2><div class="actions">${btn('proc-quotes','Supplier quotes')}
       ${btn('proc-new','New purchase order','','primary')}</div></div>
-    ${ready.length ? '<h3>Ready to bill</h3>' + table(['Order','Supplier','#Unbilled',''],ready.map(p => [
+    ${ready.length ? '<h3>Ready to bill</h3>' + list('orders to bill',['Order','Supplier','#Unbilled',''],ready.map(p => [
       p.number,esc(p.supplier),money(p.rows.reduce((v,o) => v+o.unbilled*o.cost,0)),btn('proc-match','Match invoice',p.id)
     ])) : ''}
     ${late.length ? '<h3>Overdue lines (' + late.length + ')</h3>' +
-      table(['Promised','Order','Supplier','Item','#Open',''],late) : '<p>No overdue lines.</p>'}
+      list('overdue orders',['Promised','Order','Supplier','Item','#Open',''],late) : '<p>No overdue lines.</p>'}
     <details><summary>Estimate demand and safety stock</summary>
       <p>Project the last 30 days of sales and job use over each supplier’s lead time. Add extra days of supply for delays. Review recent returns and late orders before buying.</p>
       <label>Extra days of supply <input id="buffer" type="number" min="0" max="365" step="1" value="7"></label>
       <div id="demand"></div></details>
     ${documents.length ? `<details><summary>View and print purchase orders (${documents.length})</summary>
-      ${table(['Order','','Supplier','Promised','#Lines','#Original total'],documents.map((p,index) =>
+      ${list('purchase orders',['Order','','Supplier','Promised','#Lines','#Original total'],documents.map((p,index) =>
         [p.number,btn('proc-view','Preview',index),esc(p.supplier),p.promised || '—',p.rows.length,money(total(p))]))}</details>` : ''}
     ${scores.length ? `<details><summary>Supplier performance</summary>
-      <p>On-time rates use the final receipt date for completed lines with a promised date. Cancelled lines are excluded. Overdue counts open lines past their promised date.</p>
-      ${table(['Supplier','#On time','#Late','#On-time rate','#Overdue','#Returned units'],scores.map(s =>
+      <p>On-time rates use the final receipt posting date for completed lines with a promised date. Cancelled lines are excluded. Overdue counts open lines past their promised date.</p>
+      ${list('suppliers',['Supplier','#On time','#Late','#On-time rate','#Overdue','#Returned units'],scores.map(s =>
         [esc(s.supplier),s.onTime,s.late,s.onTime+s.late ? Math.round(100*s.onTime/(s.onTime+s.late))+'%' : '—',s.overdue,s.returns]))}</details>` : ''}
   </section>`
 
@@ -102,7 +103,7 @@ export function procurement({data,entityId,items,orders,btn,esc,money,table,dial
       return
     }
     const plan = demandPlan(items,data.events.filter(scoped),Date.now(),days)
-    area.innerHTML = table(['Item','#Used in 30 days','#Lead days','#Expected use','#Safety stock','#Free','#Incoming','#Buy'],
+    area.innerHTML = list('demand estimates',['Item','#Used in 30 days','#Lead days','#Expected use','#Safety stock','#Free','#Incoming','#Buy'],
       plan.map(({item:i,used,demand,safety,buy})=>[esc(i.name),used,i.leadDays,demand,safety,i.available,i.onOrder,buy]),
       'Record sales or job issues to see an estimate.') +
       '<p>Buy covers the estimated shortage in full packs. This estimate assumes incoming stock arrives in time. It leaves reorder settings unchanged.</p>'
@@ -114,7 +115,7 @@ export function procurement({data,entityId,items,orders,btn,esc,money,table,dial
     dialog('Purchase order',`<article class="proc-paper">
       <h2>${esc(buyer.name)}</h2><h3>Purchase order ${p.number}</h3>
       <p>Supplier <b>${esc(p.supplier)}</b></p>
-      <p>Ordered ${new Date(p.created).toLocaleDateString('en-US')} · Promised ${p.promised || 'Unspecified'}</p>
+      <p>Ordered ${dates.get(p.rows[0].id)} · Promised ${p.promised || 'Unspecified'}</p>
       ${adjusted ? '<p><b>Historical copy</b> · This order has cancellations or returns. Do not reorder from this copy.</p>' : ''}
       ${table(['Item','#Ordered','Unit','#Unit price','#Amount'],p.rows.map(o => {
         const i = catalog.get(o.itemId)

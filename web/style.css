@@ -49,11 +49,18 @@ section { background:white; border:1px solid var(--line); border-radius:11px; pa
 .tabs { display:flex; gap:clamp(12px,1.8vw,32px) }
 .tabs button { border:none; border-radius:0; padding:7px 9px 11px; font-weight:500; position:relative; font-size:16px }
 .tabs span { color:var(--muted); font-size:14px; font-weight:400 }
-.tabs .active { font-weight:700 }
-.active:after { content:""; position:absolute; inset:auto 0 0; height:3px; border-radius:4px; background:var(--violet) }
+.tabs [aria-pressed=true] { font-weight:700 }
+.tabs [aria-pressed=true]:after { content:""; position:absolute; inset:auto 0 0; height:3px; border-radius:4px; background:var(--violet) }
+.pages { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-block:12px; font-size:14px }
+.pages span { margin-right:auto; color:var(--muted) }
+.pages button:disabled { cursor:default; opacity:.6 }
+.pages select { padding-inline:6px }
+[data-list] { scroll-margin-top:16px }
+.scroll :focus-visible { outline-offset:-2px }
 .search { display:flex; align-items:center; position:relative; width:clamp(216px,24vw,340px) }
 .search svg { position:absolute; left:12px }
 .search input { width:100%; padding-left:39px; font-weight:400 }
+#staff-search { padding-left:12px }
 input::placeholder { color:#757685 }
 .scroll { overflow:auto }
 .bin-note,.mobile-sale { display:none }
@@ -171,6 +178,10 @@ footer button { white-space:normal; overflow-wrap:anywhere }
   .bar { gap:10px; margin-bottom:12px }
   .tabs { width:100%; justify-content:space-between; gap:3px }
   .tabs button { gap:4px; font-size:13px; padding-inline:2px }
+  .tabs { flex-wrap:wrap }
+  .pages { gap:6px }
+  .pages span { width:100% }
+  .pages button { padding:6px }
   .tabs span { font-size:12px }
   .search { width:100% }
   .search input { font-size:16px }

@@ -4,7 +4,7 @@ export const salesLabels = {
   collect:'Customer payment', credit:'Credit memo', refund:'Customer refund', undoCash:'Cash correction'
 }
 
-export function salesDesk({data,entityId,company,items,directory,btn,table,esc,option,binName,dialog,
+export function salesDesk({data,entityId,company,items,directory,btn,table,list,search,esc,option,binName,dialog,
   money,number,input,select,dollars,sum,match}) {
   const lines = data.sales.filter(r=>r.entityId===entityId)
   const groups = new Map()
@@ -25,27 +25,29 @@ export function salesDesk({data,entityId,company,items,directory,btn,table,esc,o
   const stock = data.stock.filter(s=>s.qty>s.reserved)
   const title = r=>salesLabels[r.type]+' #'+r.documentId
   const location = l=>[l.binId && binName(l.binId),l.lot && 'Lot '+l.lot,l.serial && 'Serial '+l.serial].filter(Boolean).join(' · ')
-  const product = l=>items.find(i=>i.id===l.itemId).sku+' · '+l.description
+  const catalog=new Map(items.map(i=>[i.id,i]))
+  const product = l=>catalog.get(l.itemId).sku+' · '+l.description
   const late = r=>r.balance>0 && r.due<today
   const totals = `<p>Customers owe <b>${money(sum(records,r=>Math.max(0,r.balance)))}</b>
     · Past due <b>${money(sum(records,r=>late(r)?r.balance:0))}</b>
     · Refunds due <b>${money(sum(records,r=>Math.max(0,-r.balance)))}</b></p>`
   const panel = `<section class="proc-panel"><div class="bar"><h2>Orders and collections</h2>
     <div class="actions">${btn('lead','Add opportunity')}${btn('estimate','New quote')}</div></div>
-    ${totals}<div id="sales-tasks"></div></section>`
+    ${totals}${search('sales and documents')}<div id="sales-tasks"></div></section>`
   const actions = {estimate:'Make quote',reserve:'Reserve stock',decline:'Decline',release:'Release',
     ship:'Ship',unship:'Undo shipment',invoice:'Invoice',collect:'Record payment',credit:'Return goods',
     refund:'Record refund',undoCash:'Correct cash'}
-  function render() {
+  function render(filtering) {
     const rows = []
     const history = [], csv = []
     for (const r of records) {
-      if (!r.rows.some(l=>match(l.description,l.party,l.id,title(r),l.project,l.lot,l.serial,l.due,l.reason,location(l)))) continue
+      if (filtering && !r.rows.some(l=>match(product(l),l.party,l.id,title(r),l.postingDate,l.project,l.lot,l.serial,l.due,l.reason,location(l)))) continue
       for (const l of r.rows) csv.push([l.id,l.postingDate,salesLabels[l.type],l.party,l.description,l.lot,l.qty,money(l.amount),
         l.person,l.department,l.reason,l.due,l.type==='invoice' && l.id===r.id?money(r.balance):'',l.sourceId ?? '',
         r.id,l.binId?binName(l.binId):'',l.serial])
       const active = r.remaining>0
-      const buttons = (...types)=>types.map(t=>btn(t,actions[t],r.id)).join('')
+      const context=title(r)+' · '+r.party
+      const buttons = (...types)=>types.map(t=>btn(t,actions[t],r.id,'',context)).join('')
       let todo = '', status = ''
       if (active && r.type==='lead') todo=buttons('estimate','decline')
       if (active && r.type==='estimate') todo=buttons('reserve','decline')
@@ -66,14 +68,16 @@ export function salesDesk({data,entityId,company,items,directory,btn,table,esc,o
       const doc = btn('paper',title(r),r.id)+'<small class="mobile-sale">'+esc(r.party+' · '+r.description)+'</small>'
       const name = esc(r.party)+'<small>'+esc(r.description)+'</small>'
       if (todo && (r.type!=='invoice' || r.balance)) rows.push([doc,name,status || r.qty+' units',todo])
-      history.push([doc,name,money(r.amount),status,btn('trace','Trace',r.id)+
+      history.push([doc,name,money(r.amount),status,btn('trace','Trace',r.id,'',context)+
         (r.type==='invoice' && !r.balance && active ? buttons('credit') : '')+
         (['collect','refund'].includes(r.type) && active ? buttons('undoCash') : '')])
     }
-    document.querySelector('#sales-tasks').innerHTML =
-      table(['Document','Customer','Status',''],rows,'No open steps. Start with New quote or use New sale for an immediate cash purchase.') +
-      (history.length ? `<details><summary>All sales documents and corrections (${history.length})</summary>
-        ${table(['Document','Customer','#Amount','Status',''],history)}</details>` : '')
+    const tasks=document.querySelector('#sales-tasks')
+    const expanded=filtering || tasks.querySelector('details')?.open
+    tasks.innerHTML = list('open steps',['Document','Customer','Status',''],rows,filtering?
+      (history.length?'No open steps match.':'No matching sales documents.'):'No open steps. Start with New quote or use New sale for an immediate cash purchase.') +
+      (history.length ? `<details ${expanded?'open':''}><summary>All sales documents and corrections (${history.length})</summary>
+        ${list('sales documents',['Document','Customer','#Amount','Status',''],history)}</details>` : '')
     return csv
   }
   function paper(r) {

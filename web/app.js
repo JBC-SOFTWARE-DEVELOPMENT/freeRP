@@ -1,4 +1,5 @@
 import { teamDesk } from './team.js'
+import { lists } from './lists.js'
 import { sourcing } from './sourcing.js'
 import { bindUnits, conversion, entered, unitOptions } from './units.js'
 import { auth, signIn, changeFields, touch } from './access.js'
@@ -43,8 +44,8 @@ const count = n => n.toLocaleString('en-US')
 const units = n => count(n) + (n === 1 ? ' unit' : ' units')
 const sum = (rows, fn) => rows.reduce((s, r) => s + fn(r), 0)
 const date = iso => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-const btn = (action, label, id = '', cls = '') =>
-  `<button type="button" data-do="${action}" data-id="${id}" class="${cls}">${label}</button>`
+const btn = (action, label, id = '', cls = '', description = '') =>
+  `<button type="button" data-do="${action}" data-id="${id}" class="${cls}"${description?' aria-description="'+esc(description)+'"':''}>${label}</button>`
 const badge = (label, color) => `<span class="badge ${color}">${label}</span>`
 const sub = (name, note) => `<b>${esc(name)}</b><small>${esc(note)}</small>`
 const po = id => lineNumbers.get(id) ?? 'PO-' + String(id).padStart(4, '0')
@@ -54,7 +55,9 @@ let mode = localStorage.getItem('mode') === 'books' ? 'books' : 'sample'
 let entityId = Number(localStorage.getItem('company-' + mode))
 let page = 'inventory', filter = 'All items', query = '', group = 'account', all = false
 let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, lineNumbers, directory, requests
-const item = id => data.items.find(i => i.id === id)
+const pagesOf=lists(table)
+const itemIndex=new Map()
+const item = id => itemIndex.get(id)
 const order = id => orders.find(o => o.id === id)
 const company = id => data.entities.find(c => c.id === id)?.name
 const endpoint = () => '/api/v1/' + mode
@@ -71,6 +74,8 @@ async function load() {
     touch()
     $('#updates')?.remove()
     data = await response.json()
+    itemIndex.clear()
+    for (const i of data.items ?? []) itemIndex.set(i.id,i)
     version = response.headers.get('ETag')
     if (actor.role==='owner' && !company(entityId)) entityId = data.entities[0]?.id
     render()
@@ -81,10 +86,11 @@ async function load() {
   }
 }
 
-const sourcingDesk=()=>sourcing({actor,data,entityId,btn,esc,table,input,money,dialog})
+const sourcingDesk=()=>sourcing({actor,data,entityId,btn,esc,table,list:pagesOf.render,input,money,dialog})
 function render() {
+  pagesOf.clear()
   requests=data.requisitions && (actor.role!=='owner' || page==='purchasing') ? sourcingDesk() : null
-  team=mode==='books' ? teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,number,select,option,stats,labels,requests}) : null
+  team=mode==='books' ? teamDesk({actor,data,entityId,table,list:pagesOf.render,btn,dialog,esc,money,input,number,select,option,stats,labels,requests}) : null
   if (actor.role!=='owner') {
     document.body.className='staff'
     document.title='My work · freeRP'
@@ -136,8 +142,8 @@ function render() {
   document.title = pages[page] + ' · freeRP'
   const actions = { inventory:['item','New item'], contacts:['contact','New contact'], sales:['sale','New sale'], jobs:['issue','Issue parts'], bills:['bill','New bill'] }
   const action = page === 'warehouse' ? ['bin','New bin'] : actions[page]
-  main.innerHTML = `<header>${btn('menu', icon('menu') + '<span class="sr">Menu</span>')}
-    <h1>${pages[page]}</h1>${entityId && page!=='team' ? btn('csv',icon('download') + 'Export CSV') +
+  main.innerHTML = `<header><button type="button" data-do="menu" aria-controls="workspace" aria-expanded="false">${icon('menu')}<span class="sr">Menu</span></button>
+    <h1 tabindex="-1">${pages[page]}</h1>${entityId && page!=='team' ? btn('csv',icon('download') + 'Export CSV') +
       (page === 'inventory' ? btn('import','Import CSV or Excel') : '') +
       (action ? btn(action[0],icon('plus') + action[1],'','primary') : '') : ''}</header>
     <div id="body"></div>`
@@ -150,7 +156,7 @@ function render() {
   else if (page==='team') $('#body').innerHTML=team.admin()
   else if (page === 'warehouse') warehouse()
   else if (page === 'statements') {
-    books=financeDesk({data,entityId,events,labels,enabled:available('finance'),btn,table,esc,option,dialog,
+    books=financeDesk({data,entityId,events,labels,enabled:available('finance'),btn,table,list:pagesOf.render,esc,option,dialog,
       money,number,input,select,sum,stats,saveCsv:rows=>{csv=rows}})
     books.render()
   }
@@ -167,8 +173,9 @@ const stats = entries => `<section class="stats">${entries.map(([label,value]) =
 function table(names, rows, empty = 'No records yet.') {
   if (!rows.length) return `<p class="empty">${empty}</p>`
   const row = (cells, tag) => '<tr>' + cells.map((c,n) =>
-    `<${tag} class="${names[n].startsWith('#') ? 'num' : ''}">${c}</${tag}>`).join('') + '</tr>'
-  return `<div class="scroll"><table><thead>${row(names.map(n => n.replace(/^#/,'') || '<span class="sr">Actions</span>'),'th')}</thead>
+    `<${tag} ${tag==='th'?'scope="col" ':''}class="${names[n].startsWith('#') ? 'num' : ''}">${c}</${tag}>`).join('') + '</tr>'
+  const region=names.length>=5?` tabindex="0" role="region" aria-label="${esc(names.filter(Boolean).slice(0,3).join(', ').replaceAll('#',''))} table"`:''
+  return `<div class="scroll"${region}><table><thead>${row(names.map(n => n.replace(/^#/,'') || '<span class="sr">Actions</span>'),'th')}</thead>
     <tbody>${rows.map(c => row(c,'td')).join('')}</tbody></table></div>`
 }
 const search = placeholder => `<label class="search">${icon('search')}<input type="search" id="search"
@@ -211,10 +218,11 @@ function warehouseRows() {
     const b = data.bins.find(b=>b.id===s.binId)
     const detail = [binName(s.binId),s.lot && 'Lot '+s.lot,s.serial && 'Serial '+s.serial,money(s.value)].filter(Boolean)
     rows.push([btn('detail',sub(i.name,i.sku),i.id,'link')+'<small class="bin-note">'+esc(detail.join(' · '))+'</small>',
-      esc(binName(s.binId)),esc(s.lot),esc(s.serial),s.qty+' '+esc(i.unit)+(s.reserved?'<small>'+s.reserved+' reserved</small>':''),money(s.value),btn('count','Count',n+1)+(bins().length>1 ? btn('transfer','Move',n+1) : '')])
+      esc(binName(s.binId)),esc(s.lot),esc(s.serial),s.qty+' '+esc(i.unit)+(s.reserved?'<small>'+s.reserved+' reserved</small>':''),money(s.value),
+      btn('count','Count',n+1,'',i.sku+' · '+detail.join(' · '))+(bins().length>1 ? btn('transfer','Move',n+1,'',i.sku+' · '+detail.join(' · ')) : '')])
     csv.push([b.warehouse,b.name,i.sku,i.name,s.lot,s.serial,i.barcode,s.qty,i.unit,s.value/100,i.costing,s.reserved])
   })
-  $('#results').innerHTML = table(['Item','Location','Lot','Serial','#On hand','#Value',''],rows,'No stock matches. Receive an order or record a count.') +
+  $('#results').innerHTML = pagesOf.render('stock locations',['Item','Location','Lot','Serial','#On hand','#Value',''],rows,'No stock matches. Receive an order or record a count.') +
     (bins().length===1 ? '<p>Add a second bin to move stock. Use a new warehouse name to open another location.</p>' : '')
 }
 
@@ -264,7 +272,7 @@ function inventory() {
     ['Stock value', money(sum(items,i => i.value))], ['Total items', count(items.length)],
     ['Low stock', '<i class="amber"></i>' + items.filter(low).length], ['On order', count(sum(items,i => i.onOrder))]
   ]) + `<section><div class="bar"><div class="tabs">${[['All items',items],['Low stock',items.filter(low)],['On order',items.filter(incoming)]]
-    .map(([label,rows]) => btn('filter',label + ' <span>' + rows.length + '</span>',label,filter === label ? 'active' : '')).join('')}</div>
+    .map(([label,rows]) => `<button type="button" data-do="filter" data-id="${label}" aria-pressed="${filter===label}">${label} <span>${rows.length}</span></button>`).join('')}</div>
     ${search('inventory')}</div><div id="results"></div></section>`
   inventoryRows()
 }
@@ -275,10 +283,11 @@ function inventoryRows() {
     i.qty ? ['In stock','green'] : ['Out of stock','orange']
   csv = [['Item','SKU','Supplier','On hand','Reorder at','Target','Pack','Unit cost','Price','Status','On order','Suggested','Unit','Lead days','Barcode','Costing','Serialized','Stock value','Reserved','Available','Additional units'],
     ...visible.map(i => [i.name,i.sku,i.supplier,i.qty,i.min,i.target,i.pack,(i.cost/100).toFixed(2),(i.price/100).toFixed(2),status(i)[0],i.onOrder,i.suggested,i.unit,i.leadDays,i.barcode,i.costing,i.serialized,i.value/100,i.reserved,i.available,i.conversions])]
-  $('#results').innerHTML = table(['Item','Supplier','#On hand','#Reorder at','#Unit cost','Status',''],visible.map(i => [
+  $('#results').innerHTML = pagesOf.render('items',['Item','Supplier','#On hand','#Reorder at','#Stock cost per unit','Status',''],visible,
+    items.length ? 'No matching items.' : 'Use New item to add your first SKU.', i => [
     btn('detail',sub(i.name,'SKU: ' + i.sku),i.id,'link'),esc(i.supplier),count(i.qty),count(i.min),money(i.qty ? i.value/i.qty : i.cost),
     badge(...status(i)),icon('right')
-  ]), items.length ? 'No matching items.' : 'Use New item to add your first SKU.')
+  ])
 }
 
 function contactRows() {
@@ -286,21 +295,21 @@ function contactRows() {
   const visible = directory.map((c,index) => ({index,row:[c.name,c.kind,c.contact,c.phone,c.email,c.address,c.terms]}))
     .filter(c => match(...c.row))
   csv = [names,...visible.map(c => c.row.map(v => v ?? ''))]
-  $('#results').innerHTML = table(['Name','','Type','Contact','Phone','Email','Address','Terms (days)'],
-    visible.map(({index,row}) => [esc(row[0]),btn('contact','Edit',index+1),...row.slice(1).map(esc)]))
+  $('#results').innerHTML = pagesOf.render('contacts',['Name','','Type','Contact','Phone','Email','Address','Terms (days)'],
+    visible,undefined,({index,row}) => [esc(row[0]),btn('contact','Edit',index+1,'',row[0]+' · '+row[1]),...row.slice(1).map(esc)])
 }
 
 function transactions() {
-  buying = page === 'purchasing' ? procurement({data,entityId,items,orders,btn,esc,money,table,dialog,option,po}) : null
-  selling = page === 'sales' ? salesDesk({data,entityId,company,items,directory,btn,table,esc,option,binName,dialog,
+  buying = page === 'purchasing' ? procurement({data,entityId,items,orders,btn,esc,money,table,list:pagesOf.render,dialog,option,po}) : null
+  selling = page === 'sales' ? salesDesk({data,entityId,company,items,directory,btn,table,list:pagesOf.render,search,esc,option,binName,dialog,
     money,number,input,select,dollars,sum,match}) : null
   const suggestions = items.filter(low)
   const draft = page === 'purchasing' && suggestions.length ? `<section><div class="bar"><h2>Suggested purchases</h2>
-    ${btn('draft','Download draft')}</div>` + table(['Supplier','Item','#Free','#Inbound','#Target','#Buy',''],
+    ${btn('draft','Download draft')}</div>` + pagesOf.render('purchase suggestions',['Supplier','Item','#Free','#Inbound','#Target','#Buy',''],
       suggestions.sort((a,b) => a.supplier.localeCompare(b.supplier)).map(i => [esc(i.supplier),esc(i.name),i.available,i.onOrder,i.target,i.suggested,
         btn('proc-new','Order',i.id)])) + '</section>' : ''
   $('#body').innerHTML = (buying?.panel || selling?.panel || '') + (buying?requests.panel:'') + draft + `<section><div class="bar"><h2>${page === 'purchasing' ? 'Order lines' : page === 'jobs' ? 'Materials issued' :
-    page === 'ledger' ? 'Journal entries' : 'Cash sales'}</h2>${search(pages[page].toLowerCase())}</div>
+    page === 'ledger' ? 'Journal entries' : 'Cash sales'}</h2>${selling?'':search(pages[page].toLowerCase())}</div>
     <p>Open an entry to see linked records, corrections and returns.</p><div id="results"></div></section>`
   transactionRows()
   if (buying) {
@@ -309,7 +318,7 @@ function transactions() {
   }
 }
 function transactionRows() {
-  const salesRows = selling?.render()
+  const salesRows = selling?.render(Boolean(query.trim()))
   let names, rows, empty
   const entries = new Map(events.map(e => [e.id,e]))
   const eventName = e => labels[e.type] + (e.sourceId ? ' of #' + e.sourceId : e.reversed ? ' · Reversed' :
@@ -318,7 +327,7 @@ function transactionRows() {
     const ids = new Map(events.filter(e => e.type === 'order').map(e => [e.orderId,e.id]))
     names = ['Entry','Order','Item','Supplier','','#Open','#Ordered','#Received','#Cancelled','#Returned','#Total','#Net total','Entered as']
     rows = orders.map(o => [ids.get(o.id),po(o.id),o.description,o.supplier,
-      (o.open ? btn('receive','Receive',o.id) : '') + (o.unbilled ? btn('bill','Bill',o.id) : '') ||
+      (o.open ? btn('receive','Receive',o.id,'',po(o.id)+' · '+o.description) : '') + (o.unbilled ? btn('bill','Bill',o.id,'',po(o.id)+' · '+o.description) : '') ||
       (o.cancelled || o.returned ? badge('Closed','blue') : badge('Complete','green')),
       o.open,o.qty,o.received,o.cancelled,o.returned,money(o.qty*o.cost),money((o.open+o.received)*o.cost),entered(o)])
     empty = 'Create an order to start receiving.'
@@ -326,34 +335,35 @@ function transactionRows() {
     const ids = new Map(events.filter(e => e.type === 'bill').map(e => [e.billId,e.id]))
     names = ['Entry','Invoice','Supplier','Order','#Units','#Total','Due','#Balance','Status','']
     rows = bills.map(b => [ids.get(b.id),b.ref,order(b.orderId).supplier,po(b.orderId),b.qty,money(b.cost*b.qty),b.due,money(b.balance),
-      b.voided ? 'Reversed' : b.paid ? 'Paid' : b.balance<b.cost*b.qty?'Part paid':'Matched',b.voided || b.paid ? '' : btn('pay','Record payment',b.id)])
+      b.voided ? 'Reversed' : b.paid ? 'Paid' : b.balance<b.cost*b.qty?'Part paid':'Matched',b.voided || b.paid ? '' : btn('pay','Record payment',b.id,'',b.ref+' · '+order(b.orderId).supplier)])
     empty = 'Receive items in Purchasing, then match a supplier bill.'
   } else if (page === 'ledger') {
+    const references=new Map(bills.map(b=>[b.id,b.ref]))
     names = ['Entry','Date','Source','Account','#Debit','#Credit','Project','Department','Person tag','Reason','Signed in as','Approval','Entered as']
     rows = data.lines.filter(l => entries.has(l.eventId)).reverse().map(l => {
       const e = entries.get(l.eventId)
       return [e.id,e.postingDate,eventName(e) + (e.itemId?' · '+item(e.itemId).sku:'') + (e.orderId ? ' · ' + po(e.orderId) : '') +
-        (e.billId ? ' · ' + bills.find(b => b.id === e.billId).ref : ''),l.account,money(l.debit),money(l.credit),
+        (e.billId ? ' · ' + references.get(e.billId) : ''),l.account,money(l.debit),money(l.credit),
         e.project,e.department,e.person,e.reason,e.operator || 'Unverified',e.requestId ?? '',entered(e)]
     })
   } else {
     const jobs = page === 'jobs'
     names = ['Entry','Date','Event',jobs ? 'Job' : 'Customer','Item','Lot','#Units',jobs ? '#Material cost' : '#Total','Person','Department','Reason']
     rows = events.filter(e => (entries.get(e.sourceId) || e).type === (jobs ? 'issue' : 'sale')).map(e =>
-      [e.id,date(e.created),eventName(e),jobs ? e.project : e.party,item(e.itemId).name,e.lot,-e.movement,
+      [e.id,e.postingDate,eventName(e),jobs ? e.project : e.party,item(e.itemId).name,e.lot,-e.movement,
         money(e.sourceId ? -e.amount : e.amount),e.person,e.department,e.reason])
   }
   const clean = row => row.filter((_,n) => names[n])
-  const visible = rows.filter(row => match(...clean(row)))
+  const visible = query.trim()?rows.filter(row => match(...clean(row),item(entries.get(row[0])?.itemId)?.sku)):rows
   csv = [clean(names).map(n => n.replace(/^#/,'')), ...visible.map(clean)]
   if (salesRows) {
     for (const row of csv.slice(1)) row.push('','','',row[0],'','')
     csv[0].push('Due','Document balance','Source','Document','Location','Serial')
     csv.push(...salesRows)
   }
-  $('#results').innerHTML = table(names,visible.map(row => row.map((value,n) => n === 0 ?
-    btn('trace','<span class="sr">Entry </span>' + value,value,'entry') : names[n] ? esc(value) : value)),
-    query ? 'No matching records.' : empty)
+  $('#results').innerHTML = pagesOf.render(page==='sales'?'cash sales':'records',names,visible,
+    query ? 'No matching records.' : empty,row => row.map((value,n) => n === 0 ?
+    btn('trace','<span class="sr">Entry </span>' + value,value,'entry') : names[n] ? esc(value) : value))
 }
 
 function reports() {
@@ -378,13 +388,15 @@ function reports() {
   const amounts = r => [r.debit,r.credit,r.debit-r.credit]
   csv = [names.map(n => n.replace(/^#/,'')), ...rows.map(r => [...values(r),...amounts(r).map(v => v/100)])]
   const balance = account => sum(lines,l => l.account === account ? l.debit-l.credit : 0)
-  $('#body').innerHTML = stats([['Inventory',money(balance('Inventory'))],['Payables',money(-balance('Accounts payable') || 0)],
-    ['Sales',money(-balance('Sales') || 0)],['Job materials',money(balance('Job costs'))]]) +
-    `<section><div class="bar"><label>Group by <select id="group">${Object.entries(groups).map(([k,l]) => option(k,l,k === group)).join('')}</select></label>
+  if (!$('#group')) $('#body').innerHTML = `<div id="report-stats"></div>
+    <section><div class="bar"><label>Group by <select id="group">${Object.entries(groups).map(([k,l]) => option(k,l,k === group)).join('')}</select></label>
     <label><input type="checkbox" id="all" ${all ? 'checked' : ''}> All companies</label>
-    ${search('balances')}</div><div id="results">${table(names,rows.map(r => [...values(r).map(esc),...amounts(r).map(money)]))}
+    ${search('balances')}</div><div id="results"></div></section>`
+  $('#report-stats').innerHTML = stats([['Inventory',money(balance('Inventory'))],['Payables',money(-balance('Accounts payable') || 0)],
+    ['Sales',money(-balance('Sales') || 0)],['Job materials',money(balance('Job costs'))]])
+  $('#results').innerHTML = pagesOf.render('balances',names,rows,undefined,r=>[...values(r).map(esc),...amounts(r).map(money)])+`
     <p>Visible debits ${money(sum(rows,r => r.debit))} · Credits ${money(sum(rows,r => r.credit))}
-    ${all ? ' · Combined USD figures before eliminations' : ''}</p></div></section>`
+    ${all ? ' · Combined USD figures before eliminations' : ''}</p>`
 }
 
 function dialog(title,content) {
@@ -414,10 +426,10 @@ function detail(i) {
     ${i.conversions?'<p>Additional units · '+esc(i.conversions)+'</p>':''}
     ${changes.length ? '<details><summary>Previous settings</summary>' + table(['Date','Name','Supplier','Price','Min','Target','Pack','Days','Additional units','Reason'],
       changes.map(({previous:p,created,reason}) => [date(created),esc(p.name),esc(p.supplier),money(p.price),p.min,p.target,p.pack,p.leadDays,esc(p.conversions),esc(reason)])) + '</details>' : ''}
-    <h3>Available stock</h3>${table(['Location','Lot','Serial','#Quantity','#Reserved','#Value'],data.stock.filter(l => l.itemId === i.id).map(l => [esc(binName(l.binId)),esc(l.lot || 'Unassigned'),esc(l.serial),l.qty,l.reserved,money(l.value)]),'No units available.')}
+    <h3>Available stock</h3>${pagesOf.render('item locations',['Location','Lot','Serial','#Quantity','#Reserved','#Value'],data.stock.filter(l => l.itemId === i.id).map(l => [esc(binName(l.binId)),esc(l.lot || 'Unassigned'),esc(l.serial),l.qty,l.reserved,money(l.value)]),'No units available.')}
     <h3>Activity</h3><p>Open an event to review its posting, correct it or record a return.</p>
-    ${table(['Event','Lot','Reference','#Stock change','#Value'],history.map(e => [
-      btn('trace',sub(labels[e.type] + ' #' + e.id,date(e.created)),e.id,'link'),esc(e.lot),
+    ${pagesOf.render('item events',['Event','Lot','Reference','#Stock change','#Value'],history.map(e => [
+      btn('trace',sub(labels[e.type] + ' #' + e.id,e.postingDate),e.id,'link'),esc(e.lot),
       esc([e.sourceId && 'Entry ' + e.sourceId,e.orderId && po(e.orderId),e.project,e.party].filter(Boolean).join(' · ')),e.movement,money(e.amount)
     ]))}`)
 }
@@ -478,7 +490,7 @@ function trace(id) {
     ${table(['Account','#Debit','#Credit'],entries.map(l => [esc(l.account),money(l.debit),money(l.credit)]),'No financial posting for this event.')}
     ${linked.length ? '<h3>Linked entries</h3>' + table(['Event','#Units','#Value','Reason'],linked.map(r => [
       btn('trace',sub(labels[r.type] + ' #' + r.id,r.id === e.sourceId ? 'Original entry' :
-        r.sourceId ? 'Of entry ' + r.sourceId : r.reversed ? 'Reversed' : date(r.created)),r.id,'link'),
+        r.sourceId ? 'Of entry ' + r.sourceId : r.reversed ? 'Reversed' : r.postingDate),r.id,'link'),
       r.qty,money(r.amount),esc(r.reason)])) : ''}
     ${i?'<p>'+btn('detail','Back to item',i.id)+'</p>':''}`)
 }
@@ -844,20 +856,42 @@ function navigate() {
   all = false
   modal.close()
   document.body.classList.remove('menu')
-  if (data) render()
+  if (data) {
+    render()
+    main.querySelector('h1')?.focus({preventScroll:true})
+  }
   window.scrollTo(0,0)
+}
+function showMenu(open) {
+  const button=$('[data-do=menu]')
+  document.body.classList.toggle('menu',open)
+  button.setAttribute('aria-expanded',String(open))
+  if (open) $('#company').focus()
+  else button.focus()
+}
+document.addEventListener('keydown',event=>{
+  if (event.key==='Escape' && !modal.open && document.body.classList.contains('menu')) showMenu(false)
+})
+function announceResults() {
+  const count=csv.length-1
+  $('#matches').textContent=`${count} matching ${count===1?'row':'rows'}`
 }
 window.onhashchange = navigate
 document.onclick = event => {
+  const step=event.target.closest('.pages button')
+  if (step) return pagesOf.change(step)
   const control = event.target.closest('[data-do]')
-  if (event.target.closest('nav a')) document.body.classList.remove('menu')
+  if (event.target.closest('nav a') && document.body.classList.contains('menu')) {
+    showMenu(false)
+    main.querySelector('h1')?.focus()
+  }
   if (!control && event.target.closest('tbody tr')) {
     event.target.closest('tr').querySelector('.link')?.click()
     return
   }
   if (!control) return
   const action = control.dataset.do, id = +control.dataset.id
-  if (action === 'menu') document.body.classList.toggle('menu')
+  if (action === 'menu') showMenu(!document.body.classList.contains('menu'))
   else if (action === 'close') modal.close()
   else if (action === 'reload') location.reload()
   else if (action === 'switch') switchMode()
@@ -875,7 +909,12 @@ document.onclick = event => {
   else if (action.startsWith('proc-')) buying.action(action,id)
   else if (action === 'backup') saveBackup(control)
   else if (action === 'purchasing') { modal.close(); location.hash = action }
-  else if (action === 'filter') { filter = control.dataset.id; inventory() }
+  else if (action === 'filter') {
+    filter=control.dataset.id
+    for (const button of document.querySelectorAll('[data-do=filter]')) button.setAttribute('aria-pressed',String(button===control))
+    inventoryRows()
+    announceResults()
+  }
   else if (['count','transfer','bin'].includes(action)) warehouseForm(action,id)
   else if (action === 'detail') detail(item(id))
   else if (action === 'trace') trace(id)
@@ -892,22 +931,24 @@ document.onclick = event => {
   } else form(action,id)
 }
 document.oninput = event => {
+  if (event.target.id==='staff-search') {
+    $('#staff-rows').innerHTML=team.workRows(event.target.value)
+    return
+  }
   if (event.target.id !== 'search') return
   query = event.target.value
   if (page === 'inventory') inventoryRows()
   else if (page === 'warehouse') warehouseRows()
   else if (page === 'contacts') contactRows()
-  else if (page === 'reports') {
-    const position = event.target.selectionStart
-    reports()
-    $('#search').focus()
-    $('#search').setSelectionRange(position,position)
-  } else transactionRows()
+  else if (page === 'reports') reports()
+  else transactionRows()
+  announceResults()
 }
 document.onchange = event => {
+  if (event.target.matches('.pages select')) return pagesOf.change(event.target)
   const {id,value,checked} = event.target
   if (id === 'company') {
-    document.body.classList.remove('menu')
+    if (document.body.classList.contains('menu')) showMenu(false)
     if (value === 'switch') return switchMode()
     if (value === 'new') {
       event.target.value = entityId

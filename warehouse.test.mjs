@@ -40,6 +40,22 @@ function setup(t, costing, serialized=false) {
   return {send,read,expect,receive,itemId,binId,reject,spec}
 }
 
+test('stock quantities, active reservations and open orders sum independently by item',t=>{
+  const {send,read,receive,itemId,binId,expect,spec}=setup(t,'fifo')
+  receive(4,100)
+  receive(4,200)
+  send({type:'transfer',itemId,toBinId:binId,qty:4})
+  for (const qty of [2,3]) {
+    send({type:'order',itemId,qty})
+    const eventId=send({type:'estimate',itemId,qty,party:'Buyer'})
+    send({type:'reserve',eventId,binId:qty===2?binId:read().bins[0].id})
+  }
+  send({...spec,sku:'B',barcode:'0002'})
+  expect(8,1200)
+  assert.deepEqual(read().items.map(i=>[i.qty,i.reserved,i.available,i.onOrder,i.suggested]),
+    [[8,5,3,5,0],[0,0,0,0,5]])
+})
+
 test('FIFO preserves receipt layers through transfer, recount and partial customer refunds',t=>{
   const {send,receive,read,expect,itemId,binId,reject} = setup(t,'fifo')
   const first = receive(3,100,1)

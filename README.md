@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.11.0 · Local team preview · [MIT license](LICENSE)**
+**0.12.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -37,6 +37,12 @@ On first use, Atlas Supply has twelve fictional items. The sample keeps your cha
 5. Issue two units from lot A1 to a job. In **Reports**, group by project to see the $16 material cost. Export the filtered result to CSV.
 
 For an empty workspace, choose **Atlas Supply → Open my books → Create company**. On a small screen, open **Menu** first. **New company** adds a company to the selected database. **Try sample data** switches back.
+
+### Find records and check dates
+
+Large lists show 100 rows at a time. Choose **Next**, **Previous** or a page number. Search checks the entire list and returns to page one. Try a SKU in **Ledger** or **Sales**. In Sales, check both the matching documents and cash sales. **Export CSV** includes matching rows across all pages. The inventory screen shows the value per unit held. Its CSV keeps the catalog cost in **Unit cost** so the column remains usable when importing.
+
+Use Tab to reach a wide table and the arrow keys to scroll. On narrow screens, open **Menu** to reach the company selector and press Escape to return. Staff can search the work records their role can access. The posting date controls sales, jobs, receipt timeliness and demand history. **Trace** shows when a person actually recorded an entry.
 
 ## Set up purchasing
 
@@ -143,7 +149,7 @@ The owner can assign a dated task, reset a staff passphrase or disable an accoun
 - **Download data** exports all companies in the selected database as JSON. **Export CSV** exports the current view. **Purchasing → Download draft** groups replenishment suggestions by supplier. For a restorable snapshot choose **Company setup → Back up now**. Read the [backup and upgrade guide](docs/recovery.md) before upgrading.
 - Reorder when unreserved stock plus outstanding units falls below the minimum. Round the gap to target up to a full pack. All stock moves in whole units. Opening stock uses the unnamed lot. Every sale or job issue checks availability in its selected lot.
 - The journal uses integer USD cents, cash sales, exact invoice matching and partial or full bill-line payments. Each command posts atomically. For standard costing, a receipt at a quoted price posts the difference from standard inventory cost to Purchase price variance. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
-- Use test records. The owner can reopen periods. The cash report lists movements without classifying operating, investing and financing activities. The owner's browser loads all companies. Staff receive a filtered view. Testing covers four browser profiles on one computer and two simultaneous sales against one remaining unit. Larger capacities, network deployments and live books remain unverified.
+- Use test records. The owner can reopen periods. The cash report lists movements without classifying operating, investing and financing activities. The owner's browser loads all companies. Staff receive a filtered view. Testing includes a [5,000-event practice company](docs/capacity.md), staff browser profiles on one computer and two simultaneous sales against one remaining unit. Larger capacities, network deployments and live books remain unverified.
 
 ## Local API v1
 

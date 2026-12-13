@@ -6,9 +6,9 @@ import { demandPlan, supplierPerformance } from './web/procurement.js'
 
 test('lead time estimate nets returns and inbound units, excludes old or reversed issues and rounds packs',()=>{
   const item = {id:1,pack:5,qty:5,available:2,onOrder:4,leadDays:8}
-  const sale = {itemId:1,created:'2026-12-10',qty:26,returned:2,type:'sale'}
+  const sale = {itemId:1,postingDate:'2026-12-10',created:'2026-12-11',qty:26,returned:2,type:'sale'}
   const events = [sale,{...sale,type:'issue',qty:5,returned:0},{...sale,reversed:true},
-    {...sale,created:'2026-11-10'},{...sale,type:'transfer'}]
+    {...sale,postingDate:'2026-11-10'},{...sale,type:'transfer'}]
   const now = Date.parse('2026-12-12')
   assert.deepEqual(demandPlan([item],events,now,7),[{item,used:29,demand:8,safety:7,buy:10}])
   assert.equal(demandPlan([item],events,now,0)[0].buy,5)
@@ -21,8 +21,8 @@ test('lead time estimate nets returns and inbound units, excludes old or reverse
 test('supplier performance separates late receipts from open lines and ignores reversals', () => {
   const rows = [1,2,3,4].map(id => ({id,open:id===3 ? 2 : 0,cancelled:id===4 ? 1 : 0,returned:id===2 ? 1 : 0}))
   const doc = {supplier:'West',promised:'2026-12-10',rows}
-  const events = [1,2,3,4].map(orderId => ({orderId,type:'receive',created:'2026-12-09T12:00:00'}))
-  events.push({...events[1],created:'2026-12-11T12:00:00'},{...events[0],created:'2026-12-12T12:00:00',reversed:true})
+  const events = [1,2,3,4].map(orderId => ({orderId,type:'receive',postingDate:'2026-12-09',created:'2026-12-12T12:00:00'}))
+  events.push({...events[1],postingDate:'2026-12-11'},{...events[0],postingDate:'2026-12-12',reversed:true})
   assert.deepEqual(supplierPerformance([doc],events.reverse(),'2026-12-12'),
     [{supplier:'West',onTime:1,late:1,overdue:1,returns:1}])
 })

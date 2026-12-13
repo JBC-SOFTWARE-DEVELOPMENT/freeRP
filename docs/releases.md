@@ -1,5 +1,13 @@
 # Local preview releases
 
+## 0.12.0 · Faster lists and keyboard access
+
+See the [capacity checks](capacity.md) for the 5,000-event exercise and repeatable steps. The owner reads the same records with fewer repeated stock calculations. Long lists have independent page controls. Search and CSV exports include matches beyond the visible page. Staff can find records within their existing permissions. Keyboard focus follows the mobile menu, inventory filters, page controls and statement selectors. Wide tables support horizontal keyboard scrolling.
+
+Cash sales, job issues, item activity, printed purchase orders, supplier receipt timeliness and demand history use the posting date. Trace keeps the actual recording time. This can change the displayed date, supplier score or demand estimate for a backdated entry. No original posting or valuation changes. No database migration is needed from 0.11.
+
+REA reviewed the public [Business Central list guide](https://learn.microsoft.com/en-us/dynamics365/business-central/ui-enter-criteria-filters), evidence `ev_e74d60198b456d662e84a6f1aa0c30080d6f52ab96e62937e976e8aa1e0de955`. It distinguishes broad list search from filtering individual fields. This was documentation access. freeRP uses its own selected fields, SKU matching, 100-row display and full-result export. Local Chromium checks exercised owner and staff navigation, a cashier filtering to the correct stock, separate approval, backdated entries and the restored practice month.
+
 ## 0.11.0 · Local start and recovery menu
 
 Open **Start freeRP.cmd** on Windows or run `node launcher.mjs`. Follow the [menu guide](recovery.md#use-the-start-menu). No database migration is needed from 0.10. The server now claims its port before opening files, so a busy port stops a launch before an upgrade can begin. New practice and restored folders carry a marker that displays a banner in the browser. Copies made with earlier versions have no marker. Keep those separate and check the data folder in the startup window.

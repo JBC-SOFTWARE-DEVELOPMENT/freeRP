@@ -1,13 +1,13 @@
 import { bindUnits, conversion, unitOptions } from './units.js'
 
 const roles={buyer:'Buyer',requester:'Parts requester',receiver:'Receiver',bookkeeper:'Supplier billing',seller:'Cashier',approver:'Purchase approver',treasurer:'Payment approver'}
-export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,number,select,option,stats,labels,requests}) {
+export function teamDesk({actor,data,entityId,table,list,btn,dialog,esc,money,input,number,select,option,stats,labels,requests}) {
   const owner=actor.role==='owner'
   const staff=data.users?.filter(u=>u.entityId===entityId)
   const rules=data.rules?.findLast(r=>r.entityId===entityId)
   const tasks=data.tasks.filter(t=>t.entityId===entityId)
   const assignments=data.assignments.filter(t=>t.entityId===entityId)
-  const action=(key,name,id='',cls='')=>btn('team-'+key,name,id,cls)
+  const action=(key,name,id='',cls='',description='')=>btn('team-'+key,name,id,cls,description)
   const bins=()=>select('binId','Location',data.bins.map(b=>option(b.id,b.warehouse+' / '+b.name)).join(''))
   const summary=t=>JSON.parse(t.summary)
   function queue() {
@@ -21,45 +21,53 @@ export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,n
       t.outcome?esc(t.outcome+' · '+t.note):action('resolve',owner?'Cancel task':'Mark done',t.id)])
     const taskNames=['Task','Assigned to','Due','']
     return `<section><div class="bar"><h2>Tasks (${openTasks.length})</h2>${owner?action('assign','Assign task'):''}</div>
-      ${table(taskNames,taskRows(openTasks),'No open tasks.')}
-      ${assignments.length>openTasks.length?'<details><summary>Completed and cancelled</summary>'+table(taskNames,taskRows(assignments.filter(t=>t.outcome)))+'</details>':''}
+      ${list('tasks',taskNames,taskRows(openTasks),'No open tasks.')}
+      ${assignments.length>openTasks.length?'<details><summary>Completed and cancelled</summary>'+list('past tasks',taskNames,taskRows(assignments.filter(t=>t.outcome)))+'</details>':''}
       </section><section><div class="bar"><h2>Requests (${pending.length})</h2>${btn('reload','Refresh')}</div>
-      ${table(names,rows(pending),'No pending requests.')}
-      ${tasks.length>pending.length?'<details><summary>Decision history</summary>'+table(names,rows(tasks.filter(t=>t.outcome)))+'</details>':''}</section>`
+      ${list('requests',names,rows(pending),'No pending requests.')}
+      ${tasks.length>pending.length?'<details><summary>Decision history</summary>'+list('decisions',names,rows(tasks.filter(t=>t.outcome)))+'</details>':''}</section>`
   }
   function admin() {
     const people=staff.filter(u=>!u.disabled)
     return stats([['Active staff',people.length],['My approvals',tasks.filter(t=>t.assignee===actor.id && !t.outcome).length],
       ['Purchase review',rules?.purchases?'On':'Staff'],['Payment review',rules?.payments?'On':'Staff']])+
       queue()+`<section><div class="bar"><h2>Staff access</h2>${action('invite','Add staff','','primary')}</div>
-      ${table(['Username','Role','Department','Status',''],staff.map(u=>[esc(u.login),roles[u.role],esc(u.department || 'All'),
+      ${list('staff accounts',['Username','Role','Department','Status',''],staff.map(u=>[esc(u.login),roles[u.role],esc(u.department || 'All'),
         u.disabled?'Disabled':u.mustChange?'Invited':'Active',u.disabled?'':action('reset','Reset',u.id)+action('disable','Disable',u.id)]),'No staff accounts in this company yet.')}
       <p>Every staff purchase and supplier payment needs another person’s review. Turn on review for the owner to require it for everyone.</p>
       ${action('rules','Approval rules')}
       <details><summary>Rule history</summary>${table(['Recorded','Owner purchases','Owner payments','Changed by'],
         data.rules.filter(r=>r.entityId===entityId).reverse().map(r=>[new Date(r.created).toLocaleString(),r.purchases?'Review':'Direct',r.payments?'Review':'Direct',esc(r.actor)]))}</details>
-      <details><summary>Account history · all companies</summary>${table(['Recorded','By','Action','Account'],
+      <details><summary>Account history · all companies</summary>${list('account changes',['Recorded','By','Action','Account'],
         data.teamLog.map(e=>[new Date(e.created).toLocaleString(),esc(e.actor),esc(e.action),esc(e.target)]))}</details></section>`
   }
-  function work() {
+  function workRows(query='') {
     const role=actor.role
-    const name=roles[role]
     const receive=role==='receiver'
+    const term=query.trim().toLowerCase()
+    const matches=(...values)=>!term || values.join(' ').toLowerCase().includes(term)
     let body=data.disabledWorkflow?'<p>Your company has turned off '+esc(data.disabledWorkflow)+'. You can still check your history and tasks.</p>':''
-    if (role==='buyer' && data.items) body=table(['Item','Supplier','#Unit cost',''],data.items.map(i=>[esc(i.sku+' · '+i.name),esc(i.supplier),
-      money(i.cost),action('order','Request',i.id)]))
-    if (data.orders) body=table(['Order','Item','Supplier',receive?'#Open':'#Unbilled',''],data.orders.map(o=>
-      ['#'+o.id,esc(o.description),esc(o.supplier),receive?o.open:o.unbilled,action(receive?'receive':'bill',receive?'Receive':'Bill',o.id)]))
-    if (data.bills) body+='<h3>Unpaid bills</h3>'+table(['Invoice','Supplier','Due','#Balance',''],data.bills.map(b=>
-      [esc(b.ref),esc(b.supplier),b.due,money(b.balance),action('pay','Request payment',b.id)]))
-    if (data.stock) body=table(['Item','Location','Lot / serial','#Free','#Price',''],data.stock.map((s,n)=>{
+    if (role==='buyer' && data.items) body=list('catalog items',['Item','Supplier','#Unit cost',''],data.items.filter(i=>matches(i.sku,i.name,i.supplier)).map(i=>[esc(i.sku+' · '+i.name),esc(i.supplier),
+      money(i.cost),action('order','Request',i.id,'',i.sku+' · '+i.name)]))
+    if (data.orders) body=list('order lines',['Order','Item','Supplier',receive?'#Open':'#Unbilled',''],data.orders.filter(o=>matches('#'+o.id,o.sku,o.description,o.supplier)).map(o=>
+      ['#'+o.id,esc(o.description),esc(o.supplier),receive?o.open:o.unbilled,action(receive?'receive':'bill',receive?'Receive':'Bill',o.id,'','#'+o.id+' · '+o.description)]))
+    if (data.bills) body+='<h3>Unpaid bills</h3>'+list('unpaid bills',['Invoice','Supplier','Due','#Balance',''],data.bills.filter(b=>matches(b.ref,b.supplier,b.due)).map(b=>
+      [esc(b.ref),esc(b.supplier),b.due,money(b.balance),action('pay','Request payment',b.id,'',b.ref+' · '+b.supplier)]))
+    if (data.stock) body=list('available items',['Item','Location','Lot / serial','#Free','#Price',''],data.stock.flatMap((s,n)=>{
       const b=data.bins.find(b=>b.id===s.binId)
-      return [esc(s.sku+' · '+s.name),esc(b.warehouse+' / '+b.name),esc([s.lot,s.serial].filter(Boolean).join(' / ')),
-        s.available,money(s.price),action('sale','Sell',n)]
+      if (!matches(s.sku,s.name,b.warehouse,b.name,s.lot,s.serial)) return []
+      return [[esc(s.sku+' · '+s.name),esc(b.warehouse+' / '+b.name),esc([s.lot,s.serial].filter(Boolean).join(' / ')),
+        s.available,money(s.price),action('sale','Sell',n,'',[s.sku,s.name,b.name,s.lot,s.serial].filter(Boolean).join(' · '))]]
     }))
+    return body
+  }
+  function work() {
+    const name=roles[actor.role]
+    const body=workRows()
+    const find=data.disabledWorkflow?'':'<label class="search"><input id="staff-search" type="search" aria-label="Search work records" placeholder="Search work records"></label>'
     return `<header><h1>${esc(data.company)}</h1>${btn('password','Change passphrase')}${btn('logout','Sign out')}</header>
       <p>${esc(actor.login)} · ${name} · ${esc(actor.department || 'All departments')}</p>
-      ${queue()}${requests?.panel ?? ''}${body?'<section><div class="bar"><h2>'+name+' workspace</h2></div>'+body+'</section>':''}
+      ${queue()}${requests?.panel ?? ''}${body?'<section><div class="bar"><h2>'+name+' workspace</h2>'+find+'</div><div id="staff-rows">'+body+'</div></section>':''}
       <section><h2>My recent activity</h2>${table(['Date','Entry','Action','#Units'],data.activity.map(r=>
         [r.postingDate,'#'+r.id,esc(labels[r.type]),r.qty]))}</section>`
   }
@@ -163,5 +171,5 @@ export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,n
       form.oninput()
     }
   }
-  return {admin,work,open}
+  return {admin,work,workRows,open}
 }

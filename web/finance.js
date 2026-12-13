@@ -8,7 +8,7 @@ const today = ()=>new Date().toISOString().slice(0,10)
 let month=today().slice(0,7), annual=false, view='profit'
 const cents = n=>Math.round(Number(n)*100)
 
-export function financeDesk({data,entityId,events,labels,enabled,btn,table,esc,option,dialog,
+export function financeDesk({data,entityId,events,labels,enabled,btn,table,list,esc,option,dialog,
   money,number,input,select,sum,stats,saveCsv}) {
   const scoped = r=>r.entityId===entityId
   const history = data.periods.filter(scoped).reverse()
@@ -26,7 +26,7 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,table,esc,o
     function grid(names,values,actions=[]) {
       csv.push(names.map(n=>n.replace(/^#/,'')),...values.map(row=>row.map(v=>typeof v==='number'?v/100:v)))
       const body = values.map((row,i)=>[...row.map(v=>typeof v==='number'?money(v):esc(v)),...(actions.length?[actions[i]]:[])])
-      return table(actions.length?[...names,'']:names,body,'No entries for this period.')
+      return list(reports[view]+' · '+names[0],actions.length?[...names,'']:names,body,'No entries for this period.')
     }
     const totals = (name,value)=>[name,value]
     const accounts = r.trial
@@ -91,9 +91,9 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,table,esc,o
           '<p>Turn on bookkeeping in Company setup to post journals and manage closing dates.</p>'}
         ${history.length?'<h3>Period history</h3>'+table(['Recorded','Closed through','Reason'],
           history.map(h=>[new Date(h.created).toLocaleString(),h.through || 'Reopened',esc(h.reason)])):''}</section>`
-    $('#period').onchange=e=>{ if (e.target.value && e.target.validity.valid) {month=e.target.value;render()} }
-    $('#annual').onchange=e=>{annual=e.target.checked;render()}
-    $('#statement-view').onchange=e=>{view=e.target.value;render()}
+    $('#period').onchange=e=>{ if (e.target.value && e.target.validity.valid) {month=e.target.value;render();$('#period').focus()} }
+    $('#annual').onchange=e=>{annual=e.target.checked;render();$('#annual').focus()}
+    $('#statement-view').onchange=e=>{view=e.target.value;render();$('#statement-view').focus()}
   }
 
   function open(type,id) {
@@ -102,15 +102,16 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,table,esc,o
     const bankOptions=options(a=>a.kind==='bank')
     if (type==='activity') {
       const a=accounts[id]
-      return dialog(a.name,table(['Date','Entry','Description','#Net debit'],a.entries.map(({event:e,delta})=>
+      return dialog(a.name,list('account entries',['Date','Entry','Description','#Net debit'],a.entries.map(({event:e,delta})=>
         [e.postingDate,trace(e.id),esc(e.party || e.reason || labels[e.type]),money(delta)])))
     }
     if (type==='statement') {
       const b=bank.find(r=>r.id===id)
       const entries=data.cleared.filter(c=>c.statementId===id)
+      const lines=new Map(data.lines.filter(l=>l.account===b.account).map(l=>[l.eventId,l]))
       return dialog(b.account+' · '+b.through,`<p>${esc(b.reason)} · ${money(b.ending)}</p>`+
-        table(['Entry','#Change'],entries.map(c=>{
-          const l=data.lines.find(l=>l.eventId===c.eventId && l.account===b.account)
+        list('cleared entries',['Entry','#Change'],entries.map(c=>{
+          const l=lines.get(c.eventId)
           return [trace(c.eventId),money(l.debit-l.credit)]
         }))+(enabled && active.find(r=>r.account===b.account)?.id===id?action('undoReconcile','Undo reconciliation',id):''))
     }

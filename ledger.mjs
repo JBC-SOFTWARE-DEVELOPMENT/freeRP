@@ -129,12 +129,13 @@ export function init(db) {
 
 export function state(db) {
   const items = db.prepare(`
-    SELECT i.*, coalesce((SELECT sum(qty) FROM lots WHERE itemId = i.id), 0) AS qty,
-      coalesce((SELECT sum(value) FROM moves WHERE itemId=i.id),0) AS value,
-      coalesce((SELECT sum(qty) FROM reservations WHERE itemId=i.id),0) AS reserved,
-      coalesce(sum(o.open), 0) AS onOrder
-    FROM items i LEFT JOIN orderStatus o ON o.itemId = i.id
-    GROUP BY i.id ORDER BY i.id
+    SELECT i.*, coalesce(m.qty,0) AS qty, coalesce(m.value,0) AS value,
+      coalesce(r.reserved,0) AS reserved, coalesce(o.onOrder,0) AS onOrder
+    FROM items i
+    LEFT JOIN (SELECT itemId,sum(qty) AS qty,sum(value) AS value FROM moves GROUP BY itemId) m ON m.itemId=i.id
+    LEFT JOIN (SELECT itemId,sum(qty) AS reserved FROM reservations GROUP BY itemId) r ON r.itemId=i.id
+    LEFT JOIN (SELECT itemId,sum(open) AS onOrder FROM orderStatus GROUP BY itemId) o ON o.itemId=i.id
+    ORDER BY i.id
   `).all()
   for (const item of items) {
     item.available = item.qty - item.reserved

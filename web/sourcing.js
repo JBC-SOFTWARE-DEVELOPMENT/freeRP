@@ -1,4 +1,4 @@
-export function sourcing({actor,data,entityId,btn,esc,table,input,money,dialog}) {
+export function sourcing({actor,data,entityId,btn,esc,table,list,input,money,dialog}) {
   const owner=actor.role==='owner'
   const personal=actor.role==='requester'
   const company=owner?data.entities.find(c=>c.id===entityId)?.name:data.company
@@ -10,7 +10,7 @@ export function sourcing({actor,data,entityId,btn,esc,table,input,money,dialog})
   const editable=r=>!data.disabledWorkflow && !closed(r) && !r.pending
   const status=r=>r.withdrawn?'Withdrawn':r.purchaseId?'PO-M'+String(r.purchaseId).padStart(4,'0'):
     r.pending?'Awaiting approval':r.rfqs?.some(q=>q.offers.length)?'Offers received':r.rfqs?.length?'Awaiting offers':'Requested'
-  const rows=list=>table(['Request','Needed','From','Department','#Items','Progress'],list.map(r=>[
+  const rows=records=>list(records===open?'open requisitions':'past requisitions',['Request','Needed','From','Department','#Items','Progress'],records.map(r=>[
     action('view','REQ-'+r.id,r.id),r.needed,esc(r.operator),esc(r.department),r.lines.length,status(r)
   ]),'No open requisitions.')
   const open=requests.filter(r=>!closed(r))

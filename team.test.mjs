@@ -67,6 +67,16 @@ async function server(t) {
 
 const item={type:'item',name:'Coupling',sku:'C1',qty:1,min:2,target:5,pack:1,cost:500,price:800,supplier:'Depot'}
 
+test('cashier search keeps the original stock index when several rows share a SKU',()=>{
+  const stock=['A','B','C'].map(serial=>({sku:'C1',name:'Part',available:1,binId:1,price:20,serial:'SN-'+serial}))
+  const data={stock,bins:[{id:1,name:'Shelf',warehouse:'Main'}],tasks:[],assignments:[]}
+  const desk=teamDesk({actor:{role:'seller'},data,esc:String,money:String,btn:(action,label,id)=>id,
+    list:(label,names,rows)=>rows.map(r=>r.at(-1))})
+  assert.deepEqual(desk.workRows('sn-c'),[2])
+  assert.deepEqual(desk.workRows('C1'),[0,1,2])
+  assert.deepEqual(desk.workRows('missing'),[])
+})
+
 test('signed multi-line quotes enforce permissions, retries, stale records and the sales switch',async t=>{
   const {admin,entityId,staff}=await server(t)
   const {id:itemId}=await admin.send({...item,entityId})
@@ -273,7 +283,7 @@ test('server isolates companies and departments, assigns approvals and separates
   const pending=await buyer.send(request,201,etag)
   assert.equal(pending.pending,true)
   const assigned=await reviewer.read()
-  const desk=teamDesk({actor:(await reviewer.auth()).actor,data:assigned,entityId,btn:()=>'',table:()=>'',esc:String,money:String})
+  const desk=teamDesk({actor:(await reviewer.auth()).actor,data:assigned,entityId,btn:()=>'',table:()=>'',list:()=>'',esc:String,money:String})
   assert.match(desk.work(),/Requests \(1\)/)
   assert.equal(assigned.tasks[0].requester,'buyer')
   assert.equal(assigned.tasks[0].amount,1500)
@@ -291,7 +301,7 @@ test('server isolates companies and departments, assigns approvals and separates
   const paused=await buyer.read()
   assert.equal(paused.items,undefined)
   assert.equal(paused.tasks[0].id,pending.id)
-  assert.match(teamDesk({actor:(await buyer.auth()).actor,data:paused,entityId,btn:()=>'',table:()=>'',esc:String,money:String}).work(),/turned off purchasing/)
+  assert.match(teamDesk({actor:(await buyer.auth()).actor,data:paused,entityId,btn:()=>'',table:()=>'',list:()=>'',esc:String,money:String}).work(),/turned off purchasing/)
   await buyer.send(request,400)
   await reviewer.send(decision,400)
   await admin.send({type:'modules',entityId,enabled:['purchasing']})
