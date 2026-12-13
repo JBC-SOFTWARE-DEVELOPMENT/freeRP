@@ -9,8 +9,9 @@ import { initSales, sales, salesTypes, checkReservations } from './sales.mjs'
 import { initFinance, finance, financeState, financeTypes, postingDay, dueDate, salesTax, returnedTax } from './finance.mjs'
 
 import { initTeam } from './identity.mjs'
+import { initSourcing, sourcingState } from './sourcing.mjs'
 
-export const schemaVersion = 7
+export const schemaVersion = 8
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -103,6 +104,7 @@ export function init(db) {
     if (version < 5) initSales(db)
     if (version < 6) initFinance(db)
     if (version < 7) initTeam(db)
+    if (version < 8) initSourcing(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -138,6 +140,7 @@ export function state(db) {
     ...moduleState(db),
     ...financeState(db),
     ...purchaseState(db),
+    ...sourcingState(db),
     ...warehouseState(db),
     sales: db.prepare('SELECT * FROM salesFlow ORDER BY id').all(),
     contacts: db.prepare('SELECT * FROM contacts ORDER BY id').all(),

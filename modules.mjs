@@ -4,7 +4,7 @@ import { financeTypes } from './finance.mjs'
 
 const workflows = {
   finance: financeTypes,
-  purchasing: ['order','receive','bill','pay','purchase','quote','match'],
+  purchasing: ['order','receive','bill','pay','purchase','quote','match','requisition','withdraw','rfq','offer'],
   warehouse: ['bin','transfer','count'],
   sales: ['sale',...salesTypes],
   jobs: ['issue']

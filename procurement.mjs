@@ -1,4 +1,5 @@
 import { check, integer, text } from './validation.mjs'
+import { offerOrder } from './sourcing.mjs'
 
 export function initProcurement(db) {
   db.exec(`
@@ -28,7 +29,8 @@ export function purchaseState(db) {
 }
 
 export function purchase(db, cmd, record) {
-  const { entityId, lines, promised, person, department, project } = cmd
+  const selected=cmd.type==='purchase' && cmd.offerId!=null ? offerOrder(db,cmd) : null
+  const { entityId, lines, promised, person, department, project } = selected ? {...cmd,...selected} : cmd
   const created = new Date().toISOString()
   if (cmd.type === 'match') {
     const purchaseId = integer(cmd.purchaseId,'purchase order')
@@ -47,7 +49,7 @@ export function purchase(db, cmd, record) {
         ...original,person,postingDate:cmd.postingDate,terms:cmd.terms},undefined,selected.size > 1)
     })
   }
-  const item = db.prepare('SELECT supplier FROM items WHERE entityId = ? AND id = ?')
+  const item = db.prepare('SELECT supplier,cost FROM items WHERE entityId = ? AND id = ?')
   if (cmd.type === 'quote') {
     const itemId = integer(cmd.itemId, 'item')
     check(item.get(entityId, itemId), 'Unknown item for this company.')
@@ -63,14 +65,14 @@ export function purchase(db, cmd, record) {
   const offer = db.prepare('SELECT * FROM quotes WHERE entityId = ? AND itemId = ? AND id = ?')
   const link = db.prepare('INSERT INTO purchaseLines(purchaseId,orderId,quoteId) VALUES (?,?,?)')
   const seen = new Set()
-  let purchaseId, supplier
+  let purchaseId, supplier, total=0
   for (const line of lines) {
     const itemId = integer(line?.itemId, 'item')
     check(!seen.has(itemId), 'Combine duplicate items into one line.')
     seen.add(itemId)
     const product = item.get(entityId, itemId)
     check(product, 'Unknown item for this company.')
-    let quote
+    let quote=selected ? {supplier:selected.supplier,cost:line.cost} : null
     if (line.quoteId != null) {
       quote = offer.get(entityId, itemId, integer(line.quoteId, 'quote'))
       check(quote, 'Unknown quote for this item and company.')
@@ -83,7 +85,11 @@ export function purchase(db, cmd, record) {
     }
     check(vendor.toLowerCase() === supplier.toLowerCase(), 'Use one supplier per purchase order.')
     const orderId = record(db, { type: 'order', entityId, itemId, qty: line.qty, person, department, project, postingDate:cmd.postingDate }, quote)
+    total+=line.qty*(quote?.cost ?? product.cost)
+    check(Number.isSafeInteger(total),'The order total is too large.')
     link.run(purchaseId, orderId, quote?.id ?? null)
   }
+  if (selected) db.prepare('INSERT INTO awards VALUES(?,?,?,?)')
+    .run(selected.requisitionId,cmd.offerId,purchaseId,text(cmd.reason,'selection reason'))
   return purchaseId
 }

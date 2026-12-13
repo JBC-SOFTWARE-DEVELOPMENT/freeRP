@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.7.0 · Local team preview · [MIT license](LICENSE)**
+**0.8.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -40,6 +40,18 @@ For an empty workspace, choose **Atlas Supply → Open my books → Create compa
 2. In **Contacts**, add a customer or supplier. The combination of name and type identifies one contact. Supplier terms apply to new bills. Customer terms fill in on new quotes. The directory also includes names from existing records.
 3. Open **Purchasing → Supplier quotes** to compare cost and lead time. In **New purchase order**, choose one supplier, enter the quantities and check the promised date. Use **View and print purchase orders** to print or save as PDF locally. Orders created directly from item details use the catalog price and have no promised date.
 4. Receive by line. **Match invoice** posts multiple received lines together under one invoice number. Enter zero for a line to exclude it. Use **Supplier bills** to record full or partial payments by line. Review **Overdue lines** and **Supplier performance** for dated orders.
+
+## Ask suppliers for prices
+
+A requisition is an internal list of what you need. A request for quotation (RFQ) asks one supplier for prices. Neither changes stock, places an order or moves money. Try this in the sample as owner or use separate roles in a fictional company.
+
+1. Under **Purchasing → New requisition**, enter a needed date and an internal reason. Enter two units for one item and three for another. Leave the other quantities blank. A **Parts requester** can also submit from their workspace and track their own requests without seeing prices or competing suppliers.
+2. As buyer or owner, open the REQ number and choose **Ask for a quote**. Enter a supplier, reply deadline and any instructions the supplier should see. Choose **Prepare request → Print request** to print or save a PDF. Repeat for a second supplier. The internal reason, project, department, prices and other suppliers stay off the printout. Check the supplier note before sharing it. freeRP sends nothing.
+3. Use **Record offer** next to the first supplier. Enter a reference, delivery date after the required date, a validity date and prices of $3.50 and $4.00. Record the second supplier at $3.80 and $4.00 with delivery on time. Compare the late $19 offer with the $19.60 alternative. A new reference for the same supplier replaces their previous offer and preserves it for review.
+4. Choose **Review**, explain the choice and submit. Buyers need approval. Owners follow their **Team → Approval rules**. While a decision is pending, cancel or reject it before revising the request. An expired offer, a past delivery date or a changed item name stops posting. If the requirement changes, withdraw it with a reason and create a fresh one.
+5. After approval, find the order under **View and print purchase orders**. Open its entry from the item's activity and follow the REQ link to the original quantities, offers and selection reason. Receive and match invoices as usual.
+
+Each offer covers the whole request in USD. The current workflow chooses one supplier for all lines and records quoted unit prices only. The reply deadline is a requested date. Late replies can be entered. Dates use UTC. An order cancellation leaves the original award in history. Start a new requisition for any replacement. Disabling **Purchasing and supplier bills** pauses new requests, replies and approvals.
 
 ## Find, move and value stock
 
@@ -93,7 +105,7 @@ Open **Company setup** to choose purchasing, warehouse controls, sales, jobs and
 
 **Who reviews requests?** Staff purchases and supplier payments always require a different person. The first eligible reviewer in the department takes priority, followed by a company-wide reviewer, then the owner. To require review of the owner's own orders or payments, add the relevant reviewer and select **Team → Approval rules**. A requester cannot approve their own request. A change to the reviewed details requires cancellation and a fresh request. Turning off purchasing pauses approvals. Rejection, cancellation and history stay available.
 
-The owner can assign a dated task, reset a staff passphrase or disable an account. Disabling ends the account's sessions. Cancel and resubmit any requests left with a disabled reviewer. A visible tab checks for task and approval changes every 15 seconds. Choose **Refresh records** to see them. Staff have one role and company per username. Department limits apply to purchasing documents. Catalog and stock availability are shared within the company for roles that need them. Earlier records retain their original tags without assigning a verified operator.
+The owner can assign a dated task, reset a staff passphrase or disable an account. Disabling ends the account's sessions. Cancel and resubmit any requests left with a disabled reviewer. A visible tab checks for tasks, requisition submissions and status changes, and approvals every 15 seconds. Choose **Refresh records** to see them. Refresh manually for new supplier replies. Staff have one role and company per username. Department limits apply to purchasing documents. Catalog and stock availability are shared within the company for roles that need them. Earlier records retain their original tags without assigning a verified operator.
 
 ## Data and operating limits
 
@@ -117,6 +129,11 @@ GET `/api/v1/books` for the current user's workspace. Only the owner can use `/a
 | contact | entityId, kind (customer or supplier), name. Optional contact, phone, email, address, terms in days |
 | import | entityId, items (array of new item fields, including optional unit and leadDays) |
 | quote | entityId, itemId, supplier, cost, leadDays |
+| requisition | entityId, needed, reason, lines (itemId, qty). Optional department and project |
+| withdraw | entityId, requisitionId, reason |
+| rfq | entityId, requisitionId, supplier, deadline. Optional message for this supplier |
+| offer | entityId, requisitionId, rfqId, ref, promised, validThrough, lines (itemId, cost in cents) |
+| purchase from offer | Use type `purchase` with entityId, offerId and reason. The server supplies lines, department, project and promised date |
 | purchase | entityId, promised (YYYY-MM-DD), lines (itemId, qty, optional quoteId) |
 | match | entityId, purchaseId, ref, lines (orderId, cost, qty) |
 | order | entityId, itemId, qty |

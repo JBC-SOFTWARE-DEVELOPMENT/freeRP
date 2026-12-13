@@ -1,4 +1,5 @@
 import { teamDesk } from './team.js'
+import { sourcing } from './sourcing.js'
 import { auth, signIn, changeFields, touch } from './access.js'
 import { financeDesk, financeLabels, journalLines } from './finance.js'
 import { salesDesk, salesLabels } from './sales.js'
@@ -11,6 +12,7 @@ modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
 const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', jobs: 'Jobs', contacts:'Contacts',
   team:'Team', statements:'Statements', warehouse:'Warehouse', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
 const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
+  requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
 const paths = {
@@ -50,7 +52,7 @@ const option = (value, label, selected) => `<option value="${esc(value)}" ${sele
 let mode = localStorage.getItem('mode') === 'books' ? 'books' : 'sample'
 let entityId = Number(localStorage.getItem('company-' + mode))
 let page = 'inventory', filter = 'All items', query = '', group = 'account', all = false
-let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, lineNumbers, directory
+let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, lineNumbers, directory, requests
 const item = id => data.items.find(i => i.id === id)
 const order = id => orders.find(o => o.id === id)
 const company = id => data.entities.find(c => c.id === id)?.name
@@ -78,8 +80,10 @@ async function load() {
   }
 }
 
+const sourcingDesk=()=>sourcing({actor,data,entityId,btn,esc,table,input,money,dialog})
 function render() {
-  team=mode==='books' ? teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,number,select,option,stats,labels}) : null
+  requests=data.requisitions && (actor.role!=='owner' || page==='purchasing') ? sourcingDesk() : null
+  team=mode==='books' ? teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,number,select,option,stats,labels,requests}) : null
   if (actor.role!=='owner') {
     document.body.className='staff'
     document.title='My work · freeRP'
@@ -294,7 +298,7 @@ function transactions() {
     ${btn('draft','Download draft')}</div>` + table(['Supplier','Item','#Free','#Inbound','#Target','#Buy',''],
       suggestions.sort((a,b) => a.supplier.localeCompare(b.supplier)).map(i => [esc(i.supplier),esc(i.name),i.available,i.onOrder,i.target,i.suggested,
         btn('proc-new','Order',i.id)])) + '</section>' : ''
-  $('#body').innerHTML = (buying?.panel || selling?.panel || '') + draft + `<section><div class="bar"><h2>${page === 'purchasing' ? 'Order lines' : page === 'jobs' ? 'Materials issued' :
+  $('#body').innerHTML = (buying?.panel || selling?.panel || '') + (buying?requests.panel:'') + draft + `<section><div class="bar"><h2>${page === 'purchasing' ? 'Order lines' : page === 'jobs' ? 'Materials issued' :
     page === 'ledger' ? 'Journal entries' : 'Cash sales'}</h2>${search(pages[page].toLowerCase())}</div>
     <p>Open an entry to see linked records, corrections and returns.</p><div id="results"></div></section>`
   transactionRows()
@@ -428,6 +432,8 @@ function trace(id) {
   const e = events.find(row => row.id === id)
   const i = item(e.itemId)
   const o = order(e.orderId)
+  const purchase=o && data.purchaseLines.find(l=>l.orderId===o.id)
+  const request=purchase && data.requisitions.find(r=>r.purchaseId===purchase.purchaseId)
   const b = bills.find(b => b.id === e.billId)
   const entries = data.lines.filter(l => l.eventId === id)
   const refs = [e.qty && e.type!=='pay' && units(e.qty),o && po(o.id),b?.ref,e.party,
@@ -451,7 +457,8 @@ function trace(id) {
   dialog(labels[e.type] + ' · Entry ' + id,`<p>${i ? esc(i.name)+' · '+esc(i.sku)+' · ' : ''}Posted ${e.postingDate}</p><p>Recorded ${new Date(e.created).toLocaleString()}</p>
     <p>${esc(refs.filter(Boolean).join(' · '))}</p>
     <p>${e.operator?'Signed in as '+esc(e.operator):'No verified operator · earlier or sample entry'}
-      ${e.requestId?btn('team-review','Approval #'+e.requestId,e.requestId):''}</p>
+      ${e.requestId?btn('team-review','Approval #'+e.requestId,e.requestId):''}
+      ${request?btn('src-view','REQ-'+request.id,request.id):''}</p>
     ${e.reason ? '<p><b>Reason</b> ' + esc(e.reason) + '</p>' : ''}
     ${i ? stats([['Before',stock],['Change',e.movement],['After',stock+e.movement],['Value',money(e.amount)]]) : ''}
     ${o ? `<p>${po(o.id)} now · ${o.open} open · ${o.received} received · ${o.unbilled} unbilled · ${o.cancelled} cancelled · ${o.returned} returned</p>` : ''}
@@ -728,9 +735,10 @@ modal.onsubmit = async event => {
   const form = event.target
   const command = { entityId, type:form.dataset.type }
   const fields = new FormData(form)
-  if (command.type === 'import' || command.type.startsWith('proc-')) {
+  const sourcingForm=command.type.startsWith('src-')
+  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-')) {
     try {
-      Object.assign(command,command.type === 'import' ? catalogCommand(form) : buying.command(form))
+      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : buying.command(form))
     } catch (error) {
       form.querySelector('[role=alert]').textContent = error.message
       return
@@ -788,6 +796,10 @@ modal.onsubmit = async event => {
     filter = 'All items'
     query = ''
     await load()
+    if (sourcingForm && requests) {
+      if (command.type==='rfq') requests.act('paper',result.id)
+      else requests.act('view',command.type==='requisition'?result.id:+form.dataset.request)
+    }
     clearTimeout(timer)
     $('#notice').textContent = result.pending?'Approval requested':command.type === 'entity' ? 'Company created' : labels[command.type] + ' recorded'
     timer = setTimeout(() => $('#notice').textContent = '',3000)
@@ -842,6 +854,7 @@ document.onclick = event => {
   else if (action==='password') dialog('Change passphrase',`<form data-type="password"><div class="stack">${changeFields()}</div>
     <p role="alert"></p><div class="actions">${btn('close','Cancel')}<button class="primary">Save passphrase</button></div></form>`)
   else if (action.startsWith('team-')) team.open(action.slice(5),id)
+  else if (action.startsWith('src-')) (requests ??= sourcingDesk()).act(action.slice(4),id)
   else if (action === 'setup') setupCompany()
   else if (action === 'import') importCatalog({dialog,items,esc,table,btn})
   else if (action.startsWith('fin-')) books.open(action.slice(4),id)
@@ -913,7 +926,7 @@ try {
         if (!res.ok || !data?.inbox) return
         const current=await res.json()
         if (current!==data.inbox && !$('#updates')) main.insertAdjacentHTML('afterbegin',
-          `<section id="updates" role="status">Tasks or approvals changed. ${btn('reload','Refresh records')}</section>`)
+          `<section id="updates" role="status">Tasks, requisitions or approvals changed. ${btn('reload','Refresh records')}</section>`)
       } catch { /* The next poll retries when the local server is available. */ }
     }
     setInterval(checkUpdates,15000)

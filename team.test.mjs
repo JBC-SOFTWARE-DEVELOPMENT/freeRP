@@ -67,6 +67,130 @@ async function server(t) {
 
 const item={type:'item',name:'Coupling',sku:'C1',qty:1,min:2,target:5,pack:1,cost:500,price:800,supplier:'Depot'}
 
+test('a department request becomes one reviewed PO without disclosing competing offers to requesters', {timeout:45000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const {id:a}=await admin.send({...item,entityId})
+  const {id:b}=await admin.send({...item,sku:'B',entityId})
+  const {id:other}=await admin.send({type:'entity',name:'South'})
+  const {id:foreign}=await admin.send({...item,entityId:other})
+  const requester=await staff('stockroom','requester')
+  const buyer=await staff('purchaser','buyer')
+  const outsider=await staff('otherdesk','buyer','B')
+  const reviewer=await staff('manager','approver')
+  const lines=[{itemId:a,qty:2},{itemId:b,qty:3}]
+  const req={entityId,type:'requisition',reason:'Internal repair',project:'Pump',needed:'2099-10-30',lines,operator:'admin'}
+  await requester.send({...req,department:'B'},403)
+  await requester.send({...req,lines:[lines[0],{itemId:foreign,qty:1}]},400)
+  await requester.send({...req,lines:[lines[0],lines[0]]},400)
+  assert.equal((await admin.read()).requisitions.length,0)
+  const before=await admin.read()
+  const buyerInbox=(await buyer.call('inbox')).result
+  const outsideInbox=(await outsider.call('inbox')).result
+  const {id:requisitionId}=await requester.send(req)
+  assert.notEqual((await buyer.call('inbox')).result,buyerInbox)
+  assert.equal((await outsider.call('inbox')).result,outsideInbox)
+  const invitation={type:'rfq',entityId,requisitionId,supplier:'First',deadline:'2099-10-10'}
+  await requester.send(invitation,403)
+  await outsider.send(invitation,403)
+  await admin.send({...invitation,entityId:other},403)
+  await buyer.send({...invitation,deadline:'2099-11-01'},400)
+  const {id:rfqId}=await buyer.send(invitation)
+  await buyer.send({...invitation,supplier:'first'},400)
+  const {id:second}=await buyer.send({...invitation,supplier:'Second'})
+  const bid={type:'offer',entityId,requisitionId,rfqId,ref:'Quote A',promised:'2099-11-01',validThrough:'2099-10-25',
+    lines:[{itemId:b,cost:400},{itemId:a,cost:350}]}
+  await buyer.send({...bid,lines:bid.lines.slice(1)},400)
+  await buyer.send({...bid,lines:[bid.lines[0],bid.lines[0]]},400)
+  await buyer.send({...bid,validThrough:'2000-01-01'},400)
+  const {id:oldOffer}=await buyer.send(bid)
+  await buyer.send({...bid,ref:'Updated A'})
+  await buyer.send({type:'purchase',entityId,offerId:oldOffer,reason:'Old bid'},400)
+  const {id:offerId}=await buyer.send({...bid,rfqId:second,ref:'B',promised:'2099-10-28',lines:[bid.lines[0],{itemId:a,cost:380}]})
+  const personal=await requester.read()
+  assert.equal(personal.requisitions[0].operator,'stockroom')
+  assert.doesNotMatch(JSON.stringify(personal),/First|Second|cost|supplier|rfqs|offerId/)
+  assert.deepEqual((await outsider.read()).requisitions,[])
+  const select={type:'purchase',entityId,offerId,reason:'Arrives in time'}
+  await requester.send(select,403)
+  await outsider.send(select,403)
+  await admin.send({...select,entityId:other},403)
+  await buyer.send({...select,lines},400)
+  await buyer.send({...select,reason:''},400)
+  const {id:requestId}=await buyer.send(select)
+  await buyer.send(select,400)
+  await admin.send(select,400)
+  const withdraw={type:'withdraw',entityId,requisitionId,reason:'No longer needed'}
+  await requester.send(withdraw,400)
+  const review=(await reviewer.read()).tasks[0]
+  assert.equal(review.amount,1960)
+  assert.equal(JSON.parse(review.summary).selection.ref,'B')
+  const decision={type:'decision',entityId,requestId,outcome:'approved',reason:'Dates and prices checked'}
+  await admin.send({type:'modules',entityId,enabled:[]})
+  await reviewer.send(decision,400)
+  await buyer.send(invitation,400)
+  assert.equal((await buyer.read()).requisitions[0].pending,requestId)
+  await admin.send({type:'modules',entityId,enabled:['purchasing']})
+  const open=await admin.read()
+  for (const field of ['lines','events','items','orders']) assert.deepEqual(open[field],before[field])
+  const {documentId}=await reviewer.send(decision)
+  const saved=await admin.read()
+  assert.equal(saved.requisitions[0].purchaseId,documentId)
+  assert.deepEqual(saved.orders.map(o=>[o.itemId,o.qty,o.cost,o.supplier]),[[a,2,380,'Second'],[b,3,400,'Second']])
+  assert.ok(saved.events.slice(-2).every(e=>e.department==='A' && e.project==='Pump' && e.operator==='manager'))
+  await buyer.send(select,400)
+  await requester.send(withdraw,400)
+  const {id:next}=await requester.send(req)
+  await buyer.send({...withdraw,requisitionId:next},403)
+  await requester.send({...withdraw,requisitionId:next})
+  await buyer.send({...invitation,requisitionId:next},400)
+  const {result:{folder}}=await admin.call('backup',{},201)
+  const copy=await restore(folder,join(folder,'..','restored'))
+  const db=new DatabaseSync(join(copy,'books.sqlite'))
+  try {
+    db.prepare('UPDATE offerRates SET cost=cost+1 WHERE offerId=?').run(offerId)
+    await assert.rejects(backup(copy),/offer or purchase order/)
+    db.prepare('UPDATE offerRates SET cost=cost-1 WHERE offerId=?').run(offerId)
+    db.exec('DELETE FROM awards')
+    await assert.rejects(backup(copy),/offer or purchase order/)
+  } finally {db.close()}
+})
+
+test('an owner can order in the sample while review decisions and changed demand remain protected in books',async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const {id:itemId}=await admin.send({...item,entityId})
+  const reviewer=await staff('other','approver','')
+  await admin.send({type:'rules',entityId,purchases:true,payments:false})
+  for (const path of ['sample','books']) {
+    const send=async (command,expected=201)=>{
+      const {etag}=await admin.call(path)
+      return (await admin.call(path,{entityId,...command},expected,{'If-Match':etag,'Idempotency-Key':randomUUID()})).result
+    }
+    const {id:requisitionId}=await send({type:'requisition',lines:[{itemId,qty:2}],needed:'2099-01-10',reason:'Test'})
+    const {id:rfqId}=await send({type:'rfq',requisitionId,supplier:'West',deadline:'2099-01-01'})
+    const {id:offerId}=await send({type:'offer',requisitionId,rfqId,lines:[{itemId,cost:700}],
+      ref:'W-1',promised:'2099-01-09',validThrough:'2099-01-02'})
+    const select={type:'purchase',offerId,reason:'Fits deadline'}
+    const result=await send(select)
+    if (path==='sample') {
+      const data=(await admin.call(path)).result
+      assert.equal(data.requisitions[0].purchaseId,result.id)
+      assert.equal(data.orders.at(-1).cost,700)
+      assert.equal(data.events.at(-1).operator,'admin')
+      continue
+    }
+    assert.equal(result.pending,true)
+    const decision={type:'decision',entityId,requestId:result.id,outcome:'approved',reason:'Checked'}
+    await reviewer.send({...decision,outcome:'rejected'})
+    const retry=await send(select)
+    await send({type:'editItem',itemId,name:'New item',supplier:'Depot',min:2,target:5,pack:1,price:800,reason:'Changed'})
+    await reviewer.send({...decision,requestId:retry.id},400)
+    await send({...decision,requestId:retry.id,outcome:'cancelled'})
+    assert.equal((await admin.read()).orders.length,0)
+    await send({type:'withdraw',requisitionId,reason:'Changed parts'})
+  }
+  await admin.call('backup',{},201)
+})
+
 test('a session needs its nonce and repeated bad passphrases are throttled across forms',async t=>{
   const {admin,credentials}=await server(t)
   await admin.call('books',null,401,{'X-freeRP-Session':'incorrect'})

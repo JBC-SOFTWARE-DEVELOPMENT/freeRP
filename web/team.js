@@ -1,5 +1,5 @@
-const roles={buyer:'Buyer',receiver:'Receiver',bookkeeper:'Supplier billing',seller:'Cashier',approver:'Purchase approver',treasurer:'Payment approver'}
-export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,number,select,option,stats,labels}) {
+const roles={buyer:'Buyer',requester:'Parts requester',receiver:'Receiver',bookkeeper:'Supplier billing',seller:'Cashier',approver:'Purchase approver',treasurer:'Payment approver'}
+export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,number,select,option,stats,labels,requests}) {
   const owner=actor.role==='owner'
   const staff=data.users?.filter(u=>u.entityId===entityId)
   const rules=data.rules?.findLast(r=>r.entityId===entityId)
@@ -44,7 +44,7 @@ export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,n
     const name=roles[role]
     const receive=role==='receiver'
     let body=data.disabledWorkflow?'<p>Your company has turned off '+esc(data.disabledWorkflow)+'. You can still check your history and tasks.</p>':''
-    if (data.items) body=table(['Item','Supplier','#Unit cost',''],data.items.map(i=>[esc(i.sku+' · '+i.name),esc(i.supplier),
+    if (role==='buyer' && data.items) body=table(['Item','Supplier','#Unit cost',''],data.items.map(i=>[esc(i.sku+' · '+i.name),esc(i.supplier),
       money(i.cost),action('order','Request',i.id)]))
     if (data.orders) body=table(['Order','Item','Supplier',receive?'#Open':'#Unbilled',''],data.orders.map(o=>
       ['#'+o.id,esc(o.description),esc(o.supplier),receive?o.open:o.unbilled,action(receive?'receive':'bill',receive?'Receive':'Bill',o.id)]))
@@ -57,7 +57,7 @@ export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,n
     }))
     return `<header><h1>${esc(data.company)}</h1>${btn('password','Change passphrase')}${btn('logout','Sign out')}</header>
       <p>${esc(actor.login)} · ${name} · ${esc(actor.department || 'All departments')}</p>
-      ${queue()}${body?'<section><div class="bar"><h2>'+name+' workspace</h2></div>'+body+'</section>':''}
+      ${queue()}${requests?.panel ?? ''}${body?'<section><div class="bar"><h2>'+name+' workspace</h2></div>'+body+'</section>':''}
       <section><h2>My recent activity</h2>${table(['Date','Entry','Action','#Units'],data.activity.map(r=>
         [r.postingDate,'#'+r.id,esc(labels[r.type]),r.qty]))}</section>`
   }
@@ -83,6 +83,8 @@ export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,n
         data.disabledWorkflow==='purchasing'
       const cancel=!t.outcome && (owner || t.requestedBy===actor.id)
       const review=`<p>${esc(s.supplier)} · ${money(t.amount)} · ${esc(t.department || 'No department')}</p>
+        ${s.selection?`<p>REQ-${s.selection.requisitionId} by ${esc(s.selection.operator)} · RFQ-${s.selection.rfqId} · ${esc(s.selection.ref)}</p>
+          <p>Needed ${s.selection.needed} · Offer valid through ${s.selection.validThrough} · ${esc(s.selection.reason)}</p>`:''}
         <p>Requested by ${esc(t.requester)} · Assigned to ${esc(t.reviewer)}</p>
         <p>${esc([s.project,s.date && 'Posting date '+s.date,s.promised && 'Promised '+s.promised].filter(Boolean).join(' · '))}</p>
         ${table(['Item','Reference','#Units','#Amount'],s.lines.map(l=>[esc(l.sku+' · '+l.name),esc(l.ref || ''),l.qty,money(l.amount)]))}

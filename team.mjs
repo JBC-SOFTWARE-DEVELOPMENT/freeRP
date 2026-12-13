@@ -3,6 +3,7 @@ import { check, integer, text } from './validation.mjs'
 import { userList, deny } from './identity.mjs'
 import { day } from './finance.mjs'
 import { isEnabled } from './modules.mjs'
+import { selectOffer, source, sourcingInbox, sourcingState, sourcingTypes } from './sourcing.mjs'
 import { post, state } from './ledger.mjs'
 
 const now = ()=>new Date().toISOString()
@@ -35,7 +36,7 @@ export function inbox(db,actor) {
     .get(owner,actor.entityId,actor.id,actor.id)
   const b=db.prepare(`SELECT count(*) AS tasks,count(t.taskId) AS completed FROM assignments a
     LEFT JOIN taskUpdates t ON t.taskId=a.id WHERE ? OR (a.entityId=? AND a.assignee=?)`).get(owner,actor.entityId,actor.id)
-  return [a.requests,a.decisions,b.tasks,b.completed].join('/')
+  return [a.requests,a.decisions,b.tasks,b.completed,sourcingInbox(db,actor)].join('/')
 }
 
 export function workspace(db,actor,sample) {
@@ -52,7 +53,9 @@ export function workspace(db,actor,sample) {
   data.activity=db.prepare(`SELECT id,type,qty,postingDate,orderId,requestId FROM events WHERE entityId=?
     AND operator=? ORDER BY id DESC LIMIT 50`).all(entityId,actor.login)
   const workflow=role==='seller'?'sales':'purchasing'
+  if (role==='buyer' || role==='requester') Object.assign(data,sourcingState(db,actor))
   if (!isEnabled(db,entityId,workflow)) return {...data,disabledWorkflow:workflow}
+  if (role==='requester') data.items=db.prepare('SELECT id,sku,name,unit FROM items WHERE entityId=? ORDER BY name').all(entityId)
   if (role==='buyer') data.items=db.prepare('SELECT id,sku,name,cost,supplier,unit FROM items WHERE entityId=? ORDER BY name').all(entityId)
   if (role==='receiver' || role==='bookkeeper') {
     const fields=role==='receiver'?'o.open,i.serialized':'o.unbilled,o.cost'
@@ -97,11 +100,14 @@ function preview(db,cmd) {
   db.exec('SAVEPOINT preview')
   try {
     const last=db.prepare('SELECT coalesce(max(id),0) AS id FROM events').get().id
-    post(db,cmd)
+    const documentId=post(db,cmd)
     const rows=db.prepare(`SELECT e.party,e.qty,e.amount,i.sku,i.name,b.ref,e.department,e.project
       FROM events e JOIN items i ON e.itemId=i.id LEFT JOIN bills b ON b.id=e.billId WHERE e.id>? ORDER BY e.id`).all(last)
     const amount=rows.reduce((n,r)=>n+r.amount,0)
-    const summary=JSON.stringify({supplier:rows[0].party,project:rows[0].project,promised:cmd.promised,
+    const selection=cmd.type==='purchase' && cmd.offerId!=null ? db.prepare(`SELECT a.requisitionId,q.id AS rfqId,
+      o.ref,o.validThrough,r.needed,r.operator,a.reason FROM awards a JOIN offers o ON o.id=a.offerId
+      JOIN rfqs q ON q.id=o.rfqId JOIN requisitions r ON r.id=a.requisitionId WHERE a.purchaseId=?`).get(documentId) : undefined
+    const summary=JSON.stringify({supplier:rows[0].party,project:rows[0].project,promised:cmd.promised,selection,
       date:cmd.postingDate,lines:rows.map(r=>({sku:r.sku,name:r.name,qty:r.qty,amount:r.amount,ref:r.ref}))})
     return {amount,summary,department:rows[0].department}
   } finally {db.exec('ROLLBACK TO preview; RELEASE preview')}
@@ -178,7 +184,9 @@ function execute(db,actor,cmd,sample) {
       .run(entityId,Number(cmd.purchases),Number(cmd.payments),actor.login,now()).lastInsertRowid
     return {id}
   }
-  const safe=permitted(db,actor,cmd)
+  if (sourcingTypes.includes(type)) return {id:source(db,actor,cmd)}
+  const allowedCommand=permitted(db,actor,cmd)
+  const safe=type==='purchase' && cmd.offerId!=null ? selectOffer(db,actor,cmd) : allowedCommand
   if (['purchase','order','pay'].includes(type)) {
     const rules=rule(db,integer(entityId,'company'))
     if (actor.role!=='owner' || (type==='pay'?rules?.payments:rules?.purchases)) return request(db,actor,safe)

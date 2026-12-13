@@ -1,5 +1,15 @@
 # Local preview releases
 
+## 0.8.0 · Requisitions and supplier selection
+
+[Try the supplier comparison](../README.md#ask-suppliers-for-prices). The new Parts requester role sees its own requests and catalog descriptions. Buyers work within their company and assigned department. Selected offers use the existing purchase approval rules. This release adds new tables and a status view. Existing orders and general supplier quotes remain separate from requisitions. Follow [backup and restore](recovery.md) before upgrading.
+
+REA inspected [ERPNext's request for quotation guide](https://docs.frappe.io/erpnext/request-for-quotation). It describes carrying an internal need to multiple suppliers, printing for one recipient, and using the selected response to prepare an order. Public documentation evidence `ev_07cb081a2ffa4e01b7a9e606a5feea12cb52db90e7870fd15a313cd33e9ff703`. The temporary browser terminated. This documents a public workflow. No vendor account or live procurement data was used. One complete offer per award, a selection reason and manual printing are freeRP design choices.
+
+Four Chromium profiles exercised a phone-width request for two bolts and three washers, two invitations, bid entry, review and a linked order. The $19.60 timely bid was selected ahead of the $19 late bid. Both PDF text checks excluded the other supplier, internal project, reason, prices and quote references. A rendered one-page PDF and the updated comparison table were inspected. The owner traced the order back to the selection and withdrew a separate request.
+
+48 automated checks passed, including role and department limits, changed or superseded offers, duplicate submissions, withdrawal, paused purchasing and recovery failures after changing a winning price or deleting a reviewed award. Seven earlier browser exercises passed. Disposable upgrades from 0.1 through 0.7 preserved prior data. A pending 0.7 order was approved after migration. The preview is local and for fictional records only. There is no supplier portal, transmission, bid splitting or automatic purchasing.
+
 ## 0.7.0 · Teams and approvals
 
 Back up before upgrading. [Create the owner account](../README.md#create-your-owner-account) on the trusted computer and [rehearse a staff purchase](../README.md#try-a-purchase-with-staff). Client integrations now need a session, a session header and a unique retry key. Review the [local API](../README.md#local-api-v1). Existing entries keep their dates, person tags and IDs. No prior user is assumed. The journal and its CSV distinguish a person tag from the signed-in operator. The owner can group reports by either.

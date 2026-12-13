@@ -1,4 +1,7 @@
 .proc-panel .bar { margin-bottom:0 }
+#needed-items { display:grid; gap:10px }
+#needed-items label[hidden] { display:none }
+.proc-paper p, #needed-items label { overflow-wrap:anywhere }
 .proc-panel details, #proc-prices, .proc-panel .scroll { margin-top:14px }
 .proc-line { grid-template-columns:minmax(0,1fr) minmax(110px,30%); align-items:end; margin-bottom:12px }
 .proc-line label, .proc-paper h2 { overflow-wrap:anywhere }
