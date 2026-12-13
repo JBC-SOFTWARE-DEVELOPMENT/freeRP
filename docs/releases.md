@@ -1,5 +1,15 @@
 # Local preview releases
 
+## 0.9.0 · Excel catalog import and named quantities
+
+Try [importing a worksheet](../README.md#import-an-excel-catalog) and [buying and selling in different units](../README.md#buy-and-sell-in-different-units). The browser reads standard .xlsx files locally. CSV and Excel share item validation. Existing items retain their base units and reorder packs. Earlier entries keep their posted quantities. The upgrade cannot recover which size someone originally selected in an older browser.
+
+REA inspected the [ERPNext import guide](https://docs.frappe.io/erpnext/data-import) for template and row-level feedback, evidence `ev_a36aab5a89253465c4c4c55091291d26f4b1a14ad5c27b335c0b922d71847328`. The [Business Central units guide](https://learn.microsoft.com/en-us/dynamics365/business-central/inventory-how-setup-units-of-measure) describes storing inventory in a base unit and defining alternate quantities per item, evidence `ev_069d6e01cae53190a9199e327cd0ffc299b390f6dcb81f2ac44eee1029c3f842`. Both observations used public documentation. The browsers terminated. Whole-number factors, limits and server-side conversion history are freeRP decisions. The reader uses [SpreadsheetML structure](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/structure-of-a-spreadsheetml-document) and [cell types](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/how-to-retrieve-the-values-of-cells-in-a-spreadsheet).
+
+Chromium exercised synthetic workbooks with shared and inline strings, worksheet selection, leading zeros, malformed files, formula and number-format errors, hidden rows, merged cells, duplicate codes and a 390-pixel preview. A 501-item sheet was rejected before posting. A 500-item sheet produced $1,875 in opening stock with 1,000 balanced journal lines. This checks one local batch. It does not establish production capacity, compatibility with every Excel writer or synchronization with a live spreadsheet.
+
+An imported filter started at 2 units. An order for 2 cases of 24, a receipt of 4 boxes of 6, a cash sale of 2 boxes and a job issue of 1 box left 8 in stock, worth $10. The receipt kept its 6-unit conversion after the box was changed to 7. Separate buyer, approver and receiver profiles exercised signed-in activity. 54 automated checks passed, including conflicting approval details and invalid conversion recovery. Rehearsed upgrades from 0.1 through 0.8 and approved a pending 0.7 order on a migrated copy. Seven earlier browser exercises also passed. Use fictional records only.
+
 ## 0.8.0 · Requisitions and supplier selection
 
 [Try the supplier comparison](../README.md#ask-suppliers-for-prices). The new Parts requester role sees its own requests and catalog descriptions. Buyers work within their company and assigned department. Selected offers use the existing purchase approval rules. This release adds new tables and a status view. Existing orders and general supplier quotes remain separate from requisitions. Follow [backup and restore](recovery.md) before upgrading.

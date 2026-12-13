@@ -1,3 +1,6 @@
+import { workbook } from './xlsx.js'
+import { unitChoices } from './units.js'
+
 const required = ['Item','SKU','Supplier','On hand','Reorder at','Target','Pack','Unit cost','Price']
 const maxSize = 1024 * 1024
 const previews = new WeakMap()
@@ -18,7 +21,17 @@ function fields(line, row) {
 export function parseCatalog(text, items = []) {
   if (typeof text !== 'string' || text.length > maxSize) throw Error('Choose a CSV file up to 1 MiB.')
   const lines = text.replace(/^\uFEFF/,'').split(/\r\n?|\n/)
-  const headers = fields(lines[0],1).map(h => h.toLowerCase())
+  const records=[{number:1,cells:fields(lines[0],1)}]
+  for (let n=1;n<lines.length;n++) {
+    if (!lines[n].trim()) continue
+    if (records.length>500) throw Error('Import up to 500 items at once. Split the file and keep the headers in each copy.')
+    records.push({number:n+1,cells:fields(lines[n],n+1)})
+  }
+  return catalogRows(records,items)
+}
+
+export function catalogRows(records,items=[]) {
+  const headers = records[0].cells.map(h => h.toLowerCase())
   if (new Set(headers).size !== headers.length) throw Error('Row 1 has duplicate column names. Use each header once.')
   const missing = required.filter(h => !headers.includes(h.toLowerCase()))
   if (missing.length) throw Error('Row 1 needs these headers — ' + missing.join(', ') + '. Use the CSV template.')
@@ -26,11 +39,7 @@ export function parseCatalog(text, items = []) {
   const barcodes = new Set(items.map(i=>i.barcode))
   const rows = []
   let total = 0
-  for (let n = 1; n < lines.length; n++) {
-    if (!lines[n].trim()) continue
-    if (rows.length === 500) throw Error('Import up to 500 items at once. Split the file and keep the headers in each copy.')
-    const row = n + 1
-    const cells = fields(lines[n],row)
+  for (const {number:row,cells} of records.slice(1)) {
     const fail = msg => { throw Error(`Row ${row} — ${msg}`) }
     if (cells.length !== headers.length) fail(`Expected ${headers.length} columns, found ${cells.length}. Check for missing or extra commas.`)
     const get = key => cells[headers.indexOf(key.toLowerCase())]
@@ -63,6 +72,10 @@ export function parseCatalog(text, items = []) {
     total += qty * cost
     if (!Number.isSafeInteger(total)) fail('Opening stock value exceeds the supported total.')
     const item = { sku, name:label('Item'), supplier:label('Supplier'), qty, min, target, pack, cost, price:cents('Price'), unit:label('Unit') }
+    if (get('Additional units')) {
+      item.conversions=label('Additional units')
+      try { unitChoices(item) } catch(error) { fail(error.message) }
+    }
     if (get('Lead days')) {
       item.leadDays = whole('Lead days')
       if (item.leadDays > 3650) fail('Lead days cannot exceed 3,650.')
@@ -90,19 +103,22 @@ export function parseCatalog(text, items = []) {
 
 export function catalogCommand(form) {
   const items = previews.get(form)
-  if (!items) throw Error('Choose a CSV file and review the items first.')
+  if (!items) throw Error('Choose a file and review the items first.')
   return { type:'import', items }
 }
 
 export function importCatalog({dialog,items,esc,table,btn}) {
-  const template = '\ufeff' + [...required,'Unit','Lead days','Barcode','Costing','Serialized'].join(',') + '\r\n'
+  const template = '\ufeff' + [...required,'Unit','Lead days','Barcode','Costing','Serialized','Additional units'].join(',') + '\r\n'
   dialog('Import items',`<form data-type="import">
-    <p>Add up to 500 new items from a UTF-8 CSV file (1 MiB). Use whole quantities and dollar amounts like 12.50. Extra columns are ignored.</p>
+    <p>Add up to 500 new items from .xlsx or UTF-8 CSV (1 MiB). Use the template headers in row 1.</p>
+    <details><summary>How to prepare your file</summary>
+    <p>Use text for SKUs and barcodes, whole quantities and prices like 12.50. Paste values in place of formulas. For additional units try <b>Box=6; Case=24</b>. Leave extra columns out.</p></details>
     <p><a href="data:text/csv;charset=utf-8,${encodeURIComponent(template)}" download="freeRP-items.csv">Download CSV template</a></p>
-    <label>Choose CSV file <input type="file" accept=".csv,text/csv" required></label>
+    <div class="fields"><label>Choose CSV or Excel file <input type="file" accept=".csv,text/csv,.xlsx" required></label>
+    <label hidden>Worksheet <select id="worksheet"></select></label></div>
     <p role="alert"></p><p role="status">Check the preview before posting opening stock.</p>
-    <div class="actions">${btn('close','Cancel')}<button class="primary" disabled>Import items</button></div>
     <div id="catalog-preview"></div>
+    <div class="actions">${btn('close','Cancel')}<button class="primary" disabled>Import items</button></div>
   </form>`)
   const form = document.querySelector('dialog form[data-type="import"]')
   const input = form.querySelector('input')
@@ -111,29 +127,61 @@ export function importCatalog({dialog,items,esc,table,btn}) {
   const status = form.querySelector('[role=status]')
   const alert = form.querySelector('[role=alert]')
   const usd = new Intl.NumberFormat('en-US',{ style:'currency', currency:'USD' })
-  input.onchange = async () => {
-    const file = input.files[0]
+  const sheet=form.querySelector('#worksheet')
+  let book,revision=0
+  async function refresh(changeFile) {
+    const file=input.files[0],current=++revision
     submit.disabled = true
     previews.delete(form)
     preview.textContent = alert.textContent = status.textContent = ''
+    if (changeFile) {
+      book=null
+      sheet.replaceChildren()
+      sheet.parentNode.hidden=true
+    }
     if (!file) return
     try {
-      if (file.size > maxSize) throw Error('Choose a CSV file up to 1 MiB.')
-      const bytes = await file.arrayBuffer()
-      if (input.files[0] !== file) return
-      const rows = parseCatalog(new TextDecoder('utf-8',{fatal:true}).decode(bytes),items)
+      if (file.size>maxSize || !/\.(csv|xlsx)$/i.test(file.name)) throw Error('Choose a CSV or .xlsx file up to 1 MiB.')
+      let rows
+      if (changeFile) {
+        const bytes=await file.arrayBuffer()
+        if (current!==revision) return
+        if (/\.xlsx$/i.test(file.name)) {
+          const parsed=await workbook(bytes)
+          if (current!==revision) return
+          book=parsed
+          if (book.names.length>1) sheet.add(new Option('Choose a worksheet',''))
+          book.names.forEach((name,i)=>sheet.add(new Option(name,String(i))))
+          sheet.parentNode.hidden=false
+        } else rows=parseCatalog(new TextDecoder('utf-8',{fatal:true}).decode(bytes),items)
+      }
+      if (book) {
+        if (!sheet.value) {
+          status.textContent='Choose the worksheet that contains your items.'
+          return
+        }
+        rows=catalogRows(await book.rows(+sheet.value),items)
+        if (current!==revision) return
+      }
       const total = rows.reduce((sum,i) => sum + i.qty*i.cost,0)
-      preview.innerHTML = table(['Item','Supplier','#On hand','#Unit cost','#Price','#Reorder at','#Target','#Pack','Barcode','Costing','Serials'],rows.map(i => [
+      preview.innerHTML = table(['Item','Supplier','#On hand','#Unit cost','#Price','Additional units','#Reorder at','#Target','#Pack','Barcode','Costing','Serials'],rows.map(i => [
         '<b>' + esc(i.name) + '</b><small>' + esc(i.sku) + '</small>',esc(i.supplier),i.qty + ' ' + esc(i.unit),
-        usd.format(i.cost/100),usd.format(i.price/100),i.min,i.target,i.pack,esc(i.barcode || ''),esc(i.costing || 'standard'),i.serialized?'Yes':'No'
+        usd.format(i.cost/100),usd.format(i.price/100),esc(i.conversions),i.min,i.target,i.pack,esc(i.barcode || ''),esc(i.costing || 'standard'),i.serialized?'Yes':'No'
       ]))
-      status.textContent = `${rows.length} new ${rows.length === 1 ? 'item' : 'items'} · Opening stock value ${usd.format(total/100)}. Review the rows below before importing.`
+      const area=preview.querySelector('.scroll')
+      area.tabIndex=0
+      area.setAttribute('role','region')
+      area.setAttribute('aria-label','Catalog import preview')
+      status.textContent = `${rows.length} new ${rows.length === 1 ? 'item' : 'items'} · Opening stock value ${usd.format(total/100)}. Review the rows below before importing.`+
+        (area.scrollWidth>area.clientWidth?' Scroll right for more columns.':'')
       previews.set(form,rows)
       submit.disabled = false
     } catch (error) {
-      if (input.files[0] === file) alert.textContent = error instanceof TypeError || error instanceof DOMException ?
-        'Cannot read this file. Save it as a UTF-8 CSV and try again.' : error.message
+      if (current===revision) alert.textContent = error instanceof TypeError || error instanceof DOMException || error instanceof RangeError ?
+        'Cannot read this file. Save a new .xlsx or UTF-8 CSV and try again.' : error.message
     }
   }
+  input.onchange=()=>refresh(true)
+  sheet.onchange=()=>refresh(false)
   input.focus()
 }

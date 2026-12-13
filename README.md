@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.8.0 · Local team preview · [MIT license](LICENSE)**
+**0.9.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -36,10 +36,28 @@ For an empty workspace, choose **Atlas Supply → Open my books → Create compa
 
 ## Set up purchasing
 
-1. In **Inventory → Import CSV**, download the template. Enter whole quantities, dollar prices, a unit of measure and supplier lead days. Check the preview before posting. Each batch adds up to 500 new items. Duplicates stop the whole batch. Use **Edit item** for an existing SKU. The item history keeps prior settings and reasons.
+1. In **Inventory → Import CSV or Excel**, download the CSV template or use its row 1 headers in an Excel worksheet. Enter whole quantities, dollar prices, a unit of measure and supplier lead days. Check the preview before posting. Each batch adds up to 500 new items. Duplicates stop the whole batch. Use **Edit item** for an existing SKU. The item history keeps prior settings and reasons.
 2. In **Contacts**, add a customer or supplier. The combination of name and type identifies one contact. Supplier terms apply to new bills. Customer terms fill in on new quotes. The directory also includes names from existing records.
 3. Open **Purchasing → Supplier quotes** to compare cost and lead time. In **New purchase order**, choose one supplier, enter the quantities and check the promised date. Use **View and print purchase orders** to print or save as PDF locally. Orders created directly from item details use the catalog price and have no promised date.
 4. Receive by line. **Match invoice** posts multiple received lines together under one invoice number. Enter zero for a line to exclude it. Use **Supplier bills** to record full or partial payments by line. Review **Overdue lines** and **Supplier performance** for dated orders.
+
+## Import an Excel catalog
+
+1. Use a plain `.xlsx` workbook or UTF-8 CSV up to 1 MiB. Start row 1 with **Item, SKU, Supplier, On hand, Reorder at, Target, Pack, Unit cost, Price**. Optional columns are **Unit, Lead days, Barcode, Costing, Serialized, Additional units**. Copy values without formulas. Set SKU and Barcode to Text **before** typing identifiers such as `000129`. If Excel already removed leading zeros, re-enter the full code.
+2. Choose the file and select the worksheet if prompted. freeRP reads the workbook locally in your browser. Clear filters, show hidden rows and columns, unmerge cells and keep values in the first 64 columns. Special number formats, dates and formula cells can prevent import. For a complex workbook, copy the catalog values to a new worksheet using General, Number and Text formats. Only visible worksheets appear. The reader allows up to 8 MiB of expanded workbook contents and 512 archive entries.
+3. Review the item count, quantities, prices, barcodes and opening stock value. Change worksheets to replace the preview. Choose **Import items** once. Only validated item records go to the local server. A failed row leaves stock and journals unchanged. Review the posted opening balances in **Ledger**.
+
+This is a one-time import of new items. Keep your original files. Formulas, live Excel synchronization, legacy `.xls` and password-protected workbooks are unsupported.
+
+## Buy and sell in different units
+
+If you count individual filters but order cases, set **Unit of measure** to `each`. Under **Additional units**, enter `Box=6; Case=24`. Use **Pack size** for the standard reorder multiple. Prices and costs are always per base unit.
+
+1. Select **Case** under **Quantity entered in** on an order. Enter 2. Check for 48 base units before posting. If a suggested quantity cannot be converted exactly, enter the quantity yourself.
+2. Receive 4 boxes, or 24 filters. The remaining order is 24 filters. Sell 2 boxes for cash and issue 1 box to a job. With 2 filters on hand at the start, 8 remain. At a standard cost of $1.25 each, inventory should total $10 for that item.
+3. Change the box size in **Edit item**, giving the reason. The earlier receipt still shows 4 boxes at 6 each. A pending purchase with a changed conversion must be reviewed again. Reject or cancel the pending request and submit a fresh one.
+
+Additional sizes use whole multiples from 2 to 1,000,000. The converted quantity cannot exceed 1,000,000. Receive and sell serial-tracked items individually. Requisitions, supplier offers, bills, warehouse counts, transfers, customer quotes and corrections use base units.
 
 ## Ask suppliers for prices
 
@@ -169,6 +187,8 @@ GET `/api/v1/books` for the current user's workspace. Only the owner can use `/a
 | decision | entityId, requestId, outcome (approved, rejected or cancelled), reason |
 | assign | entityId, assignee (staff ID), title, due (YYYY-MM-DD) |
 | resolve | entityId, taskId, note |
+
+Items, item edits and imported items accept `conversions` such as `Box=6; Case=24`. An omitted setting on edit preserves the previous value. An empty string removes additional sizes. Supply `quantityUnit` with the exact configured name or `@pack` for a standard pack larger than one on an `order`, a regular `purchase` line, `receive`, `sale` or `issue`. Send the quantity as entered. Omit this field for base units. The server calculates the converted quantity. New converted events store `enteredUnit` and `unitFactor` alongside the base `qty`.
 
 Event commands accept postingDate (YYYY-MM-DD), defaulting to the current UTC date. Imports open stock on the current day. Enter transactions in date order. Closed dates, future dates and dates preceding related activity are rejected. Bills and matched invoices can specify terms in days. Cash sales and invoices accept taxRate in hundredths of a percent. For 8.25% send 825.
 

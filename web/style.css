@@ -91,6 +91,9 @@ dialog .stats div { padding:0 12px }
 dialog .stats strong { font-size:22px }
 dialog td { height:auto; padding:9px 12px }
 dialog .link { min-width:130px }
+dialog:has(#catalog-preview) { width:min(1180px,94vw) }
+#catalog-preview .scroll { max-height:42dvh }
+#catalog-preview th { position:sticky; top:0 }
 .fields { display:grid; grid-template-columns:1fr 1fr; gap:15px }
 .journal-row { display:grid; grid-template-columns:2fr 1fr 1fr; margin:12px 0; gap:8px }
 .journal-row label { min-width:0 }
@@ -142,6 +145,7 @@ footer button { white-space:normal; overflow-wrap:anywhere }
   main { margin:0 }
 }
 @media(max-width:740px) {
+  #catalog-preview .scroll { max-height:24dvh }
   main { padding:14px }
   header { gap:8px; margin-bottom:14px }
   header button { font-size:14px; padding:7px 11px; min-height:38px }

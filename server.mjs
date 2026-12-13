@@ -23,6 +23,8 @@ demo.exec('COMMIT')
 const files = new Map([['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css'],
   ['/team.js','text/javascript'], ['/access.js','text/javascript'],
   ['/sourcing.js','text/javascript'],
+  ['/units.js','text/javascript'],
+  ['/xlsx.js','text/javascript'],
   ['/statements.js','text/javascript'], ['/finance.js','text/javascript'],
   ['/sales.js','text/javascript'], ['/import.js','text/javascript'], ['/procurement.js','text/javascript'], ['/procurement.css','text/css']])
 const auth = identity(books,dir)

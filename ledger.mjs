@@ -10,8 +10,9 @@ import { initFinance, finance, financeState, financeTypes, postingDay, dueDate, 
 
 import { initTeam } from './identity.mjs'
 import { initSourcing, sourcingState } from './sourcing.mjs'
+import { conversion, unitChoices } from './web/units.js'
 
-export const schemaVersion = 8
+export const schemaVersion = 9
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -105,6 +106,10 @@ export function init(db) {
     if (version < 6) initFinance(db)
     if (version < 7) initTeam(db)
     if (version < 8) initSourcing(db)
+    if (version < 9) db.exec(`ALTER TABLE items ADD COLUMN conversions TEXT NOT NULL DEFAULT '';
+      ALTER TABLE events ADD COLUMN enteredUnit TEXT NOT NULL DEFAULT '';
+      ALTER TABLE events ADD COLUMN unitFactor INTEGER NOT NULL DEFAULT 1;
+      PRAGMA user_version=9`)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -147,7 +152,7 @@ export function state(db) {
     changes: db.prepare('SELECT * FROM changes ORDER BY id').all().map(r => ({...r,previous:JSON.parse(r.previous)})),
     entities: db.prepare('SELECT * FROM entities ORDER BY id').all(),
     lots: db.prepare('SELECT * FROM lots WHERE qty > 0 ORDER BY itemId, lot').all(),
-    items, orders: db.prepare(`SELECT o.*, e.party AS supplier FROM orderStatus o
+    items, orders: db.prepare(`SELECT o.*, e.party AS supplier,e.enteredUnit,e.unitFactor FROM orderStatus o
       JOIN events e ON e.orderId=o.id AND e.type='order' ORDER BY o.id`).all(), bills, events,
     lines: db.prepare('SELECT * FROM lines ORDER BY rowid').all()
   }
@@ -243,6 +248,7 @@ function record(db, cmd, quote, sameInvoice = false) {
   check(db.prepare('SELECT id FROM entities WHERE id = ?').get(integer(entityId, 'company')), 'Unknown company.')
   if (type === 'modules') return configure(db, cmd)
   checkEnabled(db, cmd)
+  check(cmd.quantityUnit===undefined || ['order','receive','sale','issue'].includes(type),'Enter this quantity in base units.')
   const journal = (db,event,entries,created)=>writeJournal(db,event,entries,created,cmd.postingDate)
   if (financeTypes.includes(type)) return finance(db,cmd,journal)
   if (salesTypes.includes(type)) return sales(db,cmd,journal)
@@ -266,7 +272,12 @@ function record(db, cmd, quote, sameInvoice = false) {
   const lot = text(cmd.lot === undefined ? '' : cmd.lot, 'lot', false)
   check(!lot || ['receive', 'sale', 'issue'].includes(type), 'This transaction does not use a lot.')
   let tax = 0, taxRate = 0
-  let itemId, qty, amount, party = '', orderId = null, billId = null, moves = []
+  let itemId, qty, amount, party = '', orderId = null, billId = null, moves = [], enteredUnit
+  function convert(item) {
+    if (cmd.quantityUnit===undefined || cmd.quantityUnit==='') return
+    enteredUnit=conversion(item,cmd.quantityUnit)
+    qty=integer(qty*enteredUnit.factor,'converted quantity',1,1000000)
+  }
   const entries = []
   const pair = (debit, credit, cents) => {
     if (cents) entries.push([debit, cents, 0], [credit, 0, cents])
@@ -284,11 +295,13 @@ function record(db, cmd, quote, sameInvoice = false) {
       itemId = integer(cmd.itemId,'item')
       const previous = db.prepare('SELECT * FROM items WHERE entityId=? AND id=?').get(entityId,itemId)
       check(previous,'Unknown item for this company.')
+      const conversions=text(cmd.conversions ?? previous.conversions,'additional units',false)
+      unitChoices({unit:previous.unit,pack,conversions})
       check(['sku','unit','qty','cost','costing','serialized'].every(key => !(key in cmd)),'Stock, tracking, cost, SKU and unit cannot be edited here.')
       db.prepare('INSERT INTO changes(entityId,itemId,previous,reason,created) VALUES (?,?,?,?,?)')
         .run(entityId,itemId,JSON.stringify(previous),text(cmd.reason,'reason'),created)
-      db.prepare('UPDATE items SET name=?,supplier=?,min=?,target=?,pack=?,price=?,leadDays=?,barcode=? WHERE id=?')
-        .run(...values,text(cmd.barcode ?? previous.barcode,'barcode',false),itemId)
+      db.prepare('UPDATE items SET name=?,supplier=?,min=?,target=?,pack=?,price=?,leadDays=?,barcode=?,conversions=? WHERE id=?')
+        .run(...values,text(cmd.barcode ?? previous.barcode,'barcode',false),conversions,itemId)
       return itemId
     }
     const cost = integer(cmd.cost, 'cost in cents', 1, 1000000000)
@@ -296,9 +309,11 @@ function record(db, cmd, quote, sameInvoice = false) {
     check(['standard','fifo','average'].includes(costing),'Choose a supported costing method.')
     check(typeof serialized === 'boolean','Choose whether to track serial numbers.')
     check(!serialized || !qty,'Start serialized items at zero and count or receive each serial separately.')
-    itemId = db.prepare(`INSERT INTO items(entityId,sku,name,supplier,min,target,pack,price,leadDays,cost,unit,costing,serialized,barcode)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(entityId,text(cmd.sku,'SKU'),...values,cost,text(cmd.unit ?? 'each','unit'),
-      costing,Number(serialized),text(cmd.barcode ?? '','barcode',false)).lastInsertRowid
+    const unit=text(cmd.unit ?? 'each','unit'), conversions=text(cmd.conversions ?? '','additional units',false)
+    unitChoices({unit,pack,conversions})
+    itemId = db.prepare(`INSERT INTO items(entityId,sku,name,supplier,min,target,pack,price,leadDays,cost,unit,costing,serialized,barcode,conversions)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(entityId,text(cmd.sku,'SKU'),...values,cost,unit,
+      costing,Number(serialized),text(cmd.barcode ?? '','barcode',false),conversions).lastInsertRowid
     amount = qty * cost
     const item = { id:itemId,entityId,costing }
     if (qty) moves = [incoming(db,item,location(db,item,cmd,lot,qty),qty,amount)]
@@ -307,6 +322,7 @@ function record(db, cmd, quote, sameInvoice = false) {
     itemId = integer(cmd.itemId, 'item')
     const item = db.prepare('SELECT * FROM items WHERE id = ? AND entityId = ?').get(itemId, entityId)
     check(item, 'Unknown item for this company.')
+    convert(item)
     amount = qty * item.cost
     if (type === 'order') {
       party = quote?.supplier ?? item.supplier
@@ -345,12 +361,13 @@ function record(db, cmd, quote, sameInvoice = false) {
     } else {
       orderId = integer(cmd.orderId, 'order')
     }
-    const order = db.prepare(`SELECT o.*, e.party AS supplier, i.cost AS standardCost,i.costing,i.serialized FROM orderStatus o
+    const order = db.prepare(`SELECT o.*, e.party AS supplier, i.cost AS standardCost,i.costing,i.serialized,i.unit,i.pack,i.conversions FROM orderStatus o
       JOIN items i ON i.id = o.itemId JOIN events e ON e.orderId=o.id AND e.type='order'
       WHERE o.id = ? AND o.entityId = ?`).get(orderId, entityId)
     check(order, 'Unknown order for this company.')
     itemId = order.itemId
     party = order.supplier
+    if (type==='receive') convert(order)
     if (type!=='pay') amount = qty * order.cost
     if (type === 'receive') {
       check(qty <= order.open, 'Quantity exceeds the remaining units on this order.')
@@ -383,6 +400,8 @@ function record(db, cmd, quote, sameInvoice = false) {
   const eventId = journal(db, { entityId, type, itemId, orderId, billId, qty, amount, party, lot, moves, tax, taxRate,
     person: text(person, 'person', false), department: text(department, 'department', false),
     project: text(project, 'project', type === 'issue') }, entries, created)
+  if (enteredUnit) db.prepare('UPDATE events SET enteredUnit=?,unitFactor=? WHERE id=?')
+    .run(enteredUnit.label,enteredUnit.factor,eventId)
   if (type === 'item') return itemId
   if (type === 'order') return orderId
   if (type === 'bill') return billId

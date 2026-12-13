@@ -115,3 +115,18 @@ test('a broken journal cannot produce a verified snapshot', async t => {
   sample.exec('UPDATE lines SET debit = debit + 1 WHERE rowid = 1')
   await assert.rejects(backup(dir), /journal balance/)
 })
+
+test('restored pack history agrees with base quantities and rejects an inconsistent factor',async t=>{
+  const {dir,open}=workspace(t)
+  open('sample.sqlite')
+  const db=open('books.sqlite')
+  const entityId=post(db,{type:'entity',name:'Supply'})
+  const itemId=post(db,{type:'item',entityId,sku:'B',name:'Bolt',supplier:'Parts',qty:12,price:50,cost:25,
+    min:5,target:10,pack:1,conversions:'Carton=6'})
+  const id=post(db,{type:'sale',entityId,itemId,qty:1,quantityUnit:'Carton',party:'Repair'})
+  const copy=await restore(await backup(dir),join(dir,'recovered'))
+  const restored=open('books.sqlite',copy)
+  assert.deepEqual(state(restored),state(db))
+  restored.prepare('UPDATE events SET unitFactor=5 WHERE id=?').run(id)
+  await assert.rejects(backup(copy),/unit conversion/)
+})

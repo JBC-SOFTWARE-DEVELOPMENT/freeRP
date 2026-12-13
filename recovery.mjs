@@ -10,6 +10,7 @@ import { verifySales } from './sales.mjs'
 import { verifyFinance } from './finance.mjs'
 import { verifyTeam } from './identity.mjs'
 import { verifySourcing } from './sourcing.mjs'
+import { unitChoices } from './web/units.js'
 
 const files = ['books.sqlite', 'sample.sqlite']
 const incomplete = '.restore-in-progress'
@@ -34,6 +35,12 @@ function inspect(path, full) {
     if (full && version >= 6) verifyFinance(db)
     if (full && version >= 7) verifyTeam(db)
     if (full && version >= 8) verifySourcing(db)
+    if (full && version >= 9) {
+      for (const item of db.prepare("SELECT unit,pack,conversions FROM items WHERE conversions<>''").iterate()) unitChoices(item)
+      if (db.prepare(`SELECT 1 FROM events WHERE (enteredUnit='' AND unitFactor<>1) OR
+        (enteredUnit<>'' AND (type NOT IN ('order','receive','sale','issue') OR unitFactor NOT BETWEEN 2 AND 1000000
+          OR qty<=0 OR qty%unitFactor<>0)) LIMIT 1`).get()) throw new Error('Invalid unit conversion in transaction history.')
+    }
     return version
   } finally {
     db.close()

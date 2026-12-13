@@ -67,6 +67,35 @@ async function server(t) {
 
 const item={type:'item',name:'Coupling',sku:'C1',qty:1,min:2,target:5,pack:1,cost:500,price:800,supplier:'Depot'}
 
+test('staff pack prices and quantities are rechecked on approval and receipts disclose no cost', {timeout:45000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const {id:itemId}=await admin.send({...item,entityId,conversions:'Case=24; Box=6'})
+  const buyer=await staff('buyer','buyer')
+  const receiver=await staff('receiver','receiver')
+  const seller=await staff('cashier','seller')
+  const cmd={entityId,type:'order',itemId,qty:2,quantityUnit:'Case',unitFactor:99}
+  const {id:requestId}=await buyer.send(cmd)
+  const task=(await admin.read()).tasks[0]
+  assert.equal(task.amount,24000)
+  assert.equal(JSON.parse(task.summary).lines[0].entered,'2 × Case (24 each)')
+  await admin.send({type:'editItem',itemId,entityId,name:item.name,supplier:item.supplier,min:2,target:5,pack:1,
+    price:item.price,conversions:'Case=12; Box=6',reason:'Changed pack'})
+  const decision={entityId,type:'decision',requestId,outcome:'approved',reason:'Checked'}
+  await admin.send(decision,400)
+  await admin.send({...decision,outcome:'rejected'})
+  const updated=await buyer.send(cmd)
+  const {documentId:orderId}=await admin.send({...decision,requestId:updated.id})
+  const data=await receiver.read()
+  assert.equal(data.orders[0].open,24)
+  assert.equal(data.orders[0].cost,undefined)
+  await receiver.send({entityId,type:'receive',orderId,qty:3,quantityUnit:'Box'})
+  await seller.send({entityId,type:'sale',itemId,qty:1,quantityUnit:'Case',party:'Shop'})
+  const saved=await admin.read()
+  assert.equal(saved.events.at(-1).amount,9600)
+  assert.equal(saved.items[0].qty,7)
+  assert.equal(saved.orders[0].open,6)
+})
+
 test('a department request becomes one reviewed PO without disclosing competing offers to requesters', {timeout:45000},async t=>{
   const {admin,entityId,staff}=await server(t)
   const {id:a}=await admin.send({...item,entityId})

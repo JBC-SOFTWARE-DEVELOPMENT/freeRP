@@ -3,6 +3,7 @@ import { check, integer, text } from './validation.mjs'
 import { userList, deny } from './identity.mjs'
 import { day } from './finance.mjs'
 import { isEnabled } from './modules.mjs'
+import { entered } from './web/units.js'
 import { selectOffer, source, sourcingInbox, sourcingState, sourcingTypes } from './sourcing.mjs'
 import { post, state } from './ledger.mjs'
 
@@ -56,9 +57,9 @@ export function workspace(db,actor,sample) {
   if (role==='buyer' || role==='requester') Object.assign(data,sourcingState(db,actor))
   if (!isEnabled(db,entityId,workflow)) return {...data,disabledWorkflow:workflow}
   if (role==='requester') data.items=db.prepare('SELECT id,sku,name,unit FROM items WHERE entityId=? ORDER BY name').all(entityId)
-  if (role==='buyer') data.items=db.prepare('SELECT id,sku,name,cost,supplier,unit FROM items WHERE entityId=? ORDER BY name').all(entityId)
+  if (role==='buyer') data.items=db.prepare('SELECT id,sku,name,cost,supplier,unit,pack,conversions FROM items WHERE entityId=? ORDER BY name').all(entityId)
   if (role==='receiver' || role==='bookkeeper') {
-    const fields=role==='receiver'?'o.open,i.serialized':'o.unbilled,o.cost'
+    const fields=role==='receiver'?'o.open,i.serialized,i.unit,i.pack,i.conversions':'o.unbilled,o.cost'
     data.orders=db.prepare(`SELECT o.id,o.description,i.sku,e.party AS supplier,e.department,${fields}
       FROM orderStatus o JOIN events e ON e.orderId=o.id AND e.type='order' JOIN items i ON i.id=o.itemId
       WHERE o.entityId=? AND (?='' OR e.department=?) AND ${role==='receiver'?'o.open':'o.unbilled'}>0 ORDER BY o.id`)
@@ -68,7 +69,7 @@ export function workspace(db,actor,sample) {
     FROM billBalances b JOIN events e ON e.billId=b.id AND e.type='bill'
     WHERE b.entityId=? AND (?='' OR e.department=?) AND b.balance>0 ORDER BY b.due`).all(entityId,department,department)
   if (role==='receiver' || role==='seller') data.bins=db.prepare('SELECT id,warehouse,name FROM bins WHERE entityId=?').all(entityId)
-  if (role==='seller') data.stock=db.prepare(`SELECT l.itemId,l.binId,l.lot,l.serial,i.name,i.sku,i.price,
+  if (role==='seller') data.stock=db.prepare(`SELECT l.itemId,l.binId,l.lot,l.serial,i.name,i.sku,i.price,i.unit,i.pack,i.conversions,i.serialized,
       sum(l.qty)-coalesce(r.qty,0) AS available FROM layers l JOIN items i ON i.id=l.itemId
       LEFT JOIN reservations r USING(itemId,binId,lot,serial)
       WHERE i.entityId=? GROUP BY l.itemId,l.binId,l.lot,l.serial HAVING available>0`).all(entityId)
@@ -88,9 +89,9 @@ function permitted(db,actor,cmd) {
     if (!source || (actor.department && source.department!==actor.department)) deny()
     Object.assign(safe,source)
   }
-  const keys={order:['itemId','qty','project'],purchase:['lines','promised','project'],
-    receive:['orderId','qty','binId','lot','serial'],bill:['orderId','qty','ref','cost'],pay:['billId','amount'],
-    sale:['itemId','binId','lot','serial','qty','party','taxRate']}
+  const keys={order:['itemId','qty','quantityUnit','project'],purchase:['lines','promised','project'],
+    receive:['orderId','qty','quantityUnit','binId','lot','serial'],bill:['orderId','qty','ref','cost'],pay:['billId','amount'],
+    sale:['itemId','binId','lot','serial','qty','quantityUnit','party','taxRate']}
   for (const k of keys[cmd.type]) if (Object.hasOwn(cmd,k)) safe[k]=cmd[k]
   return safe
 }
@@ -101,14 +102,14 @@ function preview(db,cmd) {
   try {
     const last=db.prepare('SELECT coalesce(max(id),0) AS id FROM events').get().id
     const documentId=post(db,cmd)
-    const rows=db.prepare(`SELECT e.party,e.qty,e.amount,i.sku,i.name,b.ref,e.department,e.project
+    const rows=db.prepare(`SELECT e.party,e.qty,e.amount,i.sku,i.name,b.ref,e.department,e.project,e.enteredUnit,e.unitFactor
       FROM events e JOIN items i ON e.itemId=i.id LEFT JOIN bills b ON b.id=e.billId WHERE e.id>? ORDER BY e.id`).all(last)
     const amount=rows.reduce((n,r)=>n+r.amount,0)
     const selection=cmd.type==='purchase' && cmd.offerId!=null ? db.prepare(`SELECT a.requisitionId,q.id AS rfqId,
       o.ref,o.validThrough,r.needed,r.operator,a.reason FROM awards a JOIN offers o ON o.id=a.offerId
       JOIN rfqs q ON q.id=o.rfqId JOIN requisitions r ON r.id=a.requisitionId WHERE a.purchaseId=?`).get(documentId) : undefined
     const summary=JSON.stringify({supplier:rows[0].party,project:rows[0].project,promised:cmd.promised,selection,
-      date:cmd.postingDate,lines:rows.map(r=>({sku:r.sku,name:r.name,qty:r.qty,amount:r.amount,ref:r.ref}))})
+      date:cmd.postingDate,lines:rows.map(r=>({sku:r.sku,name:r.name,qty:r.qty,amount:r.amount,ref:r.ref,entered:entered(r)||undefined}))})
     return {amount,summary,department:rows[0].department}
   } finally {db.exec('ROLLBACK TO preview; RELEASE preview')}
 }

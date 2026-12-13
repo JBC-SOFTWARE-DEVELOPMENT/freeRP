@@ -1,3 +1,5 @@
+import { bindUnits, conversion, entered, unitOptions } from './units.js'
+
 function localDay(days = 0, d = new Date()) {
   d.setDate(d.getDate() + days)
   return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')
@@ -116,7 +118,8 @@ export function procurement({data,entityId,items,orders,btn,esc,money,table,dial
       ${adjusted ? '<p><b>Historical copy</b> · This order has cancellations or returns. Do not reorder from this copy.</p>' : ''}
       ${table(['Item','#Ordered','Unit','#Unit price','#Amount'],p.rows.map(o => {
         const i = catalog.get(o.itemId)
-        return [esc(o.description) + '<small>' + esc(i.sku) + '</small>',o.qty,esc(i.unit),money(o.cost),money(o.qty*o.cost)]
+        return [esc(o.description) + '<small>' + esc(i.sku) + '</small>'+(o.enteredUnit?'<small>'+esc(entered(o))+'</small>':''),
+          o.qty,esc(i.unit),money(o.cost),money(o.qty*o.cost)]
       }))}
       <h3>Original total · USD ${money(total(p))}</h3>
       ${adjusted ? table(['Item','#Cancelled','#Returned','#Still open'],p.rows.map(o =>
@@ -202,10 +205,13 @@ export function procurement({data,entityId,items,orders,btn,esc,money,table,dial
           <label>${esc(i.name)} · ${esc(i.sku)}
             <select aria-label="Price for ${esc(i.sku)}">${group.map(q => option(q.id,
               money(q.cost) + ' · ' + q.leadDays + ' days · ' + (q.id ? 'Quote #' + q.id : 'Catalog'),q.id === quote?.id)).join('')}</select></label>
-          <label>Quantity (${esc(i.unit)})<input type="number" min="0" max="1000000" placeholder="0" value="${qty}"
+          <label>Quantity<input type="number" min="0" max="1000000" placeholder="0" value="${qty}"
             aria-label="Quantity for ${esc(i.sku)}"></label>
+          <label>Quantity entered in<select class="order-unit" aria-label="Unit for ${esc(i.sku)}">${unitOptions(i,option)}</select></label>
+          <output></output>
         </div>`
       }).join('')
+      for (const row of list.querySelectorAll('.proc-line')) bindUnits(catalog.get(+row.dataset.item),row.querySelector('.order-unit'),row.querySelector('input'),update)
       update()
     }
     function update() {
@@ -213,7 +219,7 @@ export function procurement({data,entityId,items,orders,btn,esc,money,table,dial
       const rows = selectedLines(form)
       for (const row of rows) {
         const offer = row.quoteId ? quotes.find(q => q.id === row.quoteId) : catalog.get(row.itemId)
-        amount += offer.cost * row.qty
+        amount += offer.cost * row.qty * conversion(catalog.get(row.itemId),row.quantityUnit).factor
         days = Math.max(days,offer.leadDays)
       }
       f.supplier.disabled = rows.length > 0
@@ -233,7 +239,9 @@ export function procurement({data,entityId,items,orders,btn,esc,money,table,dial
     const selected = []
     for (const row of form.querySelectorAll('.proc-line')) {
       const qty = +row.querySelector('input').value
-      if (qty > 0) selected.push({itemId:+row.dataset.item,qty,quoteId:+row.querySelector('select').value || null})
+      const itemId=+row.dataset.item, i=catalog.get(itemId), quantityUnit=row.querySelector('.order-unit').value
+      row.querySelector('output').textContent=qty>0?qty*conversion(i,quantityUnit).factor+' '+i.unit:''
+      if (qty > 0) selected.push({itemId,qty,quantityUnit,quoteId:+row.querySelector('select').value || null})
     }
     return selected
   }

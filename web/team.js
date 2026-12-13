@@ -1,3 +1,5 @@
+import { bindUnits, conversion, unitOptions } from './units.js'
+
 const roles={buyer:'Buyer',requester:'Parts requester',receiver:'Receiver',bookkeeper:'Supplier billing',seller:'Cashier',approver:'Purchase approver',treasurer:'Payment approver'}
 export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,number,select,option,stats,labels,requests}) {
   const owner=actor.role==='owner'
@@ -63,7 +65,7 @@ export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,n
   }
   const hidden=(name,id)=>`<input type="hidden" name="${name}" value="${esc(id)}">`
   function open(type,id) {
-    let title='',hint='',fields='',submit='Save'
+    let title='',hint='',fields='',submit='Save',product
     if (type==='assign') {
       const people=staff.filter(u=>!u.disabled)
       if (!people.length) return dialog('Add staff first',action('invite','Add staff'))
@@ -87,7 +89,7 @@ export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,n
           <p>Needed ${s.selection.needed} · Offer valid through ${s.selection.validThrough} · ${esc(s.selection.reason)}</p>`:''}
         <p>Requested by ${esc(t.requester)} · Assigned to ${esc(t.reviewer)}</p>
         <p>${esc([s.project,s.date && 'Posting date '+s.date,s.promised && 'Promised '+s.promised].filter(Boolean).join(' · '))}</p>
-        ${table(['Item','Reference','#Units','#Amount'],s.lines.map(l=>[esc(l.sku+' · '+l.name),esc(l.ref || ''),l.qty,money(l.amount)]))}
+        ${table(['Item','Reference','#Units','#Amount'],s.lines.map(l=>[esc(l.sku+' · '+l.name)+(l.entered?'<small>'+esc(l.entered)+'</small>':''),esc(l.ref || ''),l.qty,money(l.amount)]))}
         ${t.outcome?'<p>'+esc(t.outcome+' by '+t.decidedBy+' · '+t.reason)+'</p>':''}`
       title=(t.type==='pay'?'Payment':'Purchase')+' request #'+id
       if (!canDecide && !cancel) return dialog(title,review)
@@ -117,12 +119,14 @@ export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,n
       submit=type==='reset'?'Reset passphrase':'Disable account'
     } else if (type==='order') {
       const i=data.items.find(i=>i.id===id)
+      product=i
       title='Purchase request'
-      hint=i.name+' · '+i.supplier+' · '+money(i.cost)+' each'
+      hint=i.name+' · '+i.supplier+' · '+money(i.cost)+' per '+i.unit
       fields=hidden('itemId',id)+number('qty','Units',1)+input('project','Project (optional)','',false)
       submit='Request approval'
     } else if (type==='receive' || type==='bill') {
       const o=data.orders.find(o=>o.id===id)
+      if (type==='receive' && !o.serialized) product=o
       title=type==='bill'?'Match bill':'Receive stock'
       hint=o.description+' · '+o.supplier+' · Order #'+id
       fields=hidden('orderId',id)+number('qty','Units',type==='bill'?o.unbilled:o.serialized?1:o.open)+
@@ -137,14 +141,27 @@ export function teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,n
       submit='Request approval'
     } else if (type==='sale') {
       const s=data.stock[id]
+      if (!s.serialized) product=s
       title='Cash sale'
-      hint=s.name+' · '+money(s.price)+' each · '+s.available+' available'
+      hint=s.name+' · '+money(s.price)+' per '+s.unit+' · '+s.available+' available'
       fields=['itemId','binId','lot','serial'].map(k=>hidden(k,s[k])).join('')+
         number('qty','Units',1)+input('party','Customer')+number('taxRate','Sales tax (%)',0,0,0.01)
       submit='Record sale'
     }
+    const units=product && (product.pack>1 || product.conversions)
+    if (units) fields+=select('quantityUnit','Quantity entered in',unitOptions(product,option))+'<output></output>'
     dialog(title,`<form data-type="${type}" data-team="true"><p>${esc(hint)}</p><div class="stack">${fields}</div>
       <p role="alert"></p><div class="actions">${btn('close','Cancel')}<button class="primary">${submit}</button></div></form>`)
+    if (units) {
+      const form=document.querySelector('dialog form'), f=form.elements
+      form.oninput=()=>{
+        const qty=+f.qty.value*conversion(product,f.quantityUnit.value).factor
+        form.querySelector('output').textContent=qty+' '+product.unit+(type==='receive'?' · '+product.open+' open':
+          ' · '+money(qty*(product.cost ?? product.price))+' before tax')
+      }
+      bindUnits(product,f.quantityUnit,f.qty,form.oninput)
+      form.oninput()
+    }
   }
   return {admin,work,open}
 }

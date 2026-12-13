@@ -1,9 +1,49 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { parseCatalog, catalogCommand } from './web/import.js'
+import { parseCatalog, catalogCommand, catalogRows } from './web/import.js'
+import { deflateRawSync, crc32 } from 'node:zlib'
+import { workbookParts } from './web/xlsx.js'
 
 const header = 'Item,SKU,Supplier,On hand,Reorder at,Target,Pack,Unit cost,Price'
 const row = 'Filter,001,Apex,3,5,10,1,8.05,12'
+
+test('Excel rows and CSV share unit settings, row diagnostics and leading zero checks',()=>{
+  const headers=header+',Additional units,Barcode'
+  const data=row+',Box=6; Case=24,000018'
+  const records=[{number:1,cells:headers.split(',')},{number:3,cells:data.split(',')}]
+  assert.deepEqual(catalogRows(records),parseCatalog(headers+'\n'+data))
+  assert.deepEqual([catalogRows(records)[0].sku,catalogRows(records)[0].barcode],['001','000018'])
+  assert.throws(()=>catalogRows([...records,{number:8,cells:data.split(',')}]),/Row 8 .*row 3/)
+  assert.throws(()=>parseCatalog(headers+'\n'+data.replace('Case=24','box=2')),/Row 2 .*different names/)
+})
+
+test('a compressed workbook part is bounded and checked before its XML is parsed',async()=>{
+  const name=Buffer.from('xl/workbook.xml')
+  const text='<workbook/>',deflated=deflateRawSync(text)
+  const local=Buffer.alloc(30),central=Buffer.alloc(46),end=Buffer.alloc(22)
+  local.writeUInt32LE(0x04034b50)
+  local.writeUInt16LE(8,8)
+  local.writeUInt32LE(crc32(text),14)
+  local.writeUInt32LE(deflated.length,18)
+  local.writeUInt32LE(text.length,22)
+  local.writeUInt16LE(name.length,26)
+  central.writeUInt32LE(0x02014b50)
+  local.copy(central,6,4,30)
+  end.writeUInt32LE(0x06054b50)
+  end.writeUInt16LE(1,8)
+  end.writeUInt16LE(1,10)
+  end.writeUInt32LE(central.length+name.length,12)
+  end.writeUInt32LE(local.length+name.length+deflated.length,16)
+  const open=()=>workbookParts(Uint8Array.from(Buffer.concat([local,name,deflated,central,name,end])).buffer)
+  assert.equal(await open()(name.toString()),text)
+  central.writeUInt32LE(0,16)
+  await assert.rejects(open()(name.toString()),/integrity/)
+  central.writeUInt32LE(2,24)
+  await assert.rejects(open()(name.toString()),/incomplete/)
+  central.writeUInt32LE(9000000,24)
+  assert.throws(open,/8 MiB/)
+  assert.throws(()=>workbookParts(new ArrayBuffer(10)),/incomplete/)
+})
 
 test('CSV accepts inventory exports, quoted text, optional units and exact cents', () => {
   const csv = '\ufeff' + header + ',Status,On order,Suggested\r\n' +

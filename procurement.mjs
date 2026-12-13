@@ -49,7 +49,7 @@ export function purchase(db, cmd, record) {
         ...original,person,postingDate:cmd.postingDate,terms:cmd.terms},undefined,selected.size > 1)
     })
   }
-  const item = db.prepare('SELECT supplier,cost FROM items WHERE entityId = ? AND id = ?')
+  const item = db.prepare('SELECT supplier FROM items WHERE entityId = ? AND id = ?')
   if (cmd.type === 'quote') {
     const itemId = integer(cmd.itemId, 'item')
     check(item.get(entityId, itemId), 'Unknown item for this company.')
@@ -64,6 +64,7 @@ export function purchase(db, cmd, record) {
   'Enter a valid promised date in YYYY-MM-DD format.')
   const offer = db.prepare('SELECT * FROM quotes WHERE entityId = ? AND itemId = ? AND id = ?')
   const link = db.prepare('INSERT INTO purchaseLines(purchaseId,orderId,quoteId) VALUES (?,?,?)')
+  const lineTotal=db.prepare('SELECT qty*cost AS amount FROM orders WHERE id=?')
   const seen = new Set()
   let purchaseId, supplier, total=0
   for (const line of lines) {
@@ -84,8 +85,9 @@ export function purchase(db, cmd, record) {
         .run(entityId, supplier, promised, created).lastInsertRowid
     }
     check(vendor.toLowerCase() === supplier.toLowerCase(), 'Use one supplier per purchase order.')
-    const orderId = record(db, { type: 'order', entityId, itemId, qty: line.qty, person, department, project, postingDate:cmd.postingDate }, quote)
-    total+=line.qty*(quote?.cost ?? product.cost)
+    const orderId = record(db, { type: 'order', entityId, itemId, qty: line.qty, quantityUnit:line.quantityUnit,
+      person, department, project, postingDate:cmd.postingDate }, quote)
+    total+=lineTotal.get(orderId).amount
     check(Number.isSafeInteger(total),'The order total is too large.')
     link.run(purchaseId, orderId, quote?.id ?? null)
   }
