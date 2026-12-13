@@ -32,11 +32,14 @@ export function configure(db, { entityId, enabled }) {
     .run(entityId, JSON.stringify(enabled), new Date().toISOString()).lastInsertRowid
 }
 
+export function isEnabled(db,entityId,key) {
+  const change = db.prepare('SELECT enabled FROM moduleChanges WHERE entityId=? ORDER BY id DESC LIMIT 1').get(entityId)
+  return !change || JSON.parse(change.enabled).includes(key)
+}
+
 export function checkEnabled(db, { entityId, type }) {
   const key = Object.keys(workflows).find(k => workflows[k].includes(type))
-  if (!key) return
-  const change = db.prepare('SELECT enabled FROM moduleChanges WHERE entityId=? ORDER BY id DESC LIMIT 1').get(entityId)
-  if (change && !JSON.parse(change.enabled).includes(key)) {
+  if (key && !isEnabled(db,entityId,key)) {
     throw Object.assign(new Error('This workflow is off. Enable it in Company setup first.'), { status: 400 })
   }
 }

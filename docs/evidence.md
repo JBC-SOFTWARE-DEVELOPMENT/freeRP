@@ -44,7 +44,9 @@ REA CLI 6.5.0 ran bounded browser scenarios with temporary headless Chromium pro
 | S19 | Access screen only | `ev_f18c442cfe5b00ed1e6b6f715cc845166ab54bacf1d55514565d305df52b4d06` |
 | S21 | Fields page returned 403 | `ev_d8d355359c2dc5a294d524d1aedbfdc4ccf73d500405887be27e34b2a92603e1` |
 
-## Local verification
+## Local verification of 0.1
+
+See [the release record](releases.md) for later checks, including permissions, backup drills and authenticated approvals.
 
 - Five Node tests exercise posting, validation, isolation and HTTP conflict protection. Run `npm test`.
 - Playwright Chromium exercised the sample purchase, partial receipt, price and quantity rejections, corrected bill, recorded payment, lot issue, cash sale, grouped report, CSV and JSON exports, and two empty-book companies. The 1440×940, 1024×768 and 390×844 inventory views had no page or table overflow. Expected HTTP 400 responses came from rejected invoices.

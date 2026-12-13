@@ -3,3 +3,5 @@
 *.zip
 node_modules/
 .env*
+setup-code.txt
+backups/

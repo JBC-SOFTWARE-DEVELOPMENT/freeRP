@@ -1,0 +1,224 @@
+import { createHash } from 'node:crypto'
+import { check, integer, text } from './validation.mjs'
+import { userList, deny } from './identity.mjs'
+import { day } from './finance.mjs'
+import { isEnabled } from './modules.mjs'
+import { post, state } from './ledger.mjs'
+
+const now = ()=>new Date().toISOString()
+const rule = (db,id)=>db.prepare('SELECT * FROM approvalRules WHERE entityId=? ORDER BY id DESC LIMIT 1').get(id)
+const approver = type=>type==='pay'?'treasurer':'approver'
+const allowed = {buyer:['order','purchase'],receiver:['receive'],bookkeeper:['bill','pay'],seller:['sale'],approver:[],treasurer:[]}
+
+function tasks(db,actor) {
+  return db.prepare(`SELECT a.id,a.entityId,a.department,a.summary,a.amount,a.created,a.assignee,a.requestedBy,
+      u.login AS requester,v.login AS reviewer,d.outcome,d.reason,d.documentId,d.created AS decided,w.login AS decidedBy,
+      json_extract(a.payload,'$.type') AS type
+    FROM approvals a JOIN users u ON u.id=a.requestedBy JOIN users v ON v.id=a.assignee
+    LEFT JOIN decisions d ON d.requestId=a.id LEFT JOIN users w ON w.id=d.actorId
+    WHERE ? OR (a.entityId=? AND (a.assignee=? OR a.requestedBy=?)) ORDER BY a.id DESC`)
+    .all(Number(actor.role==='owner'),actor.entityId,actor.id,actor.id)
+}
+
+function assignments(db,actor) {
+  return db.prepare(`SELECT a.id,a.entityId,a.assignee,a.title,a.due,a.created,u.login AS assigned,
+      t.outcome,t.note,t.created AS resolved,w.login AS resolvedBy FROM assignments a
+    JOIN users u ON u.id=a.assignee LEFT JOIN taskUpdates t ON t.taskId=a.id LEFT JOIN users w ON w.id=t.actor
+    WHERE ? OR (a.entityId=? AND a.assignee=?) ORDER BY a.due,a.id`)
+    .all(Number(actor.role==='owner'),actor.entityId,actor.id)
+}
+
+export function inbox(db,actor) {
+  const owner=Number(actor.role==='owner')
+  const a=db.prepare(`SELECT count(*) AS requests,count(d.requestId) AS decisions FROM approvals a
+    LEFT JOIN decisions d ON d.requestId=a.id WHERE ? OR (a.entityId=? AND (a.assignee=? OR a.requestedBy=?))`)
+    .get(owner,actor.entityId,actor.id,actor.id)
+  const b=db.prepare(`SELECT count(*) AS tasks,count(t.taskId) AS completed FROM assignments a
+    LEFT JOIN taskUpdates t ON t.taskId=a.id WHERE ? OR (a.entityId=? AND a.assignee=?)`).get(owner,actor.entityId,actor.id)
+  return [a.requests,a.decisions,b.tasks,b.completed].join('/')
+}
+
+export function workspace(db,actor,sample) {
+  if (actor.role==='owner') {
+    const data=state(db)
+    if (!sample) Object.assign(data,{users:userList(db),tasks:tasks(db,actor),assignments:assignments(db,actor),inbox:inbox(db,actor),
+      teamLog:db.prepare('SELECT * FROM teamLog ORDER BY id DESC').all(),
+      rules:db.prepare('SELECT * FROM approvalRules ORDER BY id').all()})
+    return data
+  }
+  if (sample) deny()
+  const {entityId,role,department}=actor
+  const data={company:db.prepare('SELECT name FROM entities WHERE id=?').get(entityId).name,tasks:tasks(db,actor),assignments:assignments(db,actor),inbox:inbox(db,actor)}
+  data.activity=db.prepare(`SELECT id,type,qty,postingDate,orderId,requestId FROM events WHERE entityId=?
+    AND operator=? ORDER BY id DESC LIMIT 50`).all(entityId,actor.login)
+  const workflow=role==='seller'?'sales':'purchasing'
+  if (!isEnabled(db,entityId,workflow)) return {...data,disabledWorkflow:workflow}
+  if (role==='buyer') data.items=db.prepare('SELECT id,sku,name,cost,supplier,unit FROM items WHERE entityId=? ORDER BY name').all(entityId)
+  if (role==='receiver' || role==='bookkeeper') {
+    const fields=role==='receiver'?'o.open,i.serialized':'o.unbilled,o.cost'
+    data.orders=db.prepare(`SELECT o.id,o.description,i.sku,e.party AS supplier,e.department,${fields}
+      FROM orderStatus o JOIN events e ON e.orderId=o.id AND e.type='order' JOIN items i ON i.id=o.itemId
+      WHERE o.entityId=? AND (?='' OR e.department=?) AND ${role==='receiver'?'o.open':'o.unbilled'}>0 ORDER BY o.id`)
+      .all(entityId,department,department)
+  }
+  if (role==='bookkeeper') data.bills=db.prepare(`SELECT b.id,b.ref,b.due,b.balance,e.party AS supplier,e.department
+    FROM billBalances b JOIN events e ON e.billId=b.id AND e.type='bill'
+    WHERE b.entityId=? AND (?='' OR e.department=?) AND b.balance>0 ORDER BY b.due`).all(entityId,department,department)
+  if (role==='receiver' || role==='seller') data.bins=db.prepare('SELECT id,warehouse,name FROM bins WHERE entityId=?').all(entityId)
+  if (role==='seller') data.stock=db.prepare(`SELECT l.itemId,l.binId,l.lot,l.serial,i.name,i.sku,i.price,
+      sum(l.qty)-coalesce(r.qty,0) AS available FROM layers l JOIN items i ON i.id=l.itemId
+      LEFT JOIN reservations r USING(itemId,binId,lot,serial)
+      WHERE i.entityId=? GROUP BY l.itemId,l.binId,l.lot,l.serial HAVING available>0`).all(entityId)
+  return data
+}
+
+function permitted(db,actor,cmd) {
+  if (actor.role==='owner') return cmd
+  if (cmd.entityId!==actor.entityId || !allowed[actor.role]?.includes(cmd.type)) deny()
+  if (cmd.department && actor.department && cmd.department!==actor.department) deny()
+  const safe={type:cmd.type,entityId:actor.entityId,department:actor.department || text(cmd.department ?? '','department',false)}
+  if (cmd.type==='receive' || cmd.type==='bill' || cmd.type==='pay') {
+    const pay=cmd.type==='pay'
+    const source=db.prepare(`SELECT department,project FROM events WHERE entityId=? AND
+      ${pay?"type='bill' AND billId=?":"type='order' AND orderId=?"}`)
+      .get(actor.entityId,integer(pay?cmd.billId:cmd.orderId,'document'))
+    if (!source || (actor.department && source.department!==actor.department)) deny()
+    Object.assign(safe,source)
+  }
+  const keys={order:['itemId','qty','project'],purchase:['lines','promised','project'],
+    receive:['orderId','qty','binId','lot','serial'],bill:['orderId','qty','ref','cost'],pay:['billId','amount'],
+    sale:['itemId','binId','lot','serial','qty','party','taxRate']}
+  for (const k of keys[cmd.type]) if (Object.hasOwn(cmd,k)) safe[k]=cmd[k]
+  return safe
+}
+
+function preview(db,cmd) {
+  // Use the actual posting validations and prices, then discard every simulated change.
+  db.exec('SAVEPOINT preview')
+  try {
+    const last=db.prepare('SELECT coalesce(max(id),0) AS id FROM events').get().id
+    post(db,cmd)
+    const rows=db.prepare(`SELECT e.party,e.qty,e.amount,i.sku,i.name,b.ref,e.department,e.project
+      FROM events e JOIN items i ON e.itemId=i.id LEFT JOIN bills b ON b.id=e.billId WHERE e.id>? ORDER BY e.id`).all(last)
+    const amount=rows.reduce((n,r)=>n+r.amount,0)
+    const summary=JSON.stringify({supplier:rows[0].party,project:rows[0].project,promised:cmd.promised,
+      date:cmd.postingDate,lines:rows.map(r=>({sku:r.sku,name:r.name,qty:r.qty,amount:r.amount,ref:r.ref}))})
+    return {amount,summary,department:rows[0].department}
+  } finally {db.exec('ROLLBACK TO preview; RELEASE preview')}
+}
+
+function request(db,actor,cmd) {
+  const {entityId,type}=cmd
+  if (type==='pay') {
+    const original=db.prepare("SELECT department,project FROM events WHERE entityId=? AND type='bill' AND billId=?")
+      .get(entityId,integer(cmd.billId,'bill'))
+    check(original,'Choose a bill from this company.')
+    Object.assign(cmd,original)
+  }
+  const {amount,summary,department}=preview(db,cmd)
+  const dest=db.prepare(`SELECT id FROM users WHERE NOT disabled AND id<>? AND
+    ((role=? AND entityId=? AND (department='' OR department=?)) OR role='owner')
+    ORDER BY role='owner',department='',id LIMIT 1`).get(actor.id,approver(type),entityId,department)
+  check(dest,'Add another eligible reviewer in Team before requesting approval.')
+  const id=db.prepare(`INSERT INTO approvals(entityId,department,requestedBy,assignee,payload,summary,amount,created)
+    VALUES (?,?,?,?,?,?,?,?)`).run(entityId,department,actor.id,dest.id,JSON.stringify(cmd),summary,amount,now()).lastInsertRowid
+  return {pending:true,id}
+}
+
+function decide(db,actor,cmd) {
+  const {entityId,outcome}=cmd
+  const row=db.prepare('SELECT * FROM approvals WHERE id=? AND entityId=?').get(integer(cmd.requestId,'request'),entityId)
+  if (!row || actor.role!=='owner' && actor.entityId!==entityId) deny()
+  check(['approved','rejected','cancelled'].includes(outcome),'Choose an approval decision.')
+  const payload=JSON.parse(row.payload)
+  if (outcome==='cancelled') {
+    if (actor.id!==row.requestedBy && actor.role!=='owner') deny()
+  } else if (actor.id===row.requestedBy || actor.id!==row.assignee ||
+      actor.role!=='owner' && (actor.role!==approver(payload.type) || actor.department && actor.department!==row.department)) deny()
+  check(!db.prepare('SELECT 1 FROM decisions WHERE requestId=?').get(row.id),'This request has already been decided.')
+  const reason=text(cmd.reason,'reason')
+  let documentId=null
+  if (outcome==='approved') {
+    check(db.prepare('SELECT id FROM users WHERE id=? AND NOT disabled').get(row.requestedBy),'Requester disabled. Cancel this request.')
+    const current=preview(db,payload)
+    check(current.summary===row.summary && current.amount===row.amount,'The requested details have changed. Cancel and resubmit.')
+    documentId=post(db,payload)
+  }
+  db.prepare('INSERT INTO decisions VALUES (?,?,?,?,?,?)').run(row.id,actor.id,outcome,reason,now(),documentId)
+  return {id:row.id,documentId}
+}
+
+function execute(db,actor,cmd,sample) {
+  const {type,entityId}=cmd
+  if (sample && (actor.role!=='owner' || ['rules','decision','assign','resolve'].includes(type))) deny()
+  if (type==='assign') {
+    if (actor.role!=='owner') deny()
+    const user=db.prepare('SELECT id FROM users WHERE id=? AND entityId=? AND NOT disabled')
+      .get(integer(cmd.assignee,'assignee'),integer(entityId,'company'))
+    check(user,'Choose an active staff member from this company.')
+    const id=db.prepare('INSERT INTO assignments(entityId,assignee,creator,title,due,created) VALUES(?,?,?,?,?,?)')
+      .run(entityId,user.id,actor.id,text(cmd.title,'task'),day(cmd.due),now()).lastInsertRowid
+    return {id}
+  }
+  if (type==='resolve') {
+    const r=db.prepare('SELECT * FROM assignments WHERE id=? AND entityId=?')
+      .get(integer(cmd.taskId,'task'),integer(entityId,'company'))
+    if (!r || actor.role!=='owner' && (r.assignee!==actor.id || entityId!==actor.entityId)) deny()
+    check(!db.prepare('SELECT 1 FROM taskUpdates WHERE taskId=?').get(r.id),'This task is already closed.')
+    db.prepare('INSERT INTO taskUpdates VALUES(?,?,?,?,?)')
+      .run(r.id,actor.id,actor.role==='owner'?'cancelled':'done',text(cmd.note,'note'),now())
+    return {id:r.id}
+  }
+  if (type==='decision') return decide(db,actor,cmd)
+  if (type==='rules') {
+    if (actor.role!=='owner') deny()
+    check(db.prepare('SELECT 1 FROM entities WHERE id=?').get(integer(entityId,'company')),'Choose a company.')
+    check(typeof cmd.purchases==='boolean' && typeof cmd.payments==='boolean','Choose approval rules.')
+    const id=db.prepare('INSERT INTO approvalRules(entityId,purchases,payments,actor,created) VALUES (?,?,?,?,?)')
+      .run(entityId,Number(cmd.purchases),Number(cmd.payments),actor.login,now()).lastInsertRowid
+    return {id}
+  }
+  const safe=permitted(db,actor,cmd)
+  if (['purchase','order','pay'].includes(type)) {
+    const rules=rule(db,integer(entityId,'company'))
+    if (actor.role!=='owner' || (type==='pay'?rules?.payments:rules?.purchases)) return request(db,actor,safe)
+  }
+  return {id:post(db,safe)}
+}
+
+export function revision(db,actor) {
+  const row=actor.role==='owner' ? db.prepare('SELECT token FROM revision').get() :
+    db.prepare('SELECT token FROM companyVersions WHERE entityId=?').get(actor.entityId)
+  return '"'+row.token+'"'
+}
+
+export function submit(db,actor,cmd,sample,headers) {
+  if (sample && actor.role!=='owner') deny()
+  check(cmd && typeof cmd==='object' && !Array.isArray(cmd) && typeof cmd.type==='string','Expected a transaction.')
+  const key=headers['idempotency-key']
+  check(typeof key==='string' && /^[a-zA-Z0-9_-]{16,96}$/.test(key),'Use a unique Idempotency-Key for this command.')
+  const fingerprint=createHash('sha256').update(JSON.stringify(cmd)).digest('hex')
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const previous=db.prepare('SELECT fingerprint,result FROM operations WHERE login=? AND requestKey=?').get(actor.login,key)
+    if (previous) {
+      if (previous.fingerprint!==fingerprint) deny('This retry key belongs to a different request.',409)
+      db.exec('COMMIT')
+      return JSON.parse(previous.result)
+    }
+    if (headers['if-match']!==revision(db,actor)) deny('Records changed. Reload and check your entry before posting again.',409)
+    const before=db.prepare('SELECT coalesce(max(id),0) AS id FROM events').get().id
+    const result=execute(db,actor,cmd,sample)
+    db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
+      .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
+    const company=cmd.type==='entity'?result.id:cmd.entityId
+    db.prepare(`INSERT INTO operations(login,requestKey,fingerprint,result,entityId,action,created)
+      VALUES (?,?,?,?,?,?,?)`).run(actor.login,key,fingerprint,JSON.stringify(result),company,cmd.type,now())
+    db.prepare('UPDATE companyVersions SET token=hex(randomblob(16)) WHERE entityId=?').run(company)
+    db.exec('UPDATE revision SET token=hex(randomblob(16)); COMMIT')
+    return result
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}

@@ -4,7 +4,7 @@ Each backup contains **all companies in both databases**, including sample recor
 
 ## Make a backup
 
-Select **Company setup → Back up now**. Wait for the folder path to appear. You can also run this command in the freeRP project folder.
+Sign in as owner and select **Company setup → Back up now**. Wait for the folder path to appear. You can also run this command in the freeRP project folder.
 
 ```sh
 node recovery.mjs backup
@@ -37,6 +37,8 @@ $env:PORT = "4321"
 node server.mjs
 ```
 
-Open [the recovered copy](http://127.0.0.1:4321/). Select the same company and compare item counts, open orders, bills and ledger balances with your records. Check the last recorded transaction. Any activity after the backup may need to be reentered. Stop the test server with Ctrl+C and close that PowerShell window.
+Open [the recovered copy](http://127.0.0.1:4321/). Backups from 0.7 include account names, salted passphrase hashes, permissions, approvals and assignments. The verifier checks account structure and approved amounts against posted events. Sessions and one-time setup files are excluded. Sign in with the owner passphrase valid at backup time. An older backup can restore previously disabled users or replaced passphrases. Check **Team** and disable or reset affected staff before allowing access. For copies without an owner, use the [first-run steps](../README.md#create-your-owner-account) with the new copy's data folder.
+
+Select the same company and compare item counts, open orders, bills and ledger balances with your records. Check the last recorded transaction, approval history and pending tasks. Any activity after the backup may need to be reentered. Stop the test server with Ctrl+C and close that PowerShell window.
 
 To keep using the restored data, stop the old server and set `FREERP_HOME` to the verified copy whenever you start freeRP. Keep the original folder until you have reconciled the records. Never start the server directly from a backup folder.

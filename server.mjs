@@ -3,7 +3,9 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { init, post, state } from './ledger.mjs'
+import { init } from './ledger.mjs'
+import { identity, deny } from './identity.mjs'
+import { submit, revision, workspace, inbox } from './team.mjs'
 import { seed } from './sample.mjs'
 import { backup, startupBackup } from './recovery.mjs'
 
@@ -19,9 +21,10 @@ if (!demo.prepare('SELECT 1 FROM entities LIMIT 1').get()) seed(demo)
 demo.exec('COMMIT')
 
 const files = new Map([['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css'],
+  ['/team.js','text/javascript'], ['/access.js','text/javascript'],
   ['/statements.js','text/javascript'], ['/finance.js','text/javascript'],
   ['/sales.js','text/javascript'], ['/import.js','text/javascript'], ['/procurement.js','text/javascript'], ['/procurement.css','text/css']])
-const revision = db => '"' + db.prepare('SELECT token FROM revision').get().token + '"'
+const auth = identity(books,dir)
 
 const server = createServer(async (req, res) => {
   const host = '127.0.0.1:' + server.address().port
@@ -44,15 +47,20 @@ const server = createServer(async (req, res) => {
     }
     if (req.url === '/favicon.ico') return res.writeHead(204).end()
     if (req.headers['x-freerp'] !== '1') return send(403, 'Missing X-freeRP header.')
+    const login=req.url==='/api/v1/session'
+    if (login && req.method==='GET') return send(200,auth.status(req))
+    if (req.url==='/api/v1/inbox' && req.method==='GET') return send(200,inbox(books,auth.requireActor(req,false)))
     if (req.url === '/api/v1/backup' && req.method === 'POST') {
+      if (auth.requireActor(req).role!=='owner') deny()
       return send(201, { folder: await backup(dir) })
     }
     const db = req.url === '/api/v1/sample' ? demo : req.url === '/api/v1/books' ? books : null
-    if (!db) return send(404, 'Unknown route.')
+    if (!db && !login) return send(404, 'Unknown route.')
     if (req.method === 'GET') {
+      const actor=auth.requireActor(req)
       db.exec('BEGIN')
-      const data = state(db)
-      res.setHeader('ETag', revision(db))
+      const data = workspace(db,actor,db===demo)
+      res.setHeader('ETag', revision(db,actor))
       db.exec('COMMIT')
       return send(200, data)
     }
@@ -66,18 +74,16 @@ const server = createServer(async (req, res) => {
     }
     let command
     try { command = JSON.parse(body) } catch { return send(400, 'Invalid JSON.') }
-    db.exec('BEGIN IMMEDIATE')
-    if (req.headers['if-match'] !== revision(db)) {
-      db.exec('ROLLBACK')
-      return send(409, 'The records changed. Reload before posting again.')
+    if (login) {
+      if (!command || typeof command.type!=='string') return send(400,'Expected a sign-in action.')
+      return send(200,await auth.auth(req,res,command))
     }
-    const id = post(db, command)
-    db.exec('COMMIT')
-    return send(201, { id })
+    const actor=auth.requireActor(req)
+    return send(201,submit(db,actor,command,db===demo,req.headers))
   } catch (error) {
     if (books.isTransaction) books.exec('ROLLBACK')
     if (demo.isTransaction) demo.exec('ROLLBACK')
-    if (error.status === 400) return send(400, error.message)
+    if ([400,401,403,409,429].includes(error.status)) return send(error.status, error.message)
     console.error(error.code || error.name)
     send(500, 'Database or server error. Reload to verify the last entry.')
   }

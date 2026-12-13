@@ -106,6 +106,23 @@ input[type=checkbox] { min-height:auto; accent-color:var(--violet) }
 form .actions { justify-content:flex-end; margin-top:20px }
 [role=alert] { color:#ab241d }
 #notice:not(:empty) { position:fixed; z-index:3; bottom:24px; right:24px; background:#201c30; color:white; border-radius:8px; padding:12px 20px }
+.gate aside,.staff aside { display:none }
+.gate main { margin:clamp(28px,8vh,98px) auto; max-width:540px; padding:20px }
+.gate .brand { justify-content:center }
+.gate h1 { font-size:28px; width:auto }
+.gate section { padding:clamp(20px,5vw,32px) }
+.gate main>p { color:var(--muted); font-size:14px; text-align:center }
+.gate form,.stack { display:grid; gap:14px; margin-top:18px }
+.gate label,.stack label { display:grid; gap:6px; min-width:0 }
+.gate input,.stack input,.stack select { font-size:16px; width:100%; min-height:42px }
+.stack fieldset label { display:flex }
+.stack fieldset input { width:18px; min-height:auto }
+.gate button { min-height:44px }
+.gate [role=alert]:empty { display:none }
+.staff main { max-width:1140px; margin:auto }
+.staff header h1 { overflow-wrap:anywhere }
+.temporary { display:block; width:100%; margin:10px 0; font-family:monospace }
+footer button { white-space:normal; overflow-wrap:anywhere }
 @media(max-width:1150px) {
   body { font-size:15px }
   th,td { padding-inline:9px }

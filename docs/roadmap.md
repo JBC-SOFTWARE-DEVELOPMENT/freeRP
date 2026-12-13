@@ -4,9 +4,9 @@ Proposed sequence for a parts distributor or service shop, starting from 0.1.0. 
 
 ## Current progress
 
-See [local releases](releases.md) for the tested 0.2 through 0.6 workflows. Requisitions, printable requests for supplier quotes, native Excel import and authenticated approvals remain open. The next milestone is shared use. The 0.6 example has automated and browser checks. External bookkeeper validation, local tax rules, formal cash flow classifications and real pilot results remain outstanding. Sales uses one SKU per quote, one location per reservation and one invoice per shipment. Multi-line sales, splitting reservations across bins and retail checkout hardware are still open. All releases must meet the [six project principles](../AGENTS.md).
+See [local releases](releases.md) for the tested 0.2 through 0.7 workflows. Local sign-in, staff workspaces and approval controls now run with fictional records. The next steps are to close workflow gaps and prepare a repeatable 1.0 pilot rehearsal. Requisitions, printable requests for supplier quotes, native Excel import, multiple unit conversions and scanner hardware validation remain open. External bookkeeper validation, local tax rules, formal cash flow classifications and real pilot results remain outstanding. Sales uses one SKU per quote, one location per reservation and one invoice per shipment. Multi-line sales, splitting reservations across bins and retail checkout hardware are still open. All releases must meet the [six project principles](../AGENTS.md).
 
-One local operator can reorder, receive by lot, match a supplier bill, record installments, sell for cash and issue materials to a job. Journal entries and stock history share the same transaction. Reports group by company, project, department or person. The sample database is separate. See [verified scope](evidence.md) and [workflow research](strengths.md).
+An owner can reorder, receive by lot, match a supplier bill, record installments, sell for cash and issue materials to a job. Staff can share selected duties on the same trusted computer. Journal entries and stock history share the same transaction. Reports group by company, project, department, person tag or signed-in user. The sample database is separate. See [verified scope](evidence.md) and [workflow research](strengths.md).
 
 ## First release track
 
@@ -26,7 +26,7 @@ The local repository has an MIT license, source tags, contributor and security g
 
 1. Confirm name and license, review source and sample data for private information and third-party rights, and create a clean versioned baseline.
 2. Add automated test runs, contributor guidance, a security reporting process, release notes, versioned upgrade instructions and a reproducible source archive.
-3. Verify installation from a clean checkout. Label the release as a single-operator preview for test data. Publish only after owner approval.
+3. Verify installation from a clean checkout. Label the release as a local preview for test data. Publish only after owner approval.
 
 ## Later modules, driven by pilot demand
 

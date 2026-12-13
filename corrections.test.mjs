@@ -134,6 +134,8 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
   const expected = read()
   // Recreate the 0.1 schema around the same posted documents.
   db.exec(`
+    DROP TRIGGER companyVersion; DROP TABLE companyVersions;
+    DROP TABLE decisions; DROP TABLE operations; DROP TABLE approvalRules; DROP TABLE teamLog;
     DROP VIEW activeStatements; DROP TABLE cleared; DROP TABLE statements;
     DROP TABLE periods; DROP TABLE accounts; DROP TABLE budgets;
     DROP VIEW billBalances; ALTER TABLE bills DROP COLUMN due;
@@ -142,6 +144,8 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
     DROP VIEW layers; DROP TABLE moves; DROP TRIGGER defaultBin; DROP TABLE bins;
     DROP INDEX itemCodes; ALTER TABLE items DROP COLUMN barcode;
     ALTER TABLE items DROP COLUMN costing; ALTER TABLE items DROP COLUMN serialized;
+    ALTER TABLE events DROP COLUMN requestId; ALTER TABLE events DROP COLUMN operator;
+    DROP TABLE taskUpdates; DROP TABLE assignments; DROP TABLE approvals; DROP TABLE users;
     DROP INDEX eventSource; DROP INDEX orderBills;
     ALTER TABLE events DROP COLUMN sourceId;
     ALTER TABLE events DROP COLUMN reason;

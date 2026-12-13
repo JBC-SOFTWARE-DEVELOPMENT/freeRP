@@ -1,3 +1,5 @@
+import { teamDesk } from './team.js'
+import { auth, signIn, changeFields, touch } from './access.js'
 import { financeDesk, financeLabels, journalLines } from './finance.js'
 import { salesDesk, salesLabels } from './sales.js'
 import { procurement } from './procurement.js'
@@ -7,11 +9,12 @@ const $ = selector => document.querySelector(selector)
 const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
 const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', jobs: 'Jobs', contacts:'Contacts',
-  statements:'Statements', warehouse:'Warehouse', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
-const labels = { ...financeLabels,close:'Period close', ...salesLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
+  team:'Team', statements:'Statements', warehouse:'Warehouse', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
+const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
 const paths = {
+  team:'M9 11a4 4 0 1 1 0-8 4 4 0 1 1 0 8 M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2 M16 4a4 4 0 0 1 0 7 M18 14a5 5 0 0 1 4 5v2',
   statements:'M3 21H21 M3 8L12 3L21 8H3 M5 11V18 M12 11V18 M19 11V18',
   warehouse:'M2 21V8L12 3L22 8V21H2 M6 21V11H18V21 M6 16H18 M12 16V21',
   contacts: 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2Z',
@@ -47,7 +50,7 @@ const option = (value, label, selected) => `<option value="${esc(value)}" ${sele
 let mode = localStorage.getItem('mode') === 'books' ? 'books' : 'sample'
 let entityId = Number(localStorage.getItem('company-' + mode))
 let page = 'inventory', filter = 'All items', query = '', group = 'account', all = false
-let data, version, items, orders, bills, events, csv, timer, books, buying, selling, lineNumbers, directory
+let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, lineNumbers, directory
 const item = id => data.items.find(i => i.id === id)
 const order = id => orders.find(o => o.id === id)
 const company = id => data.entities.find(c => c.id === id)?.name
@@ -60,10 +63,13 @@ const available = key => !Object.hasOwn(modules,key) || enabled.includes(key)
 async function load() {
   try {
     const response = await fetch(endpoint(), { headers })
+    if (response.status===401) return location.reload()
     if (!response.ok) throw Error()
+    touch()
+    $('#updates')?.remove()
     data = await response.json()
     version = response.headers.get('ETag')
-    if (!company(entityId)) entityId = data.entities[0]?.id
+    if (actor.role==='owner' && !company(entityId)) entityId = data.entities[0]?.id
     render()
   } catch (e) {
     console.error(e)
@@ -73,6 +79,14 @@ async function load() {
 }
 
 function render() {
+  team=mode==='books' ? teamDesk({actor,data,entityId,table,btn,dialog,esc,money,input,number,select,option,stats,labels}) : null
+  if (actor.role!=='owner') {
+    document.body.className='staff'
+    document.title='My work · freeRP'
+    main.innerHTML=team.work()
+    return
+  }
+  if (page==='team' && !team) page='inventory'
   const scoped = r => r.entityId === entityId
   items = data.items.filter(scoped)
   orders = data.orders.filter(scoped).reverse()
@@ -99,23 +113,26 @@ function render() {
     history.replaceState(null,'','#inventory')
   }
   const open = orders.filter(o => o.open).length
+  const pending = data.tasks?.filter(t=>!t.outcome && t.entityId===entityId && t.assignee===actor.id).length
   const nav = key => !available(key === 'bills' ? 'purchasing' : key) ? '' : `<a href="#${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key)}${pages[key]}
-    ${key === 'purchasing' && open ? '<span>' + open + '</span>' : ''}</a>`
+    ${key==='team' && pending ? '<span>'+pending+'</span>' : key === 'purchasing' && open ? '<span>' + open + '</span>' : ''}</a>`
   $('aside').innerHTML = `<div class="brand">${icon('logo')}freeRP</div>
     <div class="company">${icon('company')}<select aria-label="Company" id="company">
     ${data.entities.map(c => option(c.id,c.name,c.id === entityId)).join('')}
     ${option('new','+ New company')}${option('switch',mode === 'sample' ? 'Open my books' : 'Try sample data')}
     </select>${icon('down')}</div>
     <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','jobs','contacts'].map(nav).join('')}
-    <h2>Finance</h2>${['bills','ledger','reports','statements'].map(nav).join('')}</nav>
+    <h2>Finance</h2>${['bills','ledger','reports','statements'].map(nav).join('')}
+    ${team?nav('team'):''}</nav>
     <footer>${entityId ? btn('setup',icon('company') + 'Company setup') : ''}
     ${btn('download',icon('download') + 'Download data')}
+    ${btn('password','Change passphrase')}${btn('logout','Sign out · '+esc(actor.login))}
     <div><i></i>Local database${mode === 'sample' ? ' · Sample' : ''}</div></footer>`
   document.title = pages[page] + ' · freeRP'
   const actions = { inventory:['item','New item'], contacts:['contact','New contact'], sales:['sale','New sale'], jobs:['issue','Issue parts'], bills:['bill','New bill'] }
   const action = page === 'warehouse' ? ['bin','New bin'] : actions[page]
   main.innerHTML = `<header>${btn('menu', icon('menu') + '<span class="sr">Menu</span>')}
-    <h1>${pages[page]}</h1>${entityId ? btn('csv',icon('download') + 'Export CSV') +
+    <h1>${pages[page]}</h1>${entityId && page!=='team' ? btn('csv',icon('download') + 'Export CSV') +
       (page === 'inventory' ? btn('import','Import CSV') : '') +
       (action ? btn(action[0],icon('plus') + action[1],'','primary') : '') : ''}</header>
     <div id="body"></div>`
@@ -125,6 +142,7 @@ function render() {
     return
   }
   if (page === 'inventory') inventory()
+  else if (page==='team') $('#body').innerHTML=team.admin()
   else if (page === 'warehouse') warehouse()
   else if (page === 'statements') {
     books=financeDesk({data,entityId,events,labels,enabled:available('finance'),btn,table,esc,option,dialog,
@@ -306,11 +324,12 @@ function transactionRows() {
       b.voided ? 'Reversed' : b.paid ? 'Paid' : b.balance<b.cost*b.qty?'Part paid':'Matched',b.voided || b.paid ? '' : btn('pay','Record payment',b.id)])
     empty = 'Receive items in Purchasing, then match a supplier bill.'
   } else if (page === 'ledger') {
-    names = ['Entry','Date','Source','Account','#Debit','#Credit','Project','Department','Person','Reason']
+    names = ['Entry','Date','Source','Account','#Debit','#Credit','Project','Department','Person tag','Reason','Signed in as','Approval']
     rows = data.lines.filter(l => entries.has(l.eventId)).reverse().map(l => {
       const e = entries.get(l.eventId)
       return [e.id,e.postingDate,eventName(e) + (e.itemId?' · '+item(e.itemId).sku:'') + (e.orderId ? ' · ' + po(e.orderId) : '') +
-        (e.billId ? ' · ' + bills.find(b => b.id === e.billId).ref : ''),l.account,money(l.debit),money(l.credit),e.project,e.department,e.person,e.reason]
+        (e.billId ? ' · ' + bills.find(b => b.id === e.billId).ref : ''),l.account,money(l.debit),money(l.credit),
+        e.project,e.department,e.person,e.reason,e.operator || 'Unverified',e.requestId ?? '']
     })
   } else {
     const jobs = page === 'jobs'
@@ -333,7 +352,7 @@ function transactionRows() {
 }
 
 function reports() {
-  const groups = {account:'Account',entityId:'Company',department:'Department',project:'Project',person:'Person'}
+  const groups = {account:'Account',entityId:'Company',department:'Department',project:'Project',person:'Person tag',operator:'Signed in as'}
   const entries = new Map((all ? data.events : events).map(e => [e.id,e]))
   const lines = data.lines.filter(l => entries.has(l.eventId))
   const totals = new Map()
@@ -350,7 +369,7 @@ function reports() {
   const byGroup = group !== 'account'
   const names = [...(byGroup ? [groups[group]] : []),'Account','#Debit','#Credit','#Net debit']
   const rows = [...totals.values()].sort((a,b) => a.key.localeCompare(b.key) || a.account.localeCompare(b.account))
-  const values = r => [...(byGroup ? [r.key || 'Unassigned'] : []), r.account]
+  const values = r => [...(byGroup ? [r.key || (group==='operator'?'Unverified':'Unassigned')] : []), r.account]
   const amounts = r => [r.debit,r.credit,r.debit-r.credit]
   csv = [names.map(n => n.replace(/^#/,'')), ...rows.map(r => [...values(r),...amounts(r).map(v => v/100)])]
   const balance = account => sum(lines,l => l.account === account ? l.debit-l.credit : 0)
@@ -367,7 +386,7 @@ function dialog(title,content) {
   modal.innerHTML = `<header><h2 id="dialog-title">${esc(title)}</h2>
     ${btn('close',icon('close') + '<span class="sr">Close</span>')}</header>${content}`
   const posting = modal.querySelector('form[data-type]')
-  if (posting && ['item','sale','issue','receive','bill','pay','transfer','count','reverse','return','order','ship',
+  if (posting && !posting.dataset.team && ['item','sale','issue','receive','bill','pay','transfer','count','reverse','return','order','ship',
     'invoice','credit','collect','refund','undoCash','unship','proc-match','proc-purchase','reserve','estimate','lead'].includes(posting.dataset.type)) {
     const day = new Date().toISOString().slice(0,10)
     posting.querySelector('[role=alert]').insertAdjacentHTML('beforebegin',
@@ -431,6 +450,8 @@ function trace(id) {
   if (e.type==='sale') actions += btn('receipt','Cash receipt',id)
   dialog(labels[e.type] + ' · Entry ' + id,`<p>${i ? esc(i.name)+' · '+esc(i.sku)+' · ' : ''}Posted ${e.postingDate}</p><p>Recorded ${new Date(e.created).toLocaleString()}</p>
     <p>${esc(refs.filter(Boolean).join(' · '))}</p>
+    <p>${e.operator?'Signed in as '+esc(e.operator):'No verified operator · earlier or sample entry'}
+      ${e.requestId?btn('team-review','Approval #'+e.requestId,e.requestId):''}</p>
     ${e.reason ? '<p><b>Reason</b> ' + esc(e.reason) + '</p>' : ''}
     ${i ? stats([['Before',stock],['Change',e.movement],['After',stock+e.movement],['Value',money(e.amount)]]) : ''}
     ${o ? `<p>${po(o.id)} now · ${o.open} open · ${o.received} received · ${o.unbilled} unbilled · ${o.cancelled} cancelled · ${o.returned} returned</p>` : ''}
@@ -718,11 +739,13 @@ modal.onsubmit = async event => {
   else for (const [key,value] of fields) {
     if (['cost','price','freight','amount','taxRate','ending'].includes(key)) command[key] = Math.round(Number(value)*100)
     else if (key==='place') Object.assign(command,selling.place(value))
-    else if (['binId','toBinId','statementId'].includes(key)) command[key] = Number(value)
+    else if (['binId','toBinId','statementId','assignee','taskId'].includes(key)) command[key] = Number(value)
     else if (key === 'serialized') command.serialized = value === 'yes'
     else if (['qty','min','target','pack','leadDays','terms','itemId','orderId','billId','eventId'].includes(key)) command[key] = Number(value)
     else command[key] = value
   }
+  if (command.type==='rules') Object.assign(command,{purchases:fields.has('purchases'),payments:fields.has('payments')})
+  if (fields.has('requestId')) command.requestId=Number(fields.get('requestId'))
   if (fields.has('postingDate')) command.postingDate=fields.get('postingDate')
   if (command.type==='journal' || command.type==='opening') command.lines=journalLines(form)
   if (command.type==='reconcile') command.eventIds=fields.getAll('cleared').map(Number)
@@ -732,8 +755,26 @@ modal.onsubmit = async event => {
   if (submit.disabled) return
   submit.disabled = true
   try {
-    const res = await fetch(endpoint(), { method:'POST', headers:{...headers,'Content-Type':'application/json','If-Match':version},
-      body:JSON.stringify(command) })
+    if (['invite','disable','reset','password'].includes(command.type)) {
+      if (command.type==='password' && command.confirm!==command.password) throw Error('Passphrases must match.')
+      delete command.confirm
+      const result=await auth(headers,command)
+      if (command.type==='password') return
+      modal.close()
+      await load()
+      if (result.temporary) dialog('Temporary passphrase',`<p>Give this to ${esc(command.login)} privately. They must replace it at first sign-in. It is shown once.</p>
+        <label>Temporary passphrase<input class="temporary" readonly value="${esc(result.temporary)}"></label>
+        <div class="actions">${btn('close','Done','','primary')}</div>`)
+      return
+    }
+    const body=JSON.stringify(command)
+    if (form.previousBody!==body) {
+      form.previousBody=body
+      form.retryKey=crypto.randomUUID()
+    }
+    const res = await fetch(endpoint(), { method:'POST', headers:{...headers,'Content-Type':'application/json','If-Match':version,
+      'Idempotency-Key':form.retryKey},body })
+    if (res.status===401) return location.reload()
     const result = await res.json()
     if (!res.ok) {
       form.querySelector('[role=alert]').textContent = result
@@ -748,10 +789,10 @@ modal.onsubmit = async event => {
     query = ''
     await load()
     clearTimeout(timer)
-    $('#notice').textContent = command.type === 'entity' ? 'Company created' : labels[command.type] + ' recorded'
+    $('#notice').textContent = result.pending?'Approval requested':command.type === 'entity' ? 'Company created' : labels[command.type] + ' recorded'
     timer = setTimeout(() => $('#notice').textContent = '',3000)
-  } catch {
-    form.querySelector('[role=alert]').textContent = 'Connection interrupted. Reload to verify before retrying.'
+  } catch (error) {
+    form.querySelector('[role=alert]').textContent = error instanceof TypeError ? 'Connection interrupted. Check your records before retrying.' : error.message
   } finally {
     submit.disabled = false
   }
@@ -797,6 +838,10 @@ document.onclick = event => {
   else if (action === 'close') modal.close()
   else if (action === 'reload') location.reload()
   else if (action === 'switch') switchMode()
+  else if (action==='logout') auth(headers,{type:'logout'}).catch(()=>location.reload())
+  else if (action==='password') dialog('Change passphrase',`<form data-type="password"><div class="stack">${changeFields()}</div>
+    <p role="alert"></p><div class="actions">${btn('close','Cancel')}<button class="primary">Save passphrase</button></div></form>`)
+  else if (action.startsWith('team-')) team.open(action.slice(5),id)
   else if (action === 'setup') setupCompany()
   else if (action === 'import') importCatalog({dialog,items,esc,table,btn})
   else if (action.startsWith('fin-')) books.open(action.slice(4),id)
@@ -851,6 +896,30 @@ document.onchange = event => {
   if (id === 'group') { group = value; reports() }
   if (id === 'all') { all = checked; reports() }
 }
-navigate()
-load()
+try {
+  actor=await signIn(headers,icon('logo'))
+  if (actor) {
+    if (actor.role!=='owner') {
+      mode='books'
+      entityId=actor.entityId
+    }
+    navigate()
+    await load()
+    async function checkUpdates() {
+      if (document.hidden) return
+      try {
+        const res=await fetch('/api/v1/inbox',{headers})
+        if (res.status===401 || res.status===403) return location.reload()
+        if (!res.ok || !data?.inbox) return
+        const current=await res.json()
+        if (current!==data.inbox && !$('#updates')) main.insertAdjacentHTML('afterbegin',
+          `<section id="updates" role="status">Tasks or approvals changed. ${btn('reload','Refresh records')}</section>`)
+      } catch { /* The next poll retries when the local server is available. */ }
+    }
+    setInterval(checkUpdates,15000)
+    document.addEventListener('visibilitychange',checkUpdates)
+  }
+} catch {
+  main.innerHTML='<h1>Unable to sign in</h1><p>Check that the local server is running.</p>'+btn('reload','Reload')
+}
 

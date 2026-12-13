@@ -1,5 +1,17 @@
 # Local preview releases
 
+## 0.7.0 · Teams and approvals
+
+Back up before upgrading. [Create the owner account](../README.md#create-your-owner-account) on the trusted computer and [rehearse a staff purchase](../README.md#try-a-purchase-with-staff). Client integrations now need a session, a session header and a unique retry key. Review the [local API](../README.md#local-api-v1). Existing entries keep their dates, person tags and IDs. No prior user is assumed. The journal and its CSV distinguish a person tag from the signed-in operator. The owner can group reports by either.
+
+REA inspected [Microsoft's purchase approval walkthrough](https://learn.microsoft.com/en-us/dynamics365/business-central/walkthrough-setting-up-and-using-a-purchase-approval-workflow). It describes separate requester and approver actions and a note. Evidence `ev_18f9d5fb04484cc45f7af7691b4a363cd32441646f31b57c68e39ef346ad0ab1`. freeRP independently uses local roles, a saved summary, a second price and availability check, a decision reason, and a separate payment approver. The test used public documentation. No vendor system was accessed with credentials.
+
+On fictional data, four Chromium profiles exercised owner setup, staff invitations, passphrase changes, task notification and completion. A five-unit request stayed pending while purchasing was disabled. Restoring purchasing allowed approval. A receiver recorded two units at 390 pixels wide. Both journal rows named the receiver in the CSV, and the account appeared in grouped reports. Disabling that account ended access. REA separately observed the sign-in gate without any company records in a fresh browser. Evidence `ev_b04d53bc3d8ea96dc3cbe19f1348e21fb93323733aef16a338c03b9fa135f914`.
+
+46 automated checks cover the ledger and API, including company and department boundaries, separate payment approval, stale edits and two simultaneous requests for the last unit. Only one sale posted. An exact retry returned the existing result. Seven earlier browser exercises passed behind sign-in. Disposable upgrades from 0.1 through 0.6 preserved entries, journal lines, stock, prior posting dates and locks. Restoring a populated 0.7 copy preserved four accounts, a disabled user, tasks, approvals and posted activity. A missing payment decision failed backup validation.
+
+Use fictional data only. No network deployment, independent security assessment, bookkeeper acceptance or large-scale load test has taken place. The owner can change review settings and access all companies. The owner passphrase cannot be reset in this version. See [security guidance](../SECURITY.md) and [recovery](recovery.md).
+
 ## 0.6.0 · Finance and period close
 
 Try [the bookkeeping walkthrough](../README.md#check-a-month-of-books). Each existing event keeps its ID and recording timestamp. Its timestamp supplies its initial UTC posting date. Legacy supplier bills default to due on their original date. Historical tax starts at zero. Review the [recovery instructions](recovery.md) before upgrading. Companies with an explicit list of modules must turn on bookkeeping to post manual entries. Statements remain readable.

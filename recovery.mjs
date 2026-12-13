@@ -8,6 +8,7 @@ import { schemaVersion } from './ledger.mjs'
 import { verifyStock } from './warehouse.mjs'
 import { verifySales } from './sales.mjs'
 import { verifyFinance } from './finance.mjs'
+import { verifyTeam } from './identity.mjs'
 
 const files = ['books.sqlite', 'sample.sqlite']
 const incomplete = '.restore-in-progress'
@@ -30,6 +31,7 @@ function inspect(path, full) {
     if (full && version >= 4) verifyStock(db)
     if (full && version >= 5) verifySales(db)
     if (full && version >= 6) verifyFinance(db)
+    if (full && version >= 7) verifyTeam(db)
     return version
   } finally {
     db.close()

@@ -2,9 +2,9 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.6.0 · Single-operator preview · [MIT license](LICENSE)**
+**0.7.0 · Local team preview · [MIT license](LICENSE)**
 
-All features are free, with no seat fees or license limits. Shared accounts and permissions are still in development. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
+All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
 ## Run it
 
@@ -15,6 +15,12 @@ node server.mjs
 ```
 
 Open [freeRP on this computer](http://127.0.0.1:4317/). Stop the server with Ctrl+C. Run `node --test` to check the ledger and API. The optional `PORT` and `FREERP_HOME` environment variables change the port and database folder.
+
+### Create your owner account
+
+On the first visit, including an upgrade from an earlier preview, open `setup-code.txt` inside your data folder. On Windows, enter `%USERPROFILE%\.freerp` in File Explorer to open the default folder. Copy the code into **Create owner account**, choose a username and enter a private passphrase of 15 to 256 characters twice. Keep the passphrase safe. This preview has no forgotten-owner reset. freeRP removes the code file after setup. Never send the code to anyone.
+
+The owner controls all companies and the sample. Use fictional records on a trusted computer. Keep the server local.
 
 ## Try one transaction
 
@@ -78,17 +84,30 @@ For a partially or fully paid supplier invoice reverse all payments first, then 
 
 Open **Company setup** to choose purchasing, warehouse controls, sales, jobs and bookkeeping. Turning a workflow off blocks new work and keeps history, reports and corrections. Re-enable it to finish outstanding orders.
 
+## Try a purchase with staff
+
+1. As the owner, use the company menu to **Open my books**. Create a fictional company, add an item and open **Team → Add staff**. Give separate usernames to a Buyer, Purchase approver and Receiver. Use the same department spelling for all three. Blank gives access across departments within the selected company.
+2. Give each person their temporary passphrase privately. It appears once. Each person must replace it before seeing records. Test with separate browser profiles on this computer or sign out between roles. Tabs in the same profile share a login.
+3. As Buyer, request five units. As Purchase approver, refresh the request list, check the supplier and total, open the request, choose **Approve and post** and enter a reason. Only then can the Receiver record a delivery. Receive two and check that three stay open. As owner, open the item history to see the signed-in receiver and follow the order to the approval.
+4. Add **Supplier billing** and **Payment approver** users. Match a bill for the two units and request payment. The payment approver reviews it separately. Approval records the payment locally. No money moves. **Cashier** can record a cash sale against available stock.
+
+**Who reviews requests?** Staff purchases and supplier payments always require a different person. The first eligible reviewer in the department takes priority, followed by a company-wide reviewer, then the owner. To require review of the owner's own orders or payments, add the relevant reviewer and select **Team → Approval rules**. A requester cannot approve their own request. A change to the reviewed details requires cancellation and a fresh request. Turning off purchasing pauses approvals. Rejection, cancellation and history stay available.
+
+The owner can assign a dated task, reset a staff passphrase or disable an account. Disabling ends the account's sessions. Cancel and resubmit any requests left with a disabled reviewer. A visible tab checks for task and approval changes every 15 seconds. Choose **Refresh records** to see them. Staff have one role and company per username. Department limits apply to purchasing documents. Catalog and stock availability are shared within the company for roles that need them. Earlier records retain their original tags without assigning a verified operator.
+
 ## Data and operating limits
 
-- The default folder is `.freerp` under your home directory. `sample.sqlite` and `books.sqlite` are separate. Keep the directory private. The server listens on IPv4 loopback. Anyone with local access can read or modify the records. There are no logins, permissions or database encryption. Do not expose the port to a network.
+- The default folder is `.freerp` under your home directory. `sample.sqlite` and `books.sqlite` are separate. Keep the directory private. The server listens on IPv4 loopback. Application permissions cannot protect unencrypted files from someone with filesystem access. Do not expose the port to a network.
 - **Download data** exports all companies in the selected database as JSON. **Export CSV** exports the current view. **Purchasing → Download draft** groups replenishment suggestions by supplier. For a restorable snapshot choose **Company setup → Back up now**. Read the [backup and upgrade guide](docs/recovery.md) before upgrading.
 - Reorder when unreserved stock plus outstanding units falls below the minimum. Round the gap to target up to a full pack. All stock moves in whole units. Opening stock uses the unnamed lot. Every sale or job issue checks availability in its selected lot.
 - The journal uses integer USD cents, cash sales, exact invoice matching and partial or full bill-line payments. Each command posts atomically. For standard costing, a receipt at a quoted price posts the difference from standard inventory cost to Purchase price variance. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
-- Use test records. A local operator can reopen periods. The cash report lists movements without classifying operating, investing and financing activities. The app reads the full database into the browser. It has not been validated for live financial books or shared operation.
+- Use test records. The owner can reopen periods. The cash report lists movements without classifying operating, investing and financing activities. The owner's browser loads all companies. Staff receive a filtered view. Testing covers four browser profiles on one computer and two simultaneous sales against one remaining unit. Larger capacities, network deployments and live books remain unverified.
 
 ## Local API v1
 
-Read `GET /api/v1/sample` or `GET /api/v1/books` with header `X-freeRP: 1`. Each returns entities, items, lots, orders, bills, events and journal lines. Send a single JSON command to the same URL with `POST`, `X-freeRP: 1`, `Content-Type: application/json` and `If-Match` set to the ETag from that database’s latest GET. A successful post returns HTTP 201 and an ID. A 400 indicates invalid input. After a 409, reload and review the records before retrying.
+**0.7 changes the client requirements.** Use `X-freeRP: 1` on every request and `Content-Type: application/json` for JSON posts. Set up the owner in the browser. POST `type=login` with `login` and `password` as JSON fields to `/api/v1/session`. Retain the session cookie. GET the same endpoint and use `actor.nonce` as `X-freeRP-Session` on authenticated requests. A user with `mustChange` must POST `type=password`, `previous` and `password` to the session endpoint and refresh the cookie and nonce. POST `type=logout` there to end access.
+
+GET `/api/v1/books` for the current user's workspace. Only the owner can use `/api/v1/sample` or POST `/api/v1/backup`. To submit a command, POST to the same workspace with `If-Match` set to its latest ETag and a new `Idempotency-Key` (16–96 letters, digits, underscores or hyphens). Reuse the same key and identical JSON only to retry that exact submission. HTTP 201 with `pending: true` identifies an approval request. Other successful submissions return the result of the posted action. Check input on 400, renew a session on 401, review permissions on 403, reload and review conflicts on 409 and wait before retrying on 429.
 
 | type | Required fields in addition to type |
 |---|---|
@@ -129,6 +148,10 @@ Read `GET /api/v1/sample` or `GET /api/v1/books` with header `X-freeRP: 1`. Each
 | close | entityId, through (completed month end), reason |
 | reopen | entityId, reason |
 | modules | entityId, enabled (array containing any of purchasing, warehouse, sales, jobs, finance) |
+| rules | entityId, purchases and payments (booleans for owner review) |
+| decision | entityId, requestId, outcome (approved, rejected or cancelled), reason |
+| assign | entityId, assignee (staff ID), title, due (YYYY-MM-DD) |
+| resolve | entityId, taskId, note |
 
 Event commands accept postingDate (YYYY-MM-DD), defaulting to the current UTC date. Imports open stock on the current day. Enter transactions in date order. Closed dates, future dates and dates preceding related activity are rejected. Bills and matched invoices can specify terms in days. Cash sales and invoices accept taxRate in hundredths of a percent. For 8.25% send 825.
 
