@@ -108,6 +108,7 @@ export function day(value) {
 }
 export const dueDate = (date,terms)=>new Date(Date.parse(day(date))+terms*86400000).toISOString().slice(0,10)
 const lock = (db,id)=>db.prepare('SELECT through FROM periods WHERE entityId=? ORDER BY id DESC LIMIT 1').get(id)?.through ?? ''
+export const closedThrough = (db,id)=>lock(db,id)
 
 export function postingDay(db,event,value) {
   const date = day(value)

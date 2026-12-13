@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.14.0 · Local team preview · [MIT license](LICENSE)**
+**0.15.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -143,11 +143,14 @@ Use one journal per purpose. Separate bank transfers from fees. A journal mixing
 
 Manufacturing is optional and starts turned off. Open **Company setup** and turn on **Manufacturing and work orders** to show **Manufacturing** in the workspace menu.
 
-1. Open **Manufacturing → New bill of materials**. Select the finished product and add one or more component items with whole-unit quantities per finished unit. The screen shows **Can make now** from unreserved stock and the estimated material cost per unit.
-2. Open **New work order**, choose the bill of materials, enter the build quantity and set a due date. Serialized finished items build one unit per work order. Planned orders do not reserve component stock; instead, **Material requirements** totals components needed across all planned orders, shows incoming purchase quantities and highlights shortages with a shortcut to order missing parts.
-3. Open a work order number (`WO-…`) to print or save a PDF pick list, or choose **Start build**. Starting checks current unreserved stock across bins, lots and serials and moves component value from **Inventory** into **Work in progress**.
-4. Use **Add cost** while a build is in progress to apply labor minutes at an hourly rate and overhead to **Work in progress** against **Applied labor** and **Applied overhead**.
-5. Choose **Finish build** and select the destination bin, optional lot or serial number. Moving-average and FIFO finished items capitalize the full **Work in progress** balance; standard-cost items receive at catalog standard cost and post any difference to **Production variance**.
+1. Open **Manufacturing → New bill of materials**. Select the finished product and add one or more component items with whole-unit quantities per finished unit. Sub-assembly items can have their own bills of materials; circular references across levels are blocked. The screen shows **Can make now** from unreserved stock and the estimated material cost per unit.
+2. Open **Production schedule & station load → New work station** to record shop benches or lines and their daily capacity in minutes (1–1,440).
+3. Open **New work order**, choose the bill of materials, enter the build quantity and optionally set a **Planned start**, **Due date**, **Work station** and **Planned minutes**. Serialized finished items build one unit per work order. Planned orders do not reserve component stock; **Material requirements (MRP)** explodes shortages across sub-assemblies, nets against unreserved stock, open purchase orders and open builds, warns when incoming supply arrives after the start date, and computes lead-time **Order / start by** dates.
+4. Use **Plan sub-assembly** on a Make shortage to create a pre-filled sub-assembly work order, or **Create requisition for shortages** to send net-short purchased components to **Purchasing** as an internal requisition for review.
+5. **Production schedule & station load** spreads each open work order's planned minutes across its start-to-due calendar days and flags overloaded station days, late starts and past-due orders. Use **Reschedule** on planned or in-progress orders to shift dates, station or planned minutes while preserving a signed schedule history.
+6. Open a work order number (`WO-…`) to print or save a PDF pick list, or choose **Start build**. Starting checks current unreserved stock across bins, lots and serials and moves component value from **Inventory** into **Work in progress**.
+7. Use **Add cost** while a build is in progress to apply labor minutes at an hourly rate and overhead to **Work in progress** against **Applied labor** and **Applied overhead**.
+8. Choose **Finish build** and select the destination bin, optional lot or serial number. Moving-average and FIFO finished items capitalize the full **Work in progress** balance; standard-cost items receive at catalog standard cost and post any difference to **Production variance**.
 
 You can cancel a planned, in-progress or completed work order as long as its finished stock has not moved or been reserved. Cancellation reverses applied costs, returns issued components to their original bins and cost layers, and stays available from **Trace** even if the manufacturing switch is later turned off. In this version, only the owner accesses Manufacturing.
 
@@ -176,7 +179,7 @@ The owner can assign a dated task, reset a staff passphrase or disable an accoun
 - **Download data** exports all companies in the selected database as JSON. **Export CSV** exports the current view. **Purchasing → Download draft** groups replenishment suggestions by supplier. For a restorable snapshot choose **Company setup → Back up now**. Read the [backup and upgrade guide](docs/recovery.md) before upgrading.
 - Reorder when unreserved stock plus outstanding units falls below the minimum. Round the gap to target up to a full pack. All stock moves in whole units. Opening stock uses the unnamed lot. Every sale or job issue checks availability in its selected lot.
 - The journal uses integer USD cents, cash sales, exact invoice matching and partial or full bill-line payments. Each command posts atomically. For standard costing, a receipt at a quoted price posts the difference from standard inventory cost to Purchase price variance. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
-- Use test records. The owner can reopen periods. The owner's browser loads all companies. Staff receive a filtered view. Manufacturing uses single-level bills of materials and whole-unit base quantities without automatic purchasing or machine capacity scheduling. Testing includes a [5,000-event practice company](docs/capacity.md), staff browser profiles on one computer and two simultaneous sales against one remaining unit. Larger capacities, network deployments and live books remain unverified.
+- Use test records. The owner can reopen periods. The owner's browser loads all companies. Staff receive a filtered view. Manufacturing uses whole-unit base quantities, even daily loading across calendar days without shift calendars, and proposal-only MRP requisitions without automatic purchasing. Testing includes a [5,000-event practice company](docs/capacity.md), staff browser profiles on one computer and two simultaneous sales against one remaining unit. Larger capacities, network deployments and live books remain unverified.
 
 ## Local API v1
 
@@ -229,7 +232,9 @@ GET `/api/v1/books` for the current user's workspace. Only the owner can use `/a
 | close | entityId, through (completed month end), reason |
 | reopen | entityId, reason |
 | bom | entityId, itemId, reason, lines (itemId, qty per finished unit) |
-| workOrder | entityId, eventId of BOM, qty, due (YYYY-MM-DD), reason. Optional project and department |
+| station | entityId, name, dailyMinutes (1 to 1440) |
+| workOrder | entityId, eventId of BOM, qty, due (YYYY-MM-DD), reason. Optional project, department, stationId, plannedStart and plannedMinutes |
+| rescheduleWork | entityId, eventId of planned or in-progress work order, plannedStart, due, plannedMinutes, reason. Optional stationId |
 | startWork | entityId, eventId of planned work order, reason |
 | workCost | entityId, eventId of in-progress work order, reason, and minutes with rate (cents/hr) and/or overhead (cents). Optional person |
 | finishWork | entityId, eventId of in-progress work order, reason. Optional binId, lot and serial (required if serialized) |

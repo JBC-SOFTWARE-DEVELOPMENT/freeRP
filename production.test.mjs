@@ -12,7 +12,7 @@ import { init, post, state } from './ledger.mjs'
 import { isEnabled } from './modules.mjs'
 import { verifyProduction } from './production.mjs'
 import { statements } from './web/statements.js'
-import { canBuild, laborCost, materialPlan, pickList, workSummary } from './web/production.js'
+import { canBuild, effectiveSchedule, laborCost, materialPlan, mrpPlan, pickList, scheduleLoad, shiftDay, workSummary } from './web/production.js'
 
 const ALL_MODULES = ['purchasing', 'warehouse', 'sales', 'jobs', 'finance', 'manufacturing']
 
@@ -32,6 +32,8 @@ test('pure production helpers calculate labor, pick lists, build capacity and ma
   assert.equal(laborCost(1, 100), 2)
   assert.equal(laborCost(0, 0), 0)
   assert.equal(laborCost(1, 1), 0)
+  assert.equal(shiftDay('', 1), '')
+  assert.equal(shiftDay('not-a-date', 1), '')
 
   const stock = [
     { itemId: 10, binId: 1, lot: 'L1', serial: '', qty: 5, reserved: 2 },
@@ -358,4 +360,158 @@ test('server API enforces owner-only manufacturing permissions and records signe
   await owner.send({ type: 'finishWork', entityId, eventId: woId, reason: 'Done' })
   const books = (await owner.call('books')).result
   assert.ok(books.events.some(e => e.type === 'finishWork' && e.operator === 'owner'))
+
+  // Schema 13 HTTP permissions, operator tracking on workPlans, and MRP requisition
+  await buyer.send({ type: 'station', entityId, name: 'Bench', dailyMinutes: 240 }, 403)
+  await buyer.send({ type: 'rescheduleWork', entityId, eventId: woId, plannedStart: '2026-12-13', due: '2026-12-14', plannedMinutes: 60, reason: 'X' }, 403)
+
+  const { id: stationId } = await owner.send({ type: 'station', entityId, name: 'Bench', dailyMinutes: 240 })
+  const today = new Date().toISOString().slice(0, 10)
+  const tomorrow = shiftDay(today, 1)
+  const { id: wo2 } = await owner.send({
+    type: 'workOrder', entityId, eventId: bomId, qty: 2, due: tomorrow,
+    stationId, plannedStart: today, plannedMinutes: 120, reason: 'Scheduled build'
+  })
+  await owner.send({
+    type: 'rescheduleWork', entityId, eventId: wo2, stationId, plannedStart: tomorrow, due: tomorrow, plannedMinutes: 180, reason: 'Move to tomorrow'
+  })
+  const booksAfter = (await owner.call('books')).result
+  const plans = booksAfter.workPlans.filter(p => p.workId === wo2)
+  assert.equal(plans.length, 2)
+  assert.ok(plans.every(p => p.operator === 'owner'))
+
+  await owner.send({
+    type: 'requisition', entityId, needed: tomorrow, reason: 'MRP shortages',
+    lines: [{ itemId: cId, qty: 4 }]
+  })
+  const finalBooks = (await owner.call('books')).result
+  assert.equal(finalBooks.requisitions.length, 1)
+})
+
+test('multi-level BOM cycles, time-phased MRP, station capacity and rescheduling rules', t => {
+  const { db, entityId, send, read } = setup(t, 'MRP Works')
+  send('modules', { enabled: ALL_MODULES })
+
+  const raw = send('item', { sku: 'RAW', name: 'Raw steel', supplier: 'Mill', qty: 3, min: 1, target: 10, pack: 5, leadDays: 4, cost: 100, price: 200 })
+  const bolt = send('item', { sku: 'BLT', name: 'Bolt', supplier: 'Fast', qty: 10, min: 1, target: 10, pack: 1, leadDays: 2, cost: 20, price: 50 })
+  const sub = send('item', { sku: 'SUB', name: 'Sub-frame', supplier: 'In-house', qty: 1, min: 0, target: 5, pack: 1, leadDays: 2, cost: 250, price: 400 })
+  const mid = send('item', { sku: 'MID', name: 'Mid assembly', supplier: 'In-house', qty: 0, min: 0, target: 5, pack: 1, leadDays: 1, cost: 400, price: 600 })
+  const fg = send('item', { sku: 'FG', name: 'Final unit', supplier: 'In-house', qty: 0, min: 0, target: 5, pack: 1, leadDays: 1, cost: 600, price: 1000 })
+
+  const bomSub2 = send('bom', { itemId: sub, lines: [{ itemId: raw, qty: 2 }, { itemId: bolt, qty: 2 }] })
+  const bomMid = send('bom', { itemId: mid, lines: [{ itemId: sub, qty: 1 }] })
+  send('bom', { itemId: fg, lines: [{ itemId: mid, qty: 1 }] })
+
+  // 2-node and 3-node cycle rejection
+  assert.throws(() => send('bom', { itemId: raw, lines: [{ itemId: sub, qty: 1 }] }), /circular|another bill/)
+  assert.throws(() => send('bom', { itemId: raw, lines: [{ itemId: fg, qty: 1 }] }), /circular|another bill/)
+
+  // Revising a BOM to drop a link allows the reverse BOM without a false cycle
+  const cycA = send('item', { sku: 'CA', name: 'Cyc A', supplier: 'S', qty: 0, min: 0, target: 1, pack: 1, cost: 10, price: 20 })
+  const cycB = send('item', { sku: 'CB', name: 'Cyc B', supplier: 'S', qty: 0, min: 0, target: 1, pack: 1, cost: 10, price: 20 })
+  send('bom', { itemId: cycA, lines: [{ itemId: cycB, qty: 1 }] })
+  assert.throws(() => send('bom', { itemId: cycB, lines: [{ itemId: cycA, qty: 1 }] }), /another bill/)
+  send('bom', { itemId: cycA, lines: [{ itemId: bolt, qty: 1 }], reason: 'Drop cycB' })
+  send('bom', { itemId: cycB, lines: [{ itemId: cycA, qty: 1 }], reason: 'Now acyclic' })
+
+  const bomFg = send('bom', { itemId: fg, lines: [{ itemId: sub, qty: 2 }] })
+
+  // Work stations & validation
+  const s1 = send('station', { name: 'Assembly', dailyMinutes: 120 })
+  assert.throws(() => send('station', { name: 'assembly', dailyMinutes: 60 }), /already exists/)
+  assert.throws(() => send('station', { name: 'Bad', dailyMinutes: 0 }), /capacity/)
+  assert.throws(() => send('station', { name: 'Bad', dailyMinutes: 1441 }), /capacity/)
+  const other = post(db, { type: 'entity', name: 'Branch' })
+  post(db, { entityId: other, type: 'modules', enabled: ALL_MODULES })
+  assert.throws(() => send('workOrder', { eventId: bomFg, qty: 1, due: '2025-01-15', stationId: post(db, { entityId: other, type: 'station', name: 'Assembly', dailyMinutes: 60 }) }), /station/)
+
+  // Plan 2 overlapping WOs on Assembly (120 min/day capacity):
+  // wo1: 2 FG (needs 4 Sub, 1 in stock -> 3 short -> 6 Raw, 6 Bolt; 100 min on 2025-01-15)
+  // wo2: 1 Sub (needs 2 Raw, 2 Bolt; supplies 1 Sub on 2025-01-18; 100 min across 2025-01-15..2025-01-16 -> 50/day)
+  // Total on 2025-01-15 = 100 + 50 = 150 > 120 (Overloaded!)
+  const wo1 = send('workOrder', {
+    eventId: bomFg, qty: 2, postingDate: '2025-01-10', plannedStart: '2025-01-15', due: '2025-01-15',
+    stationId: s1, plannedMinutes: 100, reason: 'FG batch'
+  })
+  const wo2 = send('workOrder', {
+    eventId: bomSub2, qty: 1, postingDate: '2025-01-10', plannedStart: '2025-01-15', due: '2025-01-16',
+    stationId: s1, plannedMinutes: 100, reason: 'Sub batch'
+  })
+  // Purchase order for 4 Raw arriving late (2025-01-20 > 2025-01-13)
+  send('purchase', {
+    postingDate: '2025-01-10', promised: '2025-01-20',
+    lines: [{ itemId: raw, qty: 4 }]
+  })
+
+  const snap = read()
+  const scoped = r => r.entityId === entityId
+  const dueByWork = new Map(snap.workDates.map(d => [d.workId, d.due]))
+  const wos = snap.events.filter(e => scoped(e) && e.type === 'workOrder').map(w => {
+    const sched = effectiveSchedule(w, dueByWork.get(w.id), snap.workPlans)
+    return { ...w, ...sched, status: workSummary(snap.events.filter(c => c.sourceId === w.id)).status, schedule: sched }
+  })
+  const mrp = mrpPlan({
+    workOrders: wos,
+    boms: snap.events.filter(e => scoped(e) && e.type === 'bom'),
+    bomParts: snap.bomParts,
+    stock: snap.stock,
+    items: snap.items.filter(scoped),
+    orders: snap.orders.filter(scoped),
+    purchaseOrders: snap.purchaseOrders.filter(scoped),
+    today: '2025-01-14'
+  })
+
+  const subRow = mrp.rows.find(r => r.itemId === sub)
+  assert.equal(subRow.action, 'make')
+  assert.equal(subRow.needed, 4)
+  assert.equal(subRow.onHand, 1)
+  assert.equal(subRow.inProduction, 1)
+  assert.equal(subRow.short, 2) // 4 needed - 1 free - 1 planned wo2 = 2 short
+  assert.equal(subRow.lateQty, 1) // wo2 due 2025-01-18? Wait: due is 2025-01-16 > 2025-01-15!
+  assert.equal(subRow.lateDate, '2025-01-16')
+
+  const rawRow = mrp.rows.find(r => r.itemId === raw)
+  assert.equal(rawRow.action, 'buy')
+  // wo1 explodes 2 short Sub -> 4 Raw + wo2 explodes 1 Sub -> 2 Raw = 6 Raw total (zero double counting!)
+  assert.equal(rawRow.needed, 6)
+  assert.equal(rawRow.onHand, 3)
+  assert.equal(rawRow.onOrder, 4)
+  assert.equal(rawRow.short, 0)
+  assert.equal(rawRow.lateQty, 3) // 3 onHand covered first, 3 from 2025-01-20 PO arrive late for 2025-01-13!
+  assert.equal(rawRow.lateDate, '2025-01-20')
+
+  const load = scheduleLoad({ workOrders: wos, stations: snap.workStations.filter(scoped), today: '2025-01-16' })
+  assert.equal(load.overloadedCount, 1) // 2025-01-15 has 150 > 120
+  assert.equal(load.alertsByWorkId.get(wo1), 'Past due') // due 2025-01-15 < 2025-01-16
+  assert.equal(load.alertsByWorkId.get(wo2), 'Late start') // Planned start 2025-01-15 < 2025-01-16
+
+  // Check on-schedule overload alert when today <= 2025-01-15
+  const loadEarly = scheduleLoad({ workOrders: wos, stations: snap.workStations.filter(scoped), today: '2025-01-14' })
+  assert.equal(loadEarly.alertsByWorkId.get(wo1), 'Overloaded')
+  assert.equal(loadEarly.alertsByWorkId.get(wo2), 'Overloaded')
+
+  // Reschedule wo2 to 2025-01-16..2025-01-17 -> clears overload!
+  assert.throws(() => send('rescheduleWork', { eventId: wo2, stationId: s1, plannedStart: '2025-01-15', due: '2025-01-16', plannedMinutes: 100 }), /Change/)
+  assert.throws(() => send('rescheduleWork', { eventId: wo2, stationId: s1, plannedStart: '2025-01-09', due: '2025-01-16', plannedMinutes: 100 }), /between the work order date/)
+  send('rescheduleWork', { eventId: wo2, stationId: s1, plannedStart: '2025-01-16', due: '2025-01-17', plannedMinutes: 100, reason: 'Balance load' })
+
+  const snap2 = read()
+  assert.equal(snap2.workDates.find(d => d.workId === wo2).due, '2025-01-16') // original due preserved
+  assert.equal(snap2.workPlans.filter(p => p.workId === wo2).length, 2)
+  const wos2 = snap2.events.filter(e => scoped(e) && e.type === 'workOrder').map(w => {
+    const sched = effectiveSchedule(w, dueByWork.get(w.id), snap2.workPlans)
+    return { ...w, ...sched, status: workSummary(snap2.events.filter(c => c.sourceId === w.id)).status, schedule: sched }
+  })
+  const loadClear = scheduleLoad({ workOrders: wos2, stations: snap2.workStations.filter(scoped), today: '2025-01-14' })
+  assert.equal(loadClear.overloadedCount, 0)
+
+  // Period close blocks rescheduling work orders in or into the closed period
+  send('close', { through: '2025-01-31', postingDate: '2025-02-01', reason: 'Lock Jan' })
+  assert.throws(() => send('rescheduleWork', { eventId: wo2, stationId: s1, plannedStart: '2025-02-02', due: '2025-02-03', plannedMinutes: 100 }), /closed/)
+
+  // Completed / cancelled orders cannot be rescheduled
+  send('reopen', { postingDate: '2025-02-01', reason: 'Reopen' })
+  send('cancelWork', { eventId: wo2, postingDate: '2025-02-01', reason: 'Drop' })
+  assert.throws(() => send('rescheduleWork', { eventId: wo2, stationId: s1, plannedStart: '2025-02-02', due: '2025-02-03', plannedMinutes: 100 }), /planned or in-progress/)
+  verifyProduction(db)
 })

@@ -114,13 +114,14 @@ label { font-size:14px; font-weight:550 }
 .fields input,.fields select { font-size:16px; width:100%; font-weight:400 }
 input[type=checkbox] { min-height:auto; accent-color:var(--violet) }
 form .actions { justify-content:flex-end; margin-top:20px }
-#products .proc-line, #bom-parts .proc-line { padding-bottom:12px; border-bottom:1px solid var(--line) }
+#products .proc-line, #bom-parts .proc-line, #mrp-req-items .proc-line { padding-bottom:12px; border-bottom:1px solid var(--line) }
 #add-product, #add-part, form[data-type=reserve] fieldset, form[data-type=ship] > .fields, form[data-type=credit] > .fields { margin-bottom:16px }
 form[data-type=reserve] fieldset { min-width:0 }
 form[data-type=reserve] legend, form .fields label { overflow-wrap:anywhere }
 @media (min-width:680px) {
   #products .proc-line { grid-template-columns:minmax(0,1fr) 86px 112px 116px; gap:10px }
   #bom-parts .proc-line { grid-template-columns:minmax(0,1fr) 110px 100px; gap:10px }
+  #mrp-req-items .proc-line { grid-template-columns:minmax(0,1fr) 150px; gap:10px }
   #products .proc-line button, #bom-parts .proc-line button { padding-inline:5px }
 }
 [role=alert] { color:#ab241d }
@@ -156,13 +157,13 @@ footer button { white-space:normal; overflow-wrap:anywhere }
 }
 @media(max-width:980px) {
   aside { display:none }
-  .menu aside { display:flex; position:static; width:100%; border-bottom:1px solid var(--line) }
-  .menu nav { display:flex; flex-wrap:wrap; margin-top:10px }
+  .menu aside { display:flex; position:static; width:100%; max-width:100%; min-width:0; border-bottom:1px solid var(--line) }
+  .menu nav { display:flex; flex-wrap:wrap; margin-top:10px; max-width:100%; min-width:0 }
   .menu nav h2 { display:none }
-  .menu nav a { width:auto; font-size:14px; gap:6px }
+  .menu nav a { width:auto; font-size:14px; gap:6px; white-space:normal }
   .menu footer { padding-top:8px }
   [data-do=menu] { display:flex; padding:8px; border-color:var(--line) }
-  main { margin:0 }
+  main { margin:0; min-width:0; max-width:100% }
 }
 @media(max-width:740px) {
   #catalog-preview .scroll { max-height:24dvh }

@@ -1,9 +1,9 @@
 import { check, integer, text } from './validation.mjs'
-import { day } from './finance.mjs'
+import { closedThrough, day } from './finance.mjs'
 import { warehouseState, take, removed, incoming, location, restoreStock } from './warehouse.mjs'
 import { pickList, workSummary, laborCost } from './web/production.js'
 
-export const productionTypes=['bom','workOrder','startWork','workCost','finishWork']
+export const productionTypes=['bom','workOrder','startWork','workCost','finishWork','station','rescheduleWork']
 const roles={wip:'Work in progress',labor:'Applied labor',overhead:'Applied overhead',variance:'Production variance'}
 
 export function initProduction(db) {
@@ -18,11 +18,32 @@ export function initProduction(db) {
     PRAGMA user_version=12`)
 }
 
+export function initScheduling(db) {
+  db.exec(`CREATE TABLE workStations(
+      id INTEGER PRIMARY KEY, entityId INTEGER NOT NULL REFERENCES entities,
+      name TEXT NOT NULL COLLATE NOCASE,
+      dailyMinutes INTEGER NOT NULL CHECK(dailyMinutes BETWEEN 1 AND 1440),
+      created TEXT NOT NULL, UNIQUE(entityId,name)
+    ) STRICT;
+    CREATE TABLE workPlans(
+      id INTEGER PRIMARY KEY, workId INTEGER NOT NULL REFERENCES events,
+      stationId INTEGER REFERENCES workStations,
+      plannedStart TEXT NOT NULL, due TEXT NOT NULL,
+      plannedMinutes INTEGER NOT NULL CHECK(plannedMinutes BETWEEN 0 AND 1000000),
+      reason TEXT NOT NULL, created TEXT NOT NULL, operator TEXT NOT NULL DEFAULT ''
+    ) STRICT;
+    CREATE INDEX workPlanHistory ON workPlans(workId);
+    UPDATE revision SET token=hex(randomblob(16));
+    PRAGMA user_version=13`)
+}
+
 export function productionState(db) {
   return {
     bomParts:db.prepare('SELECT * FROM bomParts ORDER BY rowid').all(),
     workDates:db.prepare('SELECT * FROM workDates ORDER BY workId').all(),
-    workCosts:db.prepare('SELECT * FROM workCosts ORDER BY eventId').all()
+    workCosts:db.prepare('SELECT * FROM workCosts ORDER BY eventId').all(),
+    workStations:db.prepare('SELECT * FROM workStations ORDER BY id').all(),
+    workPlans:db.prepare('SELECT * FROM workPlans ORDER BY id').all()
   }
 }
 
@@ -43,8 +64,33 @@ function chart(db,entityId,create=false) {
 }
 
 const units=value=>integer(value,'whole units',1,1000000)
+function bomChildren(db,entityId) {
+  const latest=db.prepare(`SELECT e.itemId,e.id FROM events e WHERE e.entityId=? AND e.type='bom'
+    AND e.id=(SELECT max(x.id) FROM events x WHERE x.entityId=e.entityId AND x.type='bom' AND x.itemId=e.itemId)`).all(entityId)
+  const map=new Map()
+  const parts=db.prepare('SELECT itemId FROM bomParts WHERE bomId=?')
+  for (const row of latest) map.set(row.itemId,parts.all(row.id).map(p=>p.itemId))
+  return map
+}
+function hasCycle(children,start,target) {
+  const stack=[start],seen=new Set()
+  while (stack.length) {
+    const id=stack.pop()
+    if (id===target) return true
+    if (seen.has(id)) continue
+    seen.add(id)
+    for (const next of children.get(id) ?? []) stack.push(next)
+  }
+  return false
+}
 export function production(db,cmd,journal) {
   const {entityId,type}=cmd
+  if (type==='station') {
+    const name=text(cmd.name,'station name')
+    const dailyMinutes=integer(cmd.dailyMinutes,'daily capacity in minutes',1,1440)
+    return db.prepare('INSERT INTO workStations(entityId,name,dailyMinutes,created) VALUES(?,?,?,?)')
+      .run(entityId,name,dailyMinutes,new Date().toISOString()).lastInsertRowid
+  }
   const reason=text(cmd.reason,'reason or reference')
   const product=id=>{
     const item=db.prepare('SELECT * FROM items WHERE id=? AND entityId=?').get(integer(id,'item'),entityId)
@@ -57,15 +103,19 @@ export function production(db,cmd,journal) {
     const output=product(cmd.itemId)
     check(Array.isArray(cmd.lines) && cmd.lines.length && cmd.lines.length<=100,'Use 1 to 100 components.')
     const used=new Set([output.id])
-    chart(db,entityId,true)
-    const bomId=write({itemId:output.id,qty:1})
-    const add=db.prepare('INSERT INTO bomParts VALUES(?,?,?)')
+    const tree=bomChildren(db,entityId)
+    const partIds=[]
     for (const l of cmd.lines) {
       const part=product(l?.itemId)
       check(!used.has(part.id),'Choose each component once and leave out the finished product.')
+      check(!hasCycle(tree,part.id,output.id),'A component cannot reference the finished product through another bill of materials.')
       used.add(part.id)
-      add.run(bomId,part.id,units(l.qty))
+      partIds.push([part.id,units(l.qty)])
     }
+    chart(db,entityId,true)
+    const bomId=write({itemId:output.id,qty:1})
+    const add=db.prepare('INSERT INTO bomParts VALUES(?,?,?)')
+    for (const [partId,qty] of partIds) add.run(bomId,partId,qty)
     return bomId
   }
   const source=db.prepare('SELECT * FROM events WHERE id=? AND entityId=?').get(integer(cmd.eventId,'entry'),entityId)
@@ -78,14 +128,52 @@ export function production(db,cmd,journal) {
     const qty=units(cmd.qty)
     check(!output.serialized || qty===1,'Make one serialized product per work order.')
     for (const part of parts) units(part.qty*qty)
-    const id=write({qty,project:text(cmd.project ?? '','project',false),department:text(cmd.department ?? '','department',false)})
+    let stationId=null
+    if (cmd.stationId!=null && cmd.stationId!=='') {
+      stationId=integer(cmd.stationId,'work station')
+      check(db.prepare('SELECT 1 FROM workStations WHERE id=? AND entityId=?').get(stationId,entityId),
+        'Choose a work station from this company.')
+    }
+    const plannedMinutes=integer(cmd.plannedMinutes ?? 0,'planned minutes',0,1000000)
+    const hasSchedule=(cmd.stationId!=null && cmd.stationId!=='') || cmd.plannedStart!==undefined || cmd.plannedMinutes!==undefined
     const due=day(cmd.due)
-    check(due>=db.prepare('SELECT postingDate FROM events WHERE id=?').get(id).postingDate,'Choose a due date on or after the work order date.')
+    const plannedStart=cmd.plannedStart!==undefined?day(cmd.plannedStart):undefined
+    const id=write({qty,project:text(cmd.project ?? '','project',false),department:text(cmd.department ?? '','department',false)})
+    const posted=db.prepare('SELECT postingDate FROM events WHERE id=?').get(id).postingDate
+    check(due>=posted,'Choose a due date on or after the work order date.')
+    const start=plannedStart ?? posted
+    check(start>=posted && start<=due,'Choose a planned start date between the work order date and due date.')
     db.prepare('INSERT INTO workDates VALUES(?,?)').run(id,due)
+    if (hasSchedule) {
+      db.prepare('INSERT INTO workPlans(workId,stationId,plannedStart,due,plannedMinutes,reason,created) VALUES(?,?,?,?,?,?,?)')
+        .run(id,stationId,start,due,plannedMinutes,reason,new Date().toISOString())
+    }
     return id
   }
   const children=db.prepare('SELECT * FROM history WHERE sourceId=? ORDER BY id').all(source.id)
   const {status,wip}=workSummary(children)
+  if (type==='rescheduleWork') {
+    check(status==='Planned' || status==='In progress','Only planned or in-progress work orders can be rescheduled.')
+    const baseDue=db.prepare('SELECT due FROM workDates WHERE workId=?').get(source.id).due
+    const latest=db.prepare('SELECT * FROM workPlans WHERE workId=? ORDER BY id DESC LIMIT 1').get(source.id)
+    const current=latest ?? {stationId:null,plannedStart:source.postingDate,due:baseDue,plannedMinutes:0}
+    const plannedStart=day(cmd.plannedStart)
+    const due=day(cmd.due)
+    check(plannedStart>=source.postingDate && plannedStart<=due,'Choose a planned start date between the work order date and due date.')
+    const closed=closedThrough(db,entityId)
+    check(current.due>closed && plannedStart>closed && due>closed,'This period is closed. Reopen it before rescheduling this work order.')
+    let stationId=null
+    if (cmd.stationId!=null && cmd.stationId!=='') {
+      stationId=integer(cmd.stationId,'work station')
+      check(db.prepare('SELECT 1 FROM workStations WHERE id=? AND entityId=?').get(stationId,entityId),
+        'Choose a work station from this company.')
+    }
+    const plannedMinutes=integer(cmd.plannedMinutes ?? 0,'planned minutes',0,1000000)
+    check(stationId!==current.stationId || plannedStart!==current.plannedStart || due!==current.due || plannedMinutes!==current.plannedMinutes,
+      'Change the station, dates or planned minutes before saving.')
+    return db.prepare('INSERT INTO workPlans(workId,stationId,plannedStart,due,plannedMinutes,reason,created) VALUES(?,?,?,?,?,?,?)')
+      .run(source.id,stationId,plannedStart,due,plannedMinutes,reason,new Date().toISOString()).lastInsertRowid
+  }
   const accounts=chart(db,entityId)
   if (type==='cancelWork') {
     check(status!=='Cancelled','This order is already cancelled.')
@@ -142,7 +230,7 @@ export function production(db,cmd,journal) {
   return write({qty,lot,amount,moves:[incoming(db,output,at,qty,amount)]},lines)
 }
 
-export function verifyProduction(db) {
+export function verifyProduction(db,version=13) {
   const fail=msg=>{ throw new Error(msg) }
   const badRole=db.prepare(`SELECT id FROM accounts WHERE productionRole<>'' AND
     NOT ((productionRole='wip' AND kind='asset') OR (productionRole IN ('labor','overhead','variance') AND kind='expense')) LIMIT 1`).get()
@@ -152,6 +240,12 @@ export function verifyProduction(db) {
   const badPart=db.prepare(`SELECT p.bomId FROM bomParts p LEFT JOIN events e ON e.id=p.bomId LEFT JOIN items i ON i.id=p.itemId
     WHERE e.type IS NOT 'bom' OR i.entityId IS NOT e.entityId OR p.itemId=e.itemId OR p.qty<1 LIMIT 1`).get()
   if (badBom || badPart) fail('Bill of materials records are incomplete or invalid.')
+  for (const e of db.prepare("SELECT DISTINCT entityId FROM events WHERE type='bom'").all()) {
+    const tree=bomChildren(db,e.entityId)
+    for (const [itemId,children] of tree) {
+      if (children.some(child=>hasCycle(tree,child,itemId))) fail('Bill of materials contains a circular component reference.')
+    }
+  }
   const workOrders=db.prepare("SELECT e.*,d.due FROM events e LEFT JOIN workDates d ON d.workId=e.id WHERE e.type='workOrder'").all()
   const orphanDate=db.prepare("SELECT d.workId FROM workDates d LEFT JOIN events e ON e.id=d.workId WHERE e.type IS NOT 'workOrder' LIMIT 1").get()
   if (orphanDate) fail('Work order due dates do not match work orders.')
@@ -213,6 +307,20 @@ export function verifyProduction(db) {
     const balance=db.prepare(`SELECT coalesce(sum(l.debit-l.credit),0) AS bal FROM lines l JOIN events e ON e.id=l.eventId
       WHERE e.entityId=? AND l.account=?`).get(eid,name).bal
     if (balance!==(wipByEntity.get(eid) ?? 0)) fail('Production history or work in progress balance check failed.')
+  }
+  if (version>=13) {
+    const badStation=db.prepare(`SELECT s.id FROM workStations s LEFT JOIN entities e ON e.id=s.entityId
+      WHERE e.id IS NULL OR s.dailyMinutes NOT BETWEEN 1 AND 1440 LIMIT 1`).get()
+    if (badStation) fail('Work station capacity settings are invalid.')
+    for (const p of db.prepare('SELECT * FROM workPlans').all()) {
+      const w=woMap.get(p.workId)
+      if (!w || p.plannedMinutes<0 || p.plannedMinutes>1000000) fail('Work schedule entry references an unknown work order.')
+      if (p.stationId!==null && !db.prepare('SELECT 1 FROM workStations WHERE id=? AND entityId=?').get(p.stationId,w.entityId)) {
+        fail('Work schedule station does not belong to this company.')
+      }
+      try { day(p.plannedStart); day(p.due) } catch { fail('Work schedule dates are invalid.') }
+      if (p.plannedStart<w.postingDate || p.plannedStart>p.due) fail('Work schedule dates are out of range.')
+    }
   }
 }
 

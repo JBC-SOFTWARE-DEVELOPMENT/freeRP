@@ -8,7 +8,7 @@ import { cashLabels } from './statements.js'
 import { salesDesk, salesLabels } from './sales.js'
 import { procurement } from './procurement.js'
 import { importCatalog, catalogCommand } from './import.js'
-import { productionDesk, productionLabels, productionCommand, workSummary } from './production.js'
+import { productionDesk, productionLabels, productionCommand, workSummary, effectiveSchedule } from './production.js'
 
 const $ = selector => document.querySelector(selector)
 const main = $('main'), modal = $('dialog')
@@ -90,7 +90,7 @@ async function load() {
 }
 
 const sourcingDesk=()=>sourcing({actor,data,entityId,btn,esc,table,list:pagesOf.render,input,money,dialog})
-const makeDesk=()=>productionDesk({data,entityId,company,items,events,canOrder:available('purchasing'),btn,badge,sub,table,list:pagesOf.render,search,esc,option,binName,binOptions,dialog,money,number,input,select,dollars,sum,stats,match,saveCsv:rows=>{csv=rows}})
+const makeDesk=()=>productionDesk({data,entityId,company,items,orders,events,canOrder:available('purchasing'),btn,badge,sub,table,list:pagesOf.render,search,esc,option,binName,binOptions,dialog,money,number,input,select,sum,stats,match,saveCsv:rows=>{csv=rows}})
 function render() {
   pagesOf.clear()
   making = null
@@ -487,11 +487,13 @@ function trace(id) {
   const bomParts = e.type === 'bom' ? data.bomParts.filter(p => p.bomId === id) : []
   const workDate = e.type === 'workOrder' ? data.workDates.find(d => d.workId === id)?.due : ''
   const workStatus = e.type === 'workOrder' ? workSummary(events.filter(r => r.sourceId === id)).status : ''
+  const workSched = e.type === 'workOrder' ? effectiveSchedule(e, workDate, data.workPlans ?? []) : null
+  const workStation = workSched?.stationId ? data.workStations?.find(s => s.id === workSched.stationId)?.name : ''
   const workCost = e.type === 'workCost' ? data.workCosts.find(c => c.eventId === id) : null
   if (e.type === 'workOrder' && workStatus !== 'Cancelled') actions += btn('cancelWork', 'Cancel work order', id)
   dialog(labels[e.type] + ' · Entry ' + id,`<p>${i ? esc(i.name)+' · '+esc(i.sku)+' · ' : ''}Posted ${e.postingDate}</p><p>Recorded ${new Date(e.created).toLocaleString()}</p>
     <p>${esc(refs.filter(Boolean).join(' · '))}</p>
-    ${workDate ? `<p>Due ${esc(workDate)} · Status ${esc(workStatus)}</p>` : ''}
+    ${workSched ? `<p>Start ${esc(workSched.plannedStart)} · Due ${esc(workSched.due)} · Status ${esc(workStatus)}${workStation ? ' · Station ' + esc(workStation) : ''}${workSched.plannedMinutes ? ' · ' + workSched.plannedMinutes + ' planned min' : ''}</p>` : ''}
     ${workCost ? `<p>Labor ${workCost.minutes} min at ${money(workCost.rate)}/hr · Overhead ${money(workCost.overhead)}</p>` : ''}
     ${siblings.size>1?'<p>Part of '+labels[e.type]+' #'+salesDoc+' · '+siblings.size+' lines</p>':''}
     ${e.enteredUnit?'<p>Entered as '+esc(entered(e))+' = '+e.qty+' '+esc(i.unit)+'</p>':''}
@@ -499,6 +501,9 @@ function trace(id) {
       ${e.requestId?btn('team-review','Approval #'+e.requestId,e.requestId):''}
       ${request?btn('src-view','REQ-'+request.id,request.id):''}</p>
     ${e.reason ? '<p><b>Reason</b> ' + esc(e.reason) + '</p>' : ''}
+    ${workSched?.revisions.length ? '<h3>Schedule history</h3>' + table(['Recorded','Station','Start','Due','#Planned min','Signed in as','Reason'],
+      workSched.revisions.map(p => [new Date(p.created).toLocaleString(), esc(data.workStations?.find(s => s.id === p.stationId)?.name ?? 'Unassigned'),
+        esc(p.plannedStart), esc(p.due), p.plannedMinutes, esc(p.operator || 'Unverified'), esc(p.reason)])) : ''}
     ${bomParts.length ? '<h3>Bill of materials components</h3>' + table(['Component', '#Qty per unit'],
       bomParts.map(p => { const c = item(p.itemId); return [esc(c.sku + ' · ' + c.name), p.qty + ' ' + esc(c.unit)] })) : ''}
     ${categories.length?'<h3>Cash flow history</h3>'+table(['Recorded','Category','Signed in as','Reason'],
@@ -783,7 +788,7 @@ modal.onsubmit = async event => {
   const command = { entityId, type:form.dataset.type }
   const fields = new FormData(form)
   const sourcingForm=command.type.startsWith('src-')
-  const prodForm=Object.hasOwn(productionLabels,command.type)
+  const prodForm=Object.hasOwn(productionLabels,command.type) || command.type==='mrp-requisition'
   if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm) {
     try {
       Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : buying.command(form))
@@ -932,7 +937,11 @@ document.onclick = event => {
   else if (action === 'print-sale') window.print()
   else if (Object.hasOwn(salesLabels,action) || action==='paper') selling.action(action,id)
   else if (action === 'prod-paper') (making ?? makeDesk()).paper(id)
-  else if (Object.hasOwn(productionLabels,action)) (making ?? makeDesk()).open(action,id)
+  else if (action === 'prod-sub') (making ?? makeDesk()).open('workOrder', id, {
+    qty: +control.dataset.qty, plannedStart: control.dataset.start, due: control.dataset.due,
+    reason: 'MRP sub-assembly for ' + control.dataset.name
+  })
+  else if (action === 'mrp-requisition' || Object.hasOwn(productionLabels,action)) (making ?? makeDesk()).open(action,id)
   else if (action.startsWith('proc-')) buying.action(action,id)
   else if (action === 'backup') saveBackup(control)
   else if (action === 'purchasing') { modal.close(); location.hash = action }

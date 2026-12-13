@@ -11,9 +11,9 @@ import { initFinance, finance, financeState, financeTypes, postingDay, dueDate, 
 import { initTeam } from './identity.mjs'
 import { initSourcing, sourcingState } from './sourcing.mjs'
 import { conversion, unitChoices } from './web/units.js'
-import { initProduction, production, productionState, productionTypes } from './production.mjs'
+import { initProduction, initScheduling, production, productionState, productionTypes } from './production.mjs'
 
-export const schemaVersion = 12
+export const schemaVersion = 13
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -127,6 +127,7 @@ export function init(db) {
     UPDATE revision SET token=hex(randomblob(16));
     PRAGMA user_version=11`)
     if (version<12) initProduction(db)
+    if (version<13) initScheduling(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -199,6 +200,7 @@ export function post(db, command) {
     db.exec(nested ? 'ROLLBACK TO posting; RELEASE posting' : 'ROLLBACK')
     if (error.errcode === 2067) check(false, command.type === 'entity'
       ? 'That company already exists.' : command.type === 'bin' ? 'That bin already exists in this warehouse.'
+        : command.type === 'station' ? 'That work station already exists in this company.'
         : error.message.includes('items.barcode') ? 'That barcode already exists.' : 'This SKU already exists in that company.')
     throw error
   }

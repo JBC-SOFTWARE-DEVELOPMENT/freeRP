@@ -134,6 +134,7 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
   const expected = read()
   // Recreate the 0.1 schema around the same posted documents.
   db.exec(`
+    DROP INDEX workPlanHistory; DROP TABLE workPlans; DROP TABLE workStations;
     DROP TABLE bomParts; DROP TABLE workDates; DROP TABLE workCosts;
     DROP INDEX productionRole; ALTER TABLE accounts DROP COLUMN productionRole;
     DROP TABLE cashClasses;

@@ -36,7 +36,7 @@ function inspect(path, full) {
     if (full && version >= 6) verifyFinance(db,version)
     if (full && version >= 7) verifyTeam(db)
     if (full && version >= 8) verifySourcing(db)
-    if (full && version >= 12) verifyProduction(db)
+    if (full && version >= 12) verifyProduction(db, version)
     if (full && version >= 9) {
       for (const item of db.prepare("SELECT unit,pack,conversions FROM items WHERE conversions<>''").iterate()) unitChoices(item)
       if (db.prepare(`SELECT 1 FROM events WHERE (enteredUnit='' AND unitFactor<>1) OR

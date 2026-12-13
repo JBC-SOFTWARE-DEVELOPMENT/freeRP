@@ -260,3 +260,43 @@ test('manufacturing BOMs, work orders and WIP survive backup and restore while t
     UPDATE lines SET credit=credit+1 WHERE eventId=${costId} AND account='Applied labor'`)
   await assert.rejects(backup(copy), /work in progress balance/)
 })
+
+test('workStations, schedule revisions and circular BOM checks enforce backup verification', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'SchedWorks' })
+  const send = (type, fields) => post(db, { entityId, type, reason: 'Sched verify', ...fields })
+  send('modules', { enabled: ['purchasing', 'warehouse', 'sales', 'jobs', 'finance', 'manufacturing'] })
+  const raw = send('item', { sku: 'R', name: 'Raw', supplier: 'S', qty: 5, min: 1, target: 5, pack: 1, cost: 50, price: 100 })
+  const sub = send('item', { sku: 'S', name: 'Sub', supplier: 'S', qty: 0, min: 1, target: 5, pack: 1, cost: 150, price: 250 })
+  const bomSub = send('bom', { itemId: sub, lines: [{ itemId: raw, qty: 1 }] })
+  const stationId = send('station', { name: 'Cell 1', dailyMinutes: 240 })
+  const today = new Date().toISOString().slice(0, 10)
+  const wo = send('workOrder', { eventId: bomSub, qty: 1, due: today, stationId, plannedStart: today, plannedMinutes: 90 })
+  send('rescheduleWork', { eventId: wo, stationId, plannedStart: today, due: today, plannedMinutes: 120, reason: 'Adjust time' })
+
+  const copy = await restore(await backup(dir), join(dir, 'copy'))
+  const restored = open('books.sqlite', copy)
+  assert.deepEqual(state(restored), state(db))
+
+  // Tamper workPlans dates out of range
+  restored.prepare('UPDATE workPlans SET plannedStart=? WHERE workId=?').run('1999-01-01', wo)
+  await assert.rejects(backup(copy), /Work schedule dates are out of range/)
+  restored.prepare('UPDATE workPlans SET plannedStart=? WHERE workId=?').run(today, wo)
+
+  // Tamper circular BOM directly in SQL: make raw depend on sub when sub depends on raw
+  const otherItem = send('item', { sku: 'X', name: 'X', supplier: 'S', qty: 1, min: 0, target: 1, pack: 1, cost: 10, price: 20 })
+  const copy2 = await restore(await backup(dir), join(dir, 'copy2'))
+  const r2 = open('books.sqlite', copy2)
+  const bomRawId = post(r2, { entityId, type: 'bom', itemId: raw, reason: 'Temp', lines: [{ itemId: otherItem, qty: 1 }] })
+  r2.prepare('UPDATE bomParts SET itemId=? WHERE bomId=?').run(sub, bomRawId)
+  await assert.rejects(backup(copy2), /circular/)
+
+  // Verify foreign station on workPlans fails backup verification
+  const otherEntity = post(restored, { type: 'entity', name: 'Other' })
+  post(restored, { entityId: otherEntity, type: 'modules', enabled: ['manufacturing'] })
+  const foreignStation = post(restored, { entityId: otherEntity, type: 'station', name: 'Foreign', dailyMinutes: 60 })
+  restored.prepare('UPDATE workPlans SET stationId=? WHERE workId=?').run(foreignStation, wo)
+  await assert.rejects(backup(copy), /station does not belong/)
+})
