@@ -5,3 +5,6 @@ node_modules/
 .env*
 setup-code.txt
 backups/
+.freerp-recovered
+.freerp-practice
+.restore-in-progress

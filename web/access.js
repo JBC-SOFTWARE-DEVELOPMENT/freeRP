@@ -28,7 +28,13 @@ export const changeFields=()=>pass('previous','Current or temporary passphrase',
 export async function signIn(headers,logo) {
   const response=await fetch(url,{headers})
   if (!response.ok) throw Error('Unable to reach the local server.')
-  const {actor,setup}=await response.json()
+  const {actor,setup,copy}=await response.json()
+  if (copy) {
+    const banner=document.createElement('div')
+    banner.className='copy-banner'
+    banner.textContent=copy+' · Changes stay in this copy'
+    document.body.prepend(banner)
+  }
   if (actor) {
     headers['X-freeRP-Session']=actor.nonce
     if (!actor.mustChange) {
@@ -43,7 +49,7 @@ export async function signIn(headers,logo) {
   const main=document.querySelector('main')
   main.innerHTML=`<div class="brand">${logo}freeRP</div>
     <section><h1>${title}</h1>
-    ${setup?'<p>Open <b>setup-code.txt</b> in your local freeRP data folder. By default it’s in <b>.freerp</b> inside your home folder. Copy the one-time code here.</p><p>Save your owner passphrase somewhere safe. This preview cannot reset it.</p>':''}
+    ${setup?'<p>Open <b>setup-code.txt</b> in the data folder shown in the freeRP startup window. '+(copy?'Use the folder for this copy.':'The default is <b>.freerp</b> inside your home folder.')+' Copy the one-time code here.</p><p>Save your owner passphrase somewhere safe. This preview cannot reset it.</p>':''}
     ${type!=='login'?'<p>Use a private passphrase of at least 15 characters. Your account stays on this computer.</p>':''}
     <form method="post">
       ${setup?'<label>One-time setup code<input name="code" autocomplete="off" type="password" required></label>':''}

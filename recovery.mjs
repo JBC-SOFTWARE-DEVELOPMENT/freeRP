@@ -115,6 +115,7 @@ export async function restore(folder, dest) {
     if (await hash(path) !== manifest.sha256[name]) throw new Error('Restored file does not match backup.')
     inspect(path, true)
   }
+  writeFileSync(join(dest,'.freerp-recovered'),'',{flag:'wx',mode:0o600})
   unlinkSync(marker)
   return dest
 }

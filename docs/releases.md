@@ -1,5 +1,13 @@
 # Local preview releases
 
+## 0.11.0 · Local start and recovery menu
+
+Open **Start freeRP.cmd** on Windows or run `node launcher.mjs`. Follow the [menu guide](recovery.md#use-the-start-menu). No database migration is needed from 0.10. The server now claims its port before opening files, so a busy port stops a launch before an upgrade can begin. New practice and restored folders carry a marker that displays a banner in the browser. Copies made with earlier versions have no marker. Keep those separate and check the data folder in the startup window.
+
+REA observed that the public [Business Central restore guide](https://learn.microsoft.com/en-us/dynamics365/business-central/dev-itpro/administration/tenant-admin-center-backup-restore) restores to a new environment with a distinct name, evidence `ev_560b9f5aa0bcd4bf32e8aa9be613394cde8548fb5d17a089752f9714ef516521`. A separate request for an Odoo guide returned HTTP 403 and provided no workflow evidence. The local menu, copy folders, confirmation and persistent banner are freeRP design choices. A fresh REA browser saw the practice banner and owner setup instructions in the local build, evidence `ev_78bc34db847d4c6c2ccf82c938144bcbb844143a0785b0d7e5a44a3c8b6e12ab`.
+
+All 62 automated tests passed. The menu tests cover an occupied port, cancelled restore, damaged snapshot, verification by path and independent copies. Chromium exercised keyboard sign-in, a 390-pixel layout, company creation, backup, restore and reopening with fictional data. The Windows command file displayed the menu. The operating system's handoff to the default browser, a second computer, assistive hardware and an independent operator remain unverified.
+
 ## 0.10.0 · Multi-item sales and month-end rehearsal
 
 Try the [sales walkthrough](../README.md#combine-several-items-and-shipments) and [practice month](pilot.md). One quote can reserve several items across bins, lots and serials. Each shipment can include part of the order. Choose whole shipments for a combined invoice. A payment or refund settles against its net balance. A credit returns stock to the original location and cost source. Each line keeps its own receipt or shipment history, and each action posts in one database transaction. Older single-line records retain their entry numbers.

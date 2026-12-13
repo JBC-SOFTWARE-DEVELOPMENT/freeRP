@@ -2,13 +2,17 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.10.0 · Local team preview · [MIT license](LICENSE)**
+**0.11.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
 ## Run it
 
-Use Node.js 24.2 or newer. Tested on Windows with Node 26.13.1. There are no npm packages to install or external services to configure.
+Use [Node.js](https://nodejs.org/) 24.2 or newer. Tested on Windows with Node 26.13.1. There are no npm packages to install or external services to configure.
+
+**On Windows**, extract the whole ZIP, open the freeRP folder and double-click **Start freeRP.cmd**. Choose **2** to practice with fictional records in a new folder. Choose **1** to open the regular data folder. Keep the window open. If the browser does not open, copy the local address shown in the window into your browser. Press Ctrl+C in the window to stop the server.
+
+On other systems, open a terminal in the extracted freeRP folder and run `node launcher.mjs` for the same menu. See [the menu and common problems](docs/recovery.md#use-the-start-menu) for backups and recovery. To skip the menu and open the regular folder directly, run the following.
 
 ```sh
 node server.mjs
@@ -18,7 +22,7 @@ Open [freeRP on this computer](http://127.0.0.1:4317/). Stop the server with Ctr
 
 ### Create your owner account
 
-On the first visit, including an upgrade from an earlier preview, open `setup-code.txt` inside your data folder. On Windows, enter `%USERPROFILE%\.freerp` in File Explorer to open the default folder. Copy the code into **Create owner account**, choose a username and enter a private passphrase of 15 to 256 characters twice. Keep the passphrase safe. This preview has no forgotten-owner reset. freeRP removes the code file after setup. Never send the code to anyone.
+On the first visit, open `setup-code.txt` inside the data folder printed in the startup window. On Windows, enter `%USERPROFILE%\.freerp` in File Explorer for the regular default folder. Each practice workspace has its own setup file. Copy the code into **Create owner account**, choose a username and enter a private passphrase of 15 to 256 characters twice. Keep the passphrase safe. This preview has no forgotten-owner reset. freeRP removes the code file after setup. Never send the code to anyone.
 
 The owner controls all companies and the sample. Use fictional records on a trusted computer. Keep the server local.
 

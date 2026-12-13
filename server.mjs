@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { once } from 'node:events'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -10,15 +11,8 @@ import { seed } from './sample.mjs'
 import { backup, startupBackup } from './recovery.mjs'
 
 const dir = process.env.FREERP_HOME || join(homedir(), '.freerp')
-mkdirSync(dir, { recursive: true, mode: 0o700 })
-await startupBackup(dir)
-const books = new DatabaseSync(join(dir, 'books.sqlite'))
-const demo = new DatabaseSync(join(dir, 'sample.sqlite'))
-init(books)
-init(demo)
-demo.exec('BEGIN IMMEDIATE')
-if (!demo.prepare('SELECT 1 FROM entities LIMIT 1').get()) seed(demo)
-demo.exec('COMMIT')
+const copy = existsSync(join(dir,'.freerp-recovered')) ? 'Recovered copy' :
+  existsSync(join(dir,'.freerp-practice')) ? 'Practice workspace' : ''
 
 const files = new Map([['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css'],
   ['/team.js','text/javascript'], ['/access.js','text/javascript'],
@@ -27,9 +21,10 @@ const files = new Map([['/', 'text/html'], ['/app.js', 'text/javascript'], ['/st
   ['/xlsx.js','text/javascript'],
   ['/statements.js','text/javascript'], ['/finance.js','text/javascript'],
   ['/sales.js','text/javascript'], ['/import.js','text/javascript'], ['/procurement.js','text/javascript'], ['/procurement.css','text/css']])
-const auth = identity(books,dir)
+let books, demo, auth
 
 const server = createServer(async (req, res) => {
+  if (!auth) return res.writeHead(503,{'Retry-After':'2'}).end('Starting freeRP. Reload in a moment.')
   const host = '127.0.0.1:' + server.address().port
   const send = (status, data) => {
     res.writeHead(status, { 'Content-Type': 'application/json' })
@@ -51,7 +46,7 @@ const server = createServer(async (req, res) => {
     if (req.url === '/favicon.ico') return res.writeHead(204).end()
     if (req.headers['x-freerp'] !== '1') return send(403, 'Missing X-freeRP header.')
     const login=req.url==='/api/v1/session'
-    if (login && req.method==='GET') return send(200,auth.status(req))
+    if (login && req.method==='GET') return send(200,{...auth.status(req),copy})
     if (req.url==='/api/v1/inbox' && req.method==='GET') return send(200,inbox(books,auth.requireActor(req,false)))
     if (req.url === '/api/v1/backup' && req.method === 'POST') {
       if (auth.requireActor(req).role!=='owner') deny()
@@ -91,7 +86,26 @@ const server = createServer(async (req, res) => {
     send(500, 'Database or server error. Reload to verify the last entry.')
   }
 })
-server.listen(Number(process.env.PORT ?? 4317), '127.0.0.1', () => {
-  console.log('freeRP  http://127.0.0.1:' + server.address().port + '/')
-  console.log('Local data in ' + dir)
-})
+// Claim the port before opening or upgrading either database.
+server.listen(Number(process.env.PORT ?? 4317), '127.0.0.1')
+await once(server,'listening')
+try {
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  await startupBackup(dir)
+  books = new DatabaseSync(join(dir, 'books.sqlite'))
+  demo = new DatabaseSync(join(dir, 'sample.sqlite'))
+  init(books)
+  init(demo)
+  demo.exec('BEGIN IMMEDIATE')
+  if (!demo.prepare('SELECT 1 FROM entities LIMIT 1').get()) seed(demo)
+  demo.exec('COMMIT')
+  auth = identity(books,dir)
+} catch (error) {
+  server.close()
+  demo?.close()
+  books?.close()
+  throw error
+}
+export const url='http://127.0.0.1:' + server.address().port + '/'
+console.log('freeRP  ' + url)
+console.log('Local data in ' + dir)

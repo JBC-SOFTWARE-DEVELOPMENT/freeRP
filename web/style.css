@@ -118,6 +118,10 @@ form[data-type=reserve] legend, form .fields label { overflow-wrap:anywhere }
 [role=alert] { color:#ab241d }
 #notice:not(:empty) { position:fixed; z-index:3; bottom:24px; right:24px; background:#201c30; color:white; border-radius:8px; padding:12px 20px }
 .gate aside,.staff aside { display:none }
+.copy-banner { padding:9px 12px; text-align:center; background:#fff0bd; color:#4e3702; font-weight:650 }
+@media(min-width:981px) {
+  body:not(.gate,.staff) .copy-banner { margin-left:var(--nav) }
+}
 .gate main { margin:clamp(28px,8vh,98px) auto; max-width:540px; padding:20px }
 .gate .brand { justify-content:center }
 .gate h1 { font-size:28px; width:auto }

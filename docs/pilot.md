@@ -2,7 +2,9 @@
 
 Use fictional records. This practice run checks whether the same purchase, sale and return agree in stock, the customer account and the books. It also checks that the business can recover its records.
 
-Start a separate local copy for practice. From the extracted freeRP folder, open PowerShell and run the following. This creates a fresh data folder and leaves your usual one alone.
+On Windows, open **Start freeRP.cmd** and choose **2** for a new practice workspace. Use the local address shown in that window. Check the **Practice workspace** banner and use the setup file from that copy. For recovery, choose **5** and then **P** to enter the backup path displayed by the practice workspace. Follow [the menu guide](recovery.md#use-the-start-menu). Skip the PowerShell commands if using the menu.
+
+If you prefer to launch the practice server yourself, open PowerShell in the extracted freeRP folder and run the following. This creates a fresh data folder and leaves your usual one alone.
 
 ```powershell
 $env:FREERP_HOME = Join-Path $HOME ("freeRP-practice-" + [guid]::NewGuid())
@@ -10,7 +12,9 @@ $env:PORT = "4320"
 node server.mjs
 ```
 
-Open [the practice server](http://127.0.0.1:4320/). Use the setup file inside the folder shown by that server. Follow [owner setup](../README.md#create-your-owner-account). In the sample, select **Company → + New company** and name it **Practice shop**. Leave all workflows on. Use **January 10, 2025** for every posting date until the month closes. The form defaults to the current UTC date each time.
+For the PowerShell method, open [the practice server](http://127.0.0.1:4320/). This manually selected folder has no practice banner.
+
+With either method, follow [owner setup](../README.md#create-your-owner-account). In the sample, select **Company → + New company** and name it **Practice shop**. Leave all workflows on. Use **January 10, 2025** for every posting date until the month closes. The form defaults to the current UTC date each time.
 
 ## Buy and pay
 

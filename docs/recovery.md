@@ -2,6 +2,29 @@
 
 Each backup contains **all companies in both databases**, including sample records. It lives in the `backups` folder inside your data folder. The default location is `.freerp` in your home directory. If you use `FREERP_HOME`, use the same setting for the server and backup commands.
 
+## Use the start menu
+
+On Windows, double-click **Start freeRP.cmd** in the extracted freeRP folder. On other systems use `node launcher.mjs`. Each run performs one task. You can press Enter at the main menu to exit. The menu uses the current computer account's file permissions. Use a trusted, private computer.
+
+| Choose | What happens |
+|---|---|
+| 1 · Open freeRP | Opens the regular data folder printed above the menu. Stop the previous server first. |
+| 2 · Start a practice workspace | Creates a separate empty set of books and a sample company. Set up an owner for this copy. Look for the practice banner. |
+| 3 · Back up | Saves and verifies the regular folder. Copy the whole backup folder to private storage on another device. To back up a practice or recovered copy, use **Company setup → Back up now** inside that copy. |
+| 4 · Check a backup | Choose a listed folder or type **P** and paste the full path to a trusted folder containing `manifest.json`. Check the creation time before deciding which backup to use. |
+| 5 · Restore a backup | Choose the same folder. Check the path and type **YES** to create and open a verified copy. Press Enter to cancel. The original stays in place. |
+| 6 · Reopen a copy | Choose the dated practice or recovered folder. Use its own login. Check for the banner before making changes. |
+
+The menu keeps copies in a separate folder beside your regular data folder. Its default name is `.freerp-copies`. Copy names use UTC. They stay on disk until you remove them. Keep them private. Each copy opens on its own local address, which may change when reopened. Close old tabs and use the address shown in the new window.
+
+### Common problems
+
+- **No browser window** — Open the address shown in the startup window. If Node.js is missing or too old, install [Node.js](https://nodejs.org/) 24.2 or later and reopen the launcher.
+- **Port already in use** — Check whether freeRP is already open. Use that window or stop it with Ctrl+C before starting the regular folder again. Leave unfamiliar processes alone.
+- **Unexpected owner setup or missing companies** — Stop and check the data folder, copy banner and company menu. Switch between the sample and your books. On a restored copy, use the owner passphrase from the backup. Never create a new company to replace missing records until you have checked the folder.
+- **Checksum mismatch or incomplete restore** — Keep the original untouched. Try another complete backup in a fresh copy. Compare the last transaction, balances, permissions and outstanding work before using the copy.
+- **Need help** — Record the freeRP and Node versions, operating system, chosen step, expected result and error message. Use invented data to reproduce the issue. Remove names, paths and financial details from screenshots. Follow [private reporting guidance](../SECURITY.md) for security concerns.
+
 ## Make a backup
 
 Sign in as owner and select **Company setup → Back up now**. Wait for the folder path to appear. You can also run this command in the freeRP project folder.
