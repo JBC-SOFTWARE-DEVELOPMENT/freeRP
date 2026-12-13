@@ -11,8 +11,9 @@ import { initFinance, finance, financeState, financeTypes, postingDay, dueDate, 
 import { initTeam } from './identity.mjs'
 import { initSourcing, sourcingState } from './sourcing.mjs'
 import { conversion, unitChoices } from './web/units.js'
+import { initProduction, production, productionState, productionTypes } from './production.mjs'
 
-export const schemaVersion = 11
+export const schemaVersion = 12
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -125,6 +126,7 @@ export function init(db) {
     CREATE INDEX cashHistory ON cashClasses(eventId);
     UPDATE revision SET token=hex(randomblob(16));
     PRAGMA user_version=11`)
+    if (version<12) initProduction(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -170,6 +172,7 @@ export function state(db) {
   return {
     ...moduleState(db),
     ...financeState(db),
+    ...productionState(db),
     ...purchaseState(db),
     ...sourcingState(db),
     ...warehouseState(db),
@@ -278,6 +281,7 @@ function record(db, cmd, quote, sameInvoice = false) {
   check(cmd.quantityUnit===undefined || ['order','receive','sale','issue'].includes(type),'Enter this quantity in base units.')
   const journal = (db,event,entries,created)=>writeJournal(db,event,entries,created,cmd.postingDate)
   if (financeTypes.includes(type)) return finance(db,cmd,journal)
+  if (productionTypes.includes(type) || type==='cancelWork') return production(db,cmd,journal)
   if (salesTypes.includes(type)) return sales(db,cmd,journal)
   if (['bin','transfer','count'].includes(type)) return warehouse(db,cmd,journal)
   const created = new Date().toISOString()

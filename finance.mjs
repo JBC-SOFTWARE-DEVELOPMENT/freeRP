@@ -60,7 +60,8 @@ export function initFinance(db) {
 export function financeState(db) {
   return {
     accounts:[...Object.entries(defaults).flatMap(([kind,names])=>names.map(name=>({name,kind,controlled:protectedAccounts.has(name)}))),
-      ...db.prepare('SELECT * FROM accounts ORDER BY id').all()],
+      ...db.prepare('SELECT * FROM accounts ORDER BY id').all().map(({productionRole,...a})=>
+        productionRole?{...a,productionRole,controlled:true}:a)],
     periods:db.prepare('SELECT * FROM periods ORDER BY id').all(),
     cashClasses:db.prepare('SELECT * FROM cashClasses ORDER BY id').all(),
     budgets:db.prepare('SELECT * FROM budgets ORDER BY id').all(),
@@ -110,13 +111,15 @@ const lock = (db,id)=>db.prepare('SELECT through FROM periods WHERE entityId=? O
 
 export function postingDay(db,event,value) {
   const date = day(value)
-  const {entityId,itemId,sourceId,orderId} = event
+  const {entityId,itemId,sourceId,orderId,type} = event
   check(date<=new Date().toISOString().slice(0,10),'Choose today or an earlier posting date.')
   check(date>lock(db,entityId),'This period is closed. Use an open posting date.')
+  const moveItem = ['bom','workOrder','workCost','cancelWork'].includes(type) ? null : itemId
   const conflict = db.prepare(`SELECT 1 FROM events e WHERE e.entityId=? AND e.postingDate>? AND
     (e.id=? OR e.orderId=? OR (e.itemId=? AND EXISTS(SELECT 1 FROM moves m WHERE m.eventId=e.id))
-      OR e.sourceId=? OR e.sourceId=(SELECT sourceId FROM events WHERE id=?)) LIMIT 1`)
-    .get(entityId,date,sourceId ?? null,orderId,itemId,sourceId ?? null,sourceId ?? null)
+      OR e.sourceId=(SELECT id FROM events WHERE id=? AND type<>'bom')
+      OR e.sourceId=(SELECT p.sourceId FROM events p JOIN events g ON g.id=p.sourceId WHERE p.id=? AND g.type<>'bom')) LIMIT 1`)
+    .get(entityId,date,sourceId ?? null,orderId,moveItem,sourceId ?? null,sourceId ?? null)
   check(!conflict,'A linked transaction or stock movement is dated later. Choose a later posting date.')
   return date
 }
@@ -133,7 +136,7 @@ export function returnedTax(source,qty,prior) {
 
 function kindOf(db,id,name) {
   return Object.keys(defaults).find(k=>defaults[k].includes(name)) ??
-    db.prepare('SELECT kind FROM accounts WHERE entityId=? AND name=? COLLATE BINARY').get(id,name)?.kind
+    db.prepare("SELECT kind FROM accounts WHERE entityId=? AND name=? COLLATE BINARY AND productionRole=''").get(id,name)?.kind
 }
 
 function reconcile(db,cmd,created) {

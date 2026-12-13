@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.13.0 · Local team preview · [MIT license](LICENSE)**
+**0.14.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -139,13 +139,25 @@ Before closing, open an **Entry** to check its amounts. For an open manual journ
 
 Use one journal per purpose. Separate bank transfers from fees. A journal mixing money in and out with other accounts stays under **Needs review** even when its net is zero. Check these entries with a bookkeeper before relying on gross totals. This management report covers accounts marked Cash or bank. Confirm local reporting requirements separately.
 
+## Build products from stock
+
+Manufacturing is optional and starts turned off. Open **Company setup** and turn on **Manufacturing and work orders** to show **Manufacturing** in the workspace menu.
+
+1. Open **Manufacturing → New bill of materials**. Select the finished product and add one or more component items with whole-unit quantities per finished unit. The screen shows **Can make now** from unreserved stock and the estimated material cost per unit.
+2. Open **New work order**, choose the bill of materials, enter the build quantity and set a due date. Serialized finished items build one unit per work order. Planned orders do not reserve component stock; instead, **Material requirements** totals components needed across all planned orders, shows incoming purchase quantities and highlights shortages with a shortcut to order missing parts.
+3. Open a work order number (`WO-…`) to print or save a PDF pick list, or choose **Start build**. Starting checks current unreserved stock across bins, lots and serials and moves component value from **Inventory** into **Work in progress**.
+4. Use **Add cost** while a build is in progress to apply labor minutes at an hourly rate and overhead to **Work in progress** against **Applied labor** and **Applied overhead**.
+5. Choose **Finish build** and select the destination bin, optional lot or serial number. Moving-average and FIFO finished items capitalize the full **Work in progress** balance; standard-cost items receive at catalog standard cost and post any difference to **Production variance**.
+
+You can cancel a planned, in-progress or completed work order as long as its finished stock has not moved or been reserved. Cancellation reverses applied costs, returns issued components to their original bins and cost layers, and stays available from **Trace** even if the manufacturing switch is later turned off. In this version, only the owner accesses Manufacturing.
+
 ## Correct a mistake
 
 Open an item's activity or select the entry number in a table. Cancel remaining units on an order, reverse a mistaken posting, or record a partial customer or supplier return. Review the amount, enter a reason and confirm. Open the original entry again to see the linked correction. A reversal retains all original records. No external payment or refund takes place.
 
 For a partially or fully paid supplier invoice reverse all payments first, then the bill. A receipt reversal reopens units for delivery. A supplier return closes those units. Both require enough unbilled quantity on the order and enough stock in the original bin and lot. FIFO also requires the original receipt layer. A reversal undoes recorded freight and requires the original cost. A return leaves freight paid and posts cost differences to variance. If part has already been returned, use a return for any remainder.
 
-Open **Company setup** to choose purchasing, warehouse controls, sales, jobs and bookkeeping. Turning a workflow off blocks new work and keeps history, reports and corrections. Re-enable it to finish outstanding orders.
+Open **Company setup** to choose purchasing, warehouse controls, sales, manufacturing, jobs and bookkeeping. Turning a workflow off blocks new work and keeps history, reports and corrections. Re-enable it to finish outstanding orders.
 
 ## Try a purchase with staff
 
@@ -164,7 +176,7 @@ The owner can assign a dated task, reset a staff passphrase or disable an accoun
 - **Download data** exports all companies in the selected database as JSON. **Export CSV** exports the current view. **Purchasing → Download draft** groups replenishment suggestions by supplier. For a restorable snapshot choose **Company setup → Back up now**. Read the [backup and upgrade guide](docs/recovery.md) before upgrading.
 - Reorder when unreserved stock plus outstanding units falls below the minimum. Round the gap to target up to a full pack. All stock moves in whole units. Opening stock uses the unnamed lot. Every sale or job issue checks availability in its selected lot.
 - The journal uses integer USD cents, cash sales, exact invoice matching and partial or full bill-line payments. Each command posts atomically. For standard costing, a receipt at a quoted price posts the difference from standard inventory cost to Purchase price variance. Reports sum selected records across a common chart. Combined companies have no currency translation or internal eliminations.
-- Use test records. The owner can reopen periods. The cash report lists movements without classifying operating, investing and financing activities. The owner's browser loads all companies. Staff receive a filtered view. Testing includes a [5,000-event practice company](docs/capacity.md), staff browser profiles on one computer and two simultaneous sales against one remaining unit. Larger capacities, network deployments and live books remain unverified.
+- Use test records. The owner can reopen periods. The owner's browser loads all companies. Staff receive a filtered view. Manufacturing uses single-level bills of materials and whole-unit base quantities without automatic purchasing or machine capacity scheduling. Testing includes a [5,000-event practice company](docs/capacity.md), staff browser profiles on one computer and two simultaneous sales against one remaining unit. Larger capacities, network deployments and live books remain unverified.
 
 ## Local API v1
 
@@ -216,7 +228,13 @@ GET `/api/v1/books` for the current user's workspace. Only the owner can use `/a
 | budget | entityId, account, month (YYYY-MM), amount in cents |
 | close | entityId, through (completed month end), reason |
 | reopen | entityId, reason |
-| modules | entityId, enabled (array containing any of purchasing, warehouse, sales, jobs, finance) |
+| bom | entityId, itemId, reason, lines (itemId, qty per finished unit) |
+| workOrder | entityId, eventId of BOM, qty, due (YYYY-MM-DD), reason. Optional project and department |
+| startWork | entityId, eventId of planned work order, reason |
+| workCost | entityId, eventId of in-progress work order, reason, and minutes with rate (cents/hr) and/or overhead (cents). Optional person |
+| finishWork | entityId, eventId of in-progress work order, reason. Optional binId, lot and serial (required if serialized) |
+| cancelWork | entityId, eventId of uncancelled work order, reason |
+| modules | entityId, enabled (array containing any of purchasing, warehouse, sales, manufacturing, jobs, finance) |
 | rules | entityId, purchases and payments (booleans for owner review) |
 | decision | entityId, requestId, outcome (approved, rejected or cancelled), reason |
 | assign | entityId, assignee (staff ID), title, due (YYYY-MM-DD) |

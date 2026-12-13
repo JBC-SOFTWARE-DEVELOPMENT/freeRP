@@ -213,3 +213,50 @@ test('restored pack history agrees with base quantities and rejects an inconsist
   restored.prepare('UPDATE events SET unitFactor=5 WHERE id=?').run(id)
   await assert.rejects(backup(copy),/unit conversion/)
 })
+
+test('manufacturing BOMs, work orders and WIP survive backup and restore while tampered records fail verification', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'Works' })
+  const send = (type, fields) => post(db, { entityId, type, reason: 'Verify mfg', ...fields })
+  send('modules', { enabled: ['purchasing', 'warehouse', 'sales', 'jobs', 'finance', 'manufacturing'] })
+  const part = send('item', { sku: 'P', name: 'Part', supplier: 'S', qty: 10, min: 1, target: 5, pack: 1, cost: 100, price: 200 })
+  const fin = send('item', { sku: 'F', name: 'Fin', supplier: 'S', qty: 0, min: 1, target: 5, pack: 1, cost: 300, price: 500 })
+  const bom = send('bom', { itemId: fin, lines: [{ itemId: part, qty: 2 }] })
+  const today = new Date().toISOString().slice(0, 10)
+  const woOpen = send('workOrder', { eventId: bom, qty: 1, due: today })
+  send('startWork', { eventId: woOpen })
+  const costId = send('workCost', { eventId: woOpen, minutes: 30, rate: 1000, overhead: 50 })
+  const woDone = send('workOrder', { eventId: bom, qty: 1, due: today })
+  send('startWork', { eventId: woDone })
+  send('finishWork', { eventId: woDone })
+  const woCancelled = send('workOrder', { eventId: bom, qty: 1, due: today })
+  send('startWork', { eventId: woCancelled })
+  send('cancelWork', { eventId: woCancelled })
+
+  const copy = await restore(await backup(dir), join(dir, 'copy'))
+  const restored = open('books.sqlite', copy)
+  assert.deepEqual(state(restored), state(db))
+
+  // Tamper bomParts
+  restored.prepare('UPDATE bomParts SET qty=2 WHERE bomId=?').run(bom)
+  restored.prepare('DELETE FROM bomParts WHERE bomId=?').run(bom)
+  await assert.rejects(backup(copy), /Bill of materials/)
+  restored.prepare('INSERT INTO bomParts VALUES(?,?,2)').run(bom, part)
+
+  // Tamper workDates
+  restored.prepare('UPDATE workDates SET due=? WHERE workId=?').run('1999-01-01', woOpen)
+  await assert.rejects(backup(copy), /precedes/)
+  restored.prepare('UPDATE workDates SET due=? WHERE workId=?').run(today, woOpen)
+
+  // Tamper workCosts
+  restored.prepare('UPDATE workCosts SET minutes=0 WHERE eventId=?').run(costId)
+  await assert.rejects(backup(copy), /Production cost/)
+  restored.prepare('UPDATE workCosts SET minutes=30 WHERE eventId=?').run(costId)
+
+  // Tamper WIP journal balance (keep journal balanced so verifyProduction catches the WIP mismatch)
+  restored.exec(`UPDATE lines SET debit=debit+1 WHERE eventId=${costId} AND account='Work in progress';
+    UPDATE lines SET credit=credit+1 WHERE eventId=${costId} AND account='Applied labor'`)
+  await assert.rejects(backup(copy), /work in progress balance/)
+})

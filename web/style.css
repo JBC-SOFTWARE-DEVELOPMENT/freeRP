@@ -114,13 +114,14 @@ label { font-size:14px; font-weight:550 }
 .fields input,.fields select { font-size:16px; width:100%; font-weight:400 }
 input[type=checkbox] { min-height:auto; accent-color:var(--violet) }
 form .actions { justify-content:flex-end; margin-top:20px }
-#products .proc-line { padding-bottom:12px; border-bottom:1px solid var(--line) }
-#add-product, form[data-type=reserve] fieldset, form[data-type=ship] > .fields, form[data-type=credit] > .fields { margin-bottom:16px }
+#products .proc-line, #bom-parts .proc-line { padding-bottom:12px; border-bottom:1px solid var(--line) }
+#add-product, #add-part, form[data-type=reserve] fieldset, form[data-type=ship] > .fields, form[data-type=credit] > .fields { margin-bottom:16px }
 form[data-type=reserve] fieldset { min-width:0 }
 form[data-type=reserve] legend, form .fields label { overflow-wrap:anywhere }
 @media (min-width:680px) {
   #products .proc-line { grid-template-columns:minmax(0,1fr) 86px 112px 116px; gap:10px }
-  #products .proc-line button { padding-inline:5px }
+  #bom-parts .proc-line { grid-template-columns:minmax(0,1fr) 110px 100px; gap:10px }
+  #products .proc-line button, #bom-parts .proc-line button { padding-inline:5px }
 }
 [role=alert] { color:#ab241d }
 #notice:not(:empty) { position:fixed; z-index:3; bottom:24px; right:24px; background:#201c30; color:white; border-radius:8px; padding:12px 20px }
@@ -187,9 +188,10 @@ footer button { white-space:normal; overflow-wrap:anywhere }
   .search input { font-size:16px }
   main table:has(.link):not(:has(.bin-note)) :is(td,th):is(:nth-child(2),:nth-child(4),:nth-child(5),:last-child) { display:none }
   main table:has(.bin-note) :is(td,th):is(:nth-child(2),:nth-child(3),:nth-child(4),:nth-child(6)) { display:none }
-  #sales-tasks td:nth-child(2),#sales-tasks th:nth-child(2) { display:none }
-  #sales-tasks td { white-space:normal; overflow-wrap:anywhere; padding-inline:3px }
-  #sales-tasks button { display:block; white-space:normal; margin:4px 0; padding:6px; width:100% }
+  #sales-tasks td:nth-child(2),#sales-tasks th:nth-child(2),
+  #mfg-orders td:nth-child(2),#mfg-orders th:nth-child(2),#mfg-orders td:nth-child(3),#mfg-orders th:nth-child(3) { display:none }
+  #sales-tasks td,#mfg-orders td { white-space:normal; overflow-wrap:anywhere; padding-inline:3px }
+  #sales-tasks button,#mfg-orders button { display:block; white-space:normal; margin:4px 0; padding:6px; width:100% }
   .mobile-sale { display:block; max-width:32vw; overflow-wrap:anywhere }
   .bin-note { display:block; overflow-wrap:anywhere; max-width:44vw }
   main tr:has(.bin-note) td:last-child button { display:block; margin:4px 0; width:100%; min-height:38px }

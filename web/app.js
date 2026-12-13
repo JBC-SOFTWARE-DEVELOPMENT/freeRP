@@ -8,13 +8,14 @@ import { cashLabels } from './statements.js'
 import { salesDesk, salesLabels } from './sales.js'
 import { procurement } from './procurement.js'
 import { importCatalog, catalogCommand } from './import.js'
+import { productionDesk, productionLabels, productionCommand, workSummary } from './production.js'
 
 const $ = selector => document.querySelector(selector)
 const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
-const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', jobs: 'Jobs', contacts:'Contacts',
+const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', manufacturing: 'Manufacturing', jobs: 'Jobs', contacts:'Contacts',
   team:'Team', statements:'Statements', warehouse:'Warehouse', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
-const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
+const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...productionLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
   requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
@@ -27,6 +28,7 @@ const paths = {
   inventory: 'M2 7 12 2 22 7 22 17 12 22 2 17Z M2 7 12 12 22 7 M12 12V22',
   purchasing: 'M2 3H5L8 16H20L23 6H6 M9 21a1 1 0 1 0 0-2 1 1 0 0 0 0 2 M19 21a1 1 0 1 0 0-2 1 1 0 0 0 0 2',
   sales: 'M4 2 7 4 10 2 13 4 16 2 20 4V22L16 20 13 22 10 20 7 22 4 20Z M8 9H16 M8 13H13',
+  manufacturing: 'M3 21V10L9 14V10L15 14V5H21V21H3 M7 17H9 M13 17H15',
   jobs: 'M3 6H21Q23 6 23 8V19Q23 21 21 21H3Q1 21 1 19V8Q1 6 3 6 M8 6V3H16V6 M1 12H23 M12 12V14',
   bills: 'M5 2H14L20 8V22H5Z M14 2V8H20 M9 12H16 M9 16H16',
   ledger: 'M2 4Q8 2 12 6Q16 2 22 4V20Q16 18 12 22Q8 18 2 20Z M12 6V22',
@@ -55,7 +57,7 @@ const option = (value, label, selected) => `<option value="${esc(value)}" ${sele
 let mode = localStorage.getItem('mode') === 'books' ? 'books' : 'sample'
 let entityId = Number(localStorage.getItem('company-' + mode))
 let page = 'inventory', filter = 'All items', query = '', group = 'account', all = false
-let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, lineNumbers, directory, requests
+let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, making, lineNumbers, directory, requests
 const pagesOf=lists(table)
 const itemIndex=new Map()
 const item = id => itemIndex.get(id)
@@ -63,7 +65,7 @@ const order = id => orders.find(o => o.id === id)
 const company = id => data.entities.find(c => c.id === id)?.name
 const endpoint = () => '/api/v1/' + mode
 const headers = { 'X-freeRP': '1' }
-const modules = { purchasing:'Purchasing and supplier bills', sales:'Sales', jobs:'Jobs', warehouse:'Warehouse transfers and counts', finance:'Bookkeeping and period close' }
+const modules = { purchasing:'Purchasing and supplier bills', sales:'Sales', manufacturing:'Manufacturing and work orders', jobs:'Jobs', warehouse:'Warehouse transfers and counts', finance:'Bookkeeping and period close' }
 let enabled
 const available = key => !Object.hasOwn(modules,key) || enabled.includes(key)
 
@@ -88,8 +90,10 @@ async function load() {
 }
 
 const sourcingDesk=()=>sourcing({actor,data,entityId,btn,esc,table,list:pagesOf.render,input,money,dialog})
+const makeDesk=()=>productionDesk({data,entityId,company,items,events,canOrder:available('purchasing'),btn,badge,sub,table,list:pagesOf.render,search,esc,option,binName,binOptions,dialog,money,number,input,select,dollars,sum,stats,match,saveCsv:rows=>{csv=rows}})
 function render() {
   pagesOf.clear()
+  making = null
   requests=data.requisitions && (actor.role!=='owner' || page==='purchasing') ? sourcingDesk() : null
   team=mode==='books' ? teamDesk({actor,data,entityId,table,list:pagesOf.render,btn,dialog,esc,money,input,number,select,option,stats,labels,requests}) : null
   if (actor.role!=='owner') {
@@ -119,21 +123,22 @@ function render() {
   directory = [...people.values()].sort((a,b) => a.name.localeCompare(b.name))
   lineNumbers = new Map(data.purchaseOrders.filter(scoped).flatMap(p =>
     p.lines.map((id,n) => [id,'PO-M' + String(p.id).padStart(4,'0') + ' / ' + (n+1)])))
-  enabled = data.moduleChanges.findLast(scoped)?.enabled ?? Object.keys(modules)
+  enabled = data.moduleChanges.findLast(scoped)?.enabled ?? Object.keys(modules).filter(k => k !== 'manufacturing')
   if (!available(page === 'bills' ? 'purchasing' : page)) {
     page = 'inventory'
     history.replaceState(null,'','#inventory')
   }
   const open = orders.filter(o => o.open).length
+  const openWork = events.filter(e => e.type === 'workOrder' && ['Planned','In progress'].includes(workSummary(events.filter(c => c.sourceId === e.id)).status)).length
   const pending = data.tasks?.filter(t=>!t.outcome && t.entityId===entityId && t.assignee===actor.id).length
   const nav = key => !available(key === 'bills' ? 'purchasing' : key) ? '' : `<a href="#${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key)}${pages[key]}
-    ${key==='team' && pending ? '<span>'+pending+'</span>' : key === 'purchasing' && open ? '<span>' + open + '</span>' : ''}</a>`
+    ${key==='team' && pending ? '<span>'+pending+'</span>' : key === 'purchasing' && open ? '<span>' + open + '</span>' : key === 'manufacturing' && openWork ? '<span>' + openWork + '</span>' : ''}</a>`
   $('aside').innerHTML = `<div class="brand">${icon('logo')}freeRP</div>
     <div class="company">${icon('company')}<select aria-label="Company" id="company">
     ${data.entities.map(c => option(c.id,c.name,c.id === entityId)).join('')}
     ${option('new','+ New company')}${option('switch',mode === 'sample' ? 'Open my books' : 'Try sample data')}
     </select>${icon('down')}</div>
-    <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','jobs','contacts'].map(nav).join('')}
+    <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','manufacturing','jobs','contacts'].map(nav).join('')}
     <h2>Finance</h2>${['bills','ledger','reports','statements'].map(nav).join('')}
     ${team?nav('team'):''}</nav>
     <footer>${entityId ? btn('setup',icon('company') + 'Company setup') : ''}
@@ -141,11 +146,12 @@ function render() {
     ${btn('password','Change passphrase')}${btn('logout','Sign out · '+esc(actor.login))}
     <div><i></i>Local database${mode === 'sample' ? ' · Sample' : ''}</div></footer>`
   document.title = pages[page] + ' · freeRP'
-  const actions = { inventory:['item','New item'], contacts:['contact','New contact'], sales:['sale','New sale'], jobs:['issue','Issue parts'], bills:['bill','New bill'] }
+  const actions = { inventory:['item','New item'], contacts:['contact','New contact'], sales:['sale','New sale'], manufacturing:['workOrder','New work order'], jobs:['issue','Issue parts'], bills:['bill','New bill'] }
   const action = page === 'warehouse' ? ['bin','New bin'] : actions[page]
   main.innerHTML = `<header><button type="button" data-do="menu" aria-controls="workspace" aria-expanded="false">${icon('menu')}<span class="sr">Menu</span></button>
     <h1 tabindex="-1">${pages[page]}</h1>${entityId && page!=='team' ? btn('csv',icon('download') + 'Export CSV') +
       (page === 'inventory' ? btn('import','Import CSV or Excel') : '') +
+      (page === 'manufacturing' ? btn('bom','New bill of materials') : '') +
       (action ? btn(action[0],icon('plus') + action[1],'','primary') : '') : ''}</header>
     <div id="body"></div>`
   if (!entityId) {
@@ -164,6 +170,10 @@ function render() {
   else if (page === 'contacts') {
     $('#body').innerHTML = `<section><div class="bar"><h2>Suppliers and customers</h2>${search('contacts')}</div><div id="results"></div></section>`
     contactRows()
+  }
+  else if (page === 'manufacturing') {
+    making = makeDesk()
+    making.render()
   }
   else if (page === 'reports') reports()
   else transactions()
@@ -405,7 +415,8 @@ function dialog(title,content) {
     ${btn('close',icon('close') + '<span class="sr">Close</span>')}</header>${content}`
   const posting = modal.querySelector('form[data-type]')
   if (posting && !posting.dataset.team && ['item','sale','issue','receive','bill','pay','transfer','count','reverse','return','order','ship',
-    'invoice','credit','collect','refund','undoCash','unship','release','decline','proc-match','proc-purchase','reserve','estimate','lead'].includes(posting.dataset.type)) {
+    'invoice','credit','collect','refund','undoCash','unship','release','decline','proc-match','proc-purchase','reserve','estimate','lead',
+    'bom','workOrder','startWork','workCost','finishWork','cancelWork'].includes(posting.dataset.type)) {
     const day = new Date().toISOString().slice(0,10)
     posting.querySelector('[role=alert]').insertAdjacentHTML('beforebegin',
       `<label>Posting date <input type="date" required name="postingDate" max="${day}" value="${day}"></label>`)
@@ -473,14 +484,23 @@ function trace(id) {
     if (max < e.qty - e.returned) note += 'Only unbilled stock still available in the original bin and lot can be returned. Reverse related payments and bills first if needed.'
   }
   if (e.type==='sale') actions += btn('receipt','Cash receipt',id)
+  const bomParts = e.type === 'bom' ? data.bomParts.filter(p => p.bomId === id) : []
+  const workDate = e.type === 'workOrder' ? data.workDates.find(d => d.workId === id)?.due : ''
+  const workStatus = e.type === 'workOrder' ? workSummary(events.filter(r => r.sourceId === id)).status : ''
+  const workCost = e.type === 'workCost' ? data.workCosts.find(c => c.eventId === id) : null
+  if (e.type === 'workOrder' && workStatus !== 'Cancelled') actions += btn('cancelWork', 'Cancel work order', id)
   dialog(labels[e.type] + ' · Entry ' + id,`<p>${i ? esc(i.name)+' · '+esc(i.sku)+' · ' : ''}Posted ${e.postingDate}</p><p>Recorded ${new Date(e.created).toLocaleString()}</p>
     <p>${esc(refs.filter(Boolean).join(' · '))}</p>
+    ${workDate ? `<p>Due ${esc(workDate)} · Status ${esc(workStatus)}</p>` : ''}
+    ${workCost ? `<p>Labor ${workCost.minutes} min at ${money(workCost.rate)}/hr · Overhead ${money(workCost.overhead)}</p>` : ''}
     ${siblings.size>1?'<p>Part of '+labels[e.type]+' #'+salesDoc+' · '+siblings.size+' lines</p>':''}
     ${e.enteredUnit?'<p>Entered as '+esc(entered(e))+' = '+e.qty+' '+esc(i.unit)+'</p>':''}
     <p>${e.operator?'Signed in as '+esc(e.operator):'No verified operator · earlier or sample entry'}
       ${e.requestId?btn('team-review','Approval #'+e.requestId,e.requestId):''}
       ${request?btn('src-view','REQ-'+request.id,request.id):''}</p>
     ${e.reason ? '<p><b>Reason</b> ' + esc(e.reason) + '</p>' : ''}
+    ${bomParts.length ? '<h3>Bill of materials components</h3>' + table(['Component', '#Qty per unit'],
+      bomParts.map(p => { const c = item(p.itemId); return [esc(c.sku + ' · ' + c.name), p.qty + ' ' + esc(c.unit)] })) : ''}
     ${categories.length?'<h3>Cash flow history</h3>'+table(['Recorded','Category','Signed in as','Reason'],
       categories.map(c=>[new Date(c.created).toLocaleString(),cashLabels[c.activity],esc(c.operator || 'Unverified'),esc(c.reason)])):''}
     ${i ? stats([['Before',stock],['Change',e.movement],['After',stock+e.movement],['Value',money(e.amount)]]) : ''}
@@ -763,9 +783,10 @@ modal.onsubmit = async event => {
   const command = { entityId, type:form.dataset.type }
   const fields = new FormData(form)
   const sourcingForm=command.type.startsWith('src-')
-  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-')) {
+  const prodForm=Object.hasOwn(productionLabels,command.type)
+  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm) {
     try {
-      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : buying.command(form))
+      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : buying.command(form))
     } catch (error) {
       form.querySelector('[role=alert]').textContent = error.message
       return
@@ -910,6 +931,8 @@ document.onclick = event => {
   else if (action === 'receipt') receipt(id)
   else if (action === 'print-sale') window.print()
   else if (Object.hasOwn(salesLabels,action) || action==='paper') selling.action(action,id)
+  else if (action === 'prod-paper') (making ?? makeDesk()).paper(id)
+  else if (Object.hasOwn(productionLabels,action)) (making ?? makeDesk()).open(action,id)
   else if (action.startsWith('proc-')) buying.action(action,id)
   else if (action === 'backup') saveBackup(control)
   else if (action === 'purchasing') { modal.close(); location.hash = action }
@@ -945,6 +968,7 @@ document.oninput = event => {
   else if (page === 'warehouse') warehouseRows()
   else if (page === 'contacts') contactRows()
   else if (page === 'reports') reports()
+  else if (page === 'manufacturing') making.rows(Boolean(query.trim()))
   else transactionRows()
   announceResults()
 }

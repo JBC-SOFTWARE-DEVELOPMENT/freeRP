@@ -165,7 +165,7 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,table,list,
       button='Post entry'
     } else if (type==='budget') {
       fields=`<label>Month<input type="month" required name="month" value="${month}"></label>`+
-        select('account','Account',options(a=>['income','expense'].includes(a.kind)))+number('amount','Planned amount ($)',0,0,0.01)
+        select('account','Account',options(a=>!a.controlled && ['income','expense'].includes(a.kind)))+number('amount','Planned amount ($)',0,0,0.01)
       hint='A new amount replaces the previous plan for this account and month. Earlier plans stay in the data export.'
     } else if (type==='reconcile') {
       fields=`<div class="fields">${select('account','Account',bankOptions)}${through}

@@ -17,6 +17,7 @@ const copy = existsSync(join(dir,'.freerp-recovered')) ? 'Recovered copy' :
 const files = new Map([['/', 'text/html'], ['/app.js', 'text/javascript'], ['/style.css', 'text/css'],
   ['/team.js','text/javascript'], ['/access.js','text/javascript'],
   ['/lists.js','text/javascript'],
+  ['/production.js','text/javascript'],
   ['/sourcing.js','text/javascript'],
   ['/units.js','text/javascript'],
   ['/xlsx.js','text/javascript'],
