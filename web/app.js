@@ -3,7 +3,7 @@ import { lists } from './lists.js'
 import { sourcing } from './sourcing.js'
 import { bindUnits, conversion, entered, unitOptions } from './units.js'
 import { auth, signIn, changeFields, touch } from './access.js'
-import { financeDesk, financeLabels, journalLines } from './finance.js'
+import { financeDesk, financeLabels, journalLines, financeCommand } from './finance.js'
 import { cashLabels } from './statements.js'
 import { salesDesk, salesLabels, salesCommand } from './sales.js'
 import { procurement, procurementLabels } from './procurement.js'
@@ -168,7 +168,7 @@ function render() {
     storing.render()
   }
   else if (page === 'statements') {
-    books=financeDesk({data,entityId,events,labels,enabled:available('finance'),btn,table,list:pagesOf.render,esc,option,dialog,
+    books=financeDesk({data,entityId,events,labels,enabled:available('finance'),btn,badge,table,list:pagesOf.render,esc,option,dialog,
       money,number,input,select,sum,stats,saveCsv:rows=>{csv=rows}})
     books.render()
   }
@@ -803,9 +803,10 @@ modal.onsubmit = async event => {
   const jobForm=command.type.startsWith('job-')
   const whForm=command.type.startsWith('wh-')
   const salesForm=command.type.startsWith('sales-')
-  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm) {
+  const finForm=command.type.startsWith('fin-')
+  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm || finForm) {
     try {
-      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : buying.command(form))
+      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : finForm ? financeCommand(form) : buying.command(form))
     } catch (error) {
       form.querySelector('[role=alert]').textContent = error.message
       return

@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.19.0 · Local team preview · [MIT license](LICENSE)**
+**0.20.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -119,6 +119,8 @@ Try a new sample company. Open **Statements** and choose a completed month. If b
 3. Choose **Reconcile bank**, select Cash, enter a $935 ending balance, and check the two entries on the statement. The difference must be zero. Unchecked entries remain available for a future statement. View the saved match in **Bank statements**. To correct a match, undo the latest statement first.
 4. Review **Trial balance**. Debits and credits are each $1,065. The balance sheet shows $935 in assets and $935 in equity. **Who owes what** groups open bills and invoices by days overdue at period end. **Cash flow** lists movements by account and estimates cash 30 days after period end assuming all amounts due are settled. It excludes new business.
 5. Back up. Choose **Close period** and enter the last day of the month with a reason. Another posting dated that month should fail. Closing December 31 locks the calendar year. The balance sheet carries prior earnings separately. Reopening removes the whole company lock and records a reason. After corrections, close through the intended date again.
+6. Switch **Report** to **Fixed assets** (or click **Add fixed asset**) to capitalize long-term equipment onto **Fixed assets** against Cash, a loan or equity (recorded under **Investing** cash flows). Run monthly straight-line depreciation via **Run depreciation** (`Depreciation expense / Accumulated depreciation`) with a live proof preview before posting, and choose **Dispose** when retiring or selling an asset to recognize proceeds and **Gain or loss on asset disposal**.
+7. Switch **Report** to **Recurring journals** (or click **New recurring template**) to save balanced monthly, quarterly or yearly entry schedules (`Rent`, accruals or prepaid amortizations), pause/resume anytime, and post scheduled runs in one click with **Post now**.
 
 **Sales tax** shows tax on customer transactions and related adjustments. Enter a single percentage per sale or invoice, with at most two decimal places. A return restores the original tax proportionally. Cash and bank entries use the built-in Cash account for sales, collections, supplier payments and freight. To move money between accounts, use a journal entry. The prototype has no bank connection, tax lookup, filing service or jurisdiction-specific rules.
 

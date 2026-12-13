@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { init,post,state } from './ledger.mjs'
 import { verifyFinance } from './finance.mjs'
 import { statements } from './web/statements.js'
+import { previewDepreciation } from './web/finance.js'
 
 const journal = (debit,credit,amount)=>[{account:debit,debit:amount},{account:credit,credit:amount}]
 const date='2024-01-10'
@@ -186,4 +187,81 @@ test('partial supplier payments reverse independently and block premature bill r
   send('reverse',{eventId:bill})
   assert.equal(read().bills[0].balance,0)
   verifyFinance(db)
+})
+
+test('previewDepreciation calculates straight-line amounts and final-month salvage rounding',()=>{
+  const assets=[
+    {id:1,code:'A1',name:'Lathe',acquiredDate:'2026-01-01',cost:10000,salvage:0,lifeMonths:3,accumulated:6666,status:'active'},
+    {id:2,code:'A2',name:'Truck',acquiredDate:'2026-04-05',cost:12000,salvage:0,lifeMonths:12,accumulated:0,status:'active'},
+    {id:3,code:'A3',name:'Sold',acquiredDate:'2025-01-01',cost:5000,salvage:0,lifeMonths:5,accumulated:1000,status:'disposed'}
+  ]
+  const deps=[{assetId:1,period:'2026-01'},{assetId:1,period:'2026-02'},{assetId:2,period:'2026-04'}]
+  const march=previewDepreciation(assets,deps,'2026-03')
+  assert.equal(march.length,1)
+  assert.deepEqual({amt:march[0].amount,finish:march[0].willFinish,nbv:march[0].nextNbv},{amt:3334,finish:true,nbv:0})
+  assert.equal(previewDepreciation(assets,deps,'2026-04').length,1)
+})
+
+test('fixed assets track acquisition, straight-line depreciation, gain/loss disposal and recurring journals',t=>{
+  const {db,send,read,reject}=setup(t)
+  const a1=send('assetCreate',{code:'FA-101',name:'Forklift',category:'Warehouse',acquiredDate:'2024-01-05',
+    cost:12000,salvage:0,lifeMonths:12,fundingAccount:'Cash',department:'Ops'})
+  const a2=send('assetCreate',{code:'FA-102',name:'Scanner',category:'IT',acquiredDate:'2024-01-15',
+    cost:1000,salvage:100,lifeMonths:2,fundingAccount:'Cash'})
+  const rejectAcq={code:'FA-103',name:'Bad',acquiredDate:'2024-01-10',cost:500,salvage:600,lifeMonths:12,fundingAccount:'Cash'}
+  reject('assetCreate',rejectAcq)
+  reject('assetCreate',{...rejectAcq,salvage:0,fundingAccount:'Sales'})
+
+  // Verify investing cash flow and protected asset control accounts
+  let jan=statements(read(),1,'2024-01')
+  assert.equal(jan.flows.find(f=>f.key==='investing').outflow,13000)
+  for (const protectedAcct of ['Fixed assets','Accumulated depreciation','Depreciation expense','Gain or loss on asset disposal']) {
+    reject('journal',{lines:journal(protectedAcct,'Cash',100)})
+  }
+
+  // Monthly depreciation runs across active assets and prevents duplicate month posting
+  send('assetDepreciate',{period:'2024-01',person:'Controller'})
+  reject('assetDepreciate',{period:'2024-01'})
+  const afterJanDep=read()
+  assert.equal(afterJanDep.fixedAssets.find(a=>a.id===a1).accumulated,1000)
+  assert.equal(afterJanDep.fixedAssets.find(a=>a.id===a2).accumulated,450)
+  assert.equal(afterJanDep.fixedAssets.find(a=>a.id===a2).status,'active')
+
+  send('assetDepreciate',{period:'2024-02'})
+  assert.equal(read().fixedAssets.find(a=>a.id===a2).accumulated,900)
+  assert.equal(read().fixedAssets.find(a=>a.id===a2).status,'fully_depreciated')
+
+  // Dispose a1 at a gain ($10,500 proceeds vs $10,000 NBV = $500 gain) and scrap a2 (NBV $100 loss)
+  reject('assetDispose',{assetId:a1,disposalDate:'2024-02-15',proceeds:500,reason:'Before Feb dep'})
+  send('assetDispose',{assetId:a1,disposalDate:'2024-03-01',proceeds:10500,proceedsAccount:'Cash',reason:'Sold upgrade'})
+  reject('assetDispose',{assetId:a1,disposalDate:'2024-03-02',proceeds:0,reason:'Already gone'})
+  send('assetDispose',{assetId:a2,disposalDate:'2024-03-01',proceeds:0,proceedsAccount:'Cash',reason:'Scrapped'})
+
+  const ytd=statements(read(),1,'2024')
+  assert.equal(ytd.trial.find(a=>a.name==='Fixed assets').balance,0)
+  assert.equal(ytd.trial.find(a=>a.name==='Accumulated depreciation').balance,0)
+  assert.equal(ytd.trial.find(a=>a.name==='Depreciation expense').balance,2900)
+  assert.equal(ytd.trial.find(a=>a.name==='Gain or loss on asset disposal').balance,-400) // -$500 gain + $100 loss = -$400 net gain
+  assert.deepEqual(ytd.flows.find(f=>f.key==='investing'),{key:'investing',inflow:10500,outflow:13000,net:-2500})
+
+  // Recurring journal templates: month-end day clamping, duplicate date block, pause/resume & endDate
+  const tmplId=send('recurringSave',{name:'Monthly Rent',frequency:'monthly',nextDate:'2024-01-31',endDate:'2024-03-15',
+    cashClass:'operating',reason:'Warehouse lease',lines:journal('Rent','Cash',400)})
+  reject('recurringSave',{name:'Bad dates',frequency:'monthly',nextDate:'2024-05-01',endDate:'2024-04-01',reason:'Invalid',lines:journal('Rent','Cash',100)})
+  post(db,{entityId:1,type:'recurringRun',templateId:tmplId})
+  reject('recurringRun',{templateId:tmplId,postingDate:'2024-01-31'})
+  assert.equal(read().recurringTemplates[0].nextDate,'2024-02-29')
+  send('recurringSave',{toggle:true,id:tmplId})
+  assert.throws(()=>post(db,{entityId:1,type:'recurringRun',templateId:tmplId}),{status:400})
+  send('recurringSave',{toggle:true,id:tmplId})
+  post(db,{entityId:1,type:'recurringRun',templateId:tmplId})
+  assert.equal(read().recurringTemplates[0].active,0) // 2024-03-29 > 2024-03-15 endDate
+  verifyFinance(db)
+
+  // Finance module switch blocks all 5 new commands
+  send('modules',{enabled:[]})
+  reject('assetCreate',{code:'FA-X',name:'Blocked',acquiredDate:'2024-03-01',cost:500,lifeMonths:5,fundingAccount:'Cash'})
+  reject('assetDepreciate',{period:'2024-03'})
+  reject('recurringSave',{name:'Blocked',frequency:'monthly',nextDate:'2024-03-01',reason:'No',lines:journal('Rent','Cash',10)})
+  reject('recurringRun',{templateId:tmplId})
 })

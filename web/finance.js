@@ -2,14 +2,113 @@ import { statements, journalShape, cashLabels } from './statements.js'
 
 export const financeLabels = {account:'Account',opening:'Opening balance',journal:'Journal entry',budget:'Budget',
   classifyCash:'Cash flow category',
-  reconcile:'Bank reconciliation',undoReconcile:'Reconciliation correction',closePeriod:'Period close',reopen:'Reopening'}
+  reconcile:'Bank reconciliation',undoReconcile:'Reconciliation correction',closePeriod:'Period close',reopen:'Reopening',
+  assetCreate:'Fixed asset',assetDepreciate:'Depreciation run',assetDispose:'Asset disposal',
+  recurringSave:'Recurring template',recurringRun:'Recurring journal'}
 const kinds = {bank:'Cash or bank',asset:'Asset',liability:'Liability',equity:'Equity',income:'Income',expense:'Expense'}
-const reports = {profit:'Profit and loss',position:'Balance sheet',cash:'Cash flow',aging:'Who owes what',trial:'Trial balance',tax:'Sales tax',bank:'Bank statements'}
+const reports = {profit:'Profit and loss',position:'Balance sheet',cash:'Cash flow',aging:'Who owes what',trial:'Trial balance',tax:'Sales tax',bank:'Bank statements',assets:'Fixed assets',recurring:'Recurring journals'}
 const today = ()=>new Date().toISOString().slice(0,10)
+const defaultCompletedMonth = ()=>{
+  const d = new Date()
+  const lastOfCur = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).toISOString().slice(0, 10)
+  if (lastOfCur <= today()) return today().slice(0, 7)
+  d.setUTCDate(0)
+  return d.toISOString().slice(0, 7)
+}
 let month=today().slice(0,7), annual=false, view='profit'
 const cents = n=>Math.round(Number(n)*100)
 
-export function financeDesk({data,entityId,events,labels,enabled,btn,table,list,esc,option,dialog,
+export function previewDepreciation(assets = [], depreciations = [], period = '') {
+  if (!/^\d{4}-\d{2}$/.test(period)) return []
+  const [y, m] = period.split('-').map(Number)
+  const through = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)
+  return assets
+    .filter(a => a.status === 'active' && a.acquiredDate <= through &&
+      !depreciations.some(d => d.assetId === a.id && d.period === period))
+    .map(a => {
+      const depreciable = a.cost - a.salvage
+      const remaining = depreciable - a.accumulated
+      const priorRuns = depreciations.filter(d => d.assetId === a.id).length
+      const monthly = Math.max(1, Number((BigInt(depreciable) + BigInt(a.lifeMonths) / 2n) / BigInt(a.lifeMonths)))
+      const amount = priorRuns >= a.lifeMonths - 1 ? remaining : Math.min(remaining, monthly)
+      const nextAccumulated = a.accumulated + amount
+      return {
+        asset: a,
+        amount,
+        nextAccumulated,
+        nextNbv: a.cost - nextAccumulated,
+        willFinish: nextAccumulated >= depreciable
+      }
+    })
+}
+
+export function financeCommand(form) {
+  const type = form.dataset.type
+  const fields = new FormData(form)
+  if (type === 'fin-asset-create') {
+    return {
+      type: 'assetCreate',
+      code: fields.get('code'),
+      name: fields.get('name'),
+      category: fields.get('category') ?? '',
+      serial: fields.get('serial') ?? '',
+      location: fields.get('location') ?? '',
+      department: fields.get('department') ?? '',
+      acquiredDate: fields.get('acquiredDate'),
+      cost: cents(fields.get('cost')),
+      salvage: cents(fields.get('salvage') || 0),
+      lifeMonths: Number(fields.get('lifeMonths')),
+      fundingAccount: fields.get('fundingAccount'),
+      notes: fields.get('notes') ?? ''
+    }
+  }
+  if (type === 'fin-asset-depreciate') {
+    return {
+      type: 'assetDepreciate',
+      period: fields.get('period'),
+      person: fields.get('person') ?? ''
+    }
+  }
+  if (type === 'fin-asset-dispose') {
+    return {
+      type: 'assetDispose',
+      assetId: Number(fields.get('assetId')),
+      disposalDate: fields.get('disposalDate'),
+      proceeds: cents(fields.get('proceeds') || 0),
+      proceedsAccount: fields.get('proceedsAccount'),
+      reason: fields.get('reason')
+    }
+  }
+  if (type === 'fin-rec-save') {
+    const cmd = {
+      type: 'recurringSave',
+      name: fields.get('name'),
+      frequency: fields.get('frequency'),
+      nextDate: fields.get('nextDate'),
+      endDate: fields.get('endDate') ?? '',
+      cashClass: fields.get('cashClass') ?? 'review',
+      department: fields.get('department') ?? '',
+      project: fields.get('project') ?? '',
+      reason: fields.get('reason'),
+      lines: journalLines(form)
+    }
+    if (fields.get('id')) cmd.id = Number(fields.get('id'))
+    return cmd
+  }
+  if (type === 'fin-rec-toggle') {
+    return { type: 'recurringSave', toggle: true, id: Number(fields.get('id')) }
+  }
+  if (type === 'fin-rec-run') {
+    return {
+      type: 'recurringRun',
+      templateId: Number(fields.get('templateId')),
+      postingDate: fields.get('postingDate')
+    }
+  }
+  throw new Error('Unsupported finance form action.')
+}
+
+export function financeDesk({data,entityId,events,labels,enabled,btn,badge,table,list,esc,option,dialog,
   money,number,input,select,sum,stats,saveCsv}) {
   const scoped = r=>r.entityId===entityId
   const history = data.periods.filter(scoped).reverse()
@@ -96,6 +195,60 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,table,list,
       rows.push(['Totals','',...['opening','debit','credit','balance'].map(k=>sum(accounts,a=>a[k]))])
       contents=grid(['Account','Type','#Opening','#Debit','#Credit','#Closing'],rows,[...activity(accounts),''])+
         '<p>Opening and closing balances use positive debits and negative credits. View shows the selected period’s entries.</p>'
+    } else if (view==='assets') {
+      const assets=(data.fixedAssets ?? []).filter(scoped)
+      const deps=(data.assetDepreciations ?? []).filter(scoped).reverse()
+      const activeCost=sum(assets.filter(a=>a.status!=='disposed'),a=>a.cost)
+      const activeAccum=sum(assets.filter(a=>a.status!=='disposed'),a=>a.accumulated)
+      const statusBadge=s=>badge?badge(s==='active'?'Active':s==='fully_depreciated'?'Fully depreciated':'Disposed',s==='active'?'green':s==='disposed'?'orange':'blue'):s
+      const assetRows=assets.map(a=>{
+        const nbv=a.status==='disposed'?0:a.cost-a.accumulated
+        csv.push([a.code,a.name,a.category,a.acquiredDate,a.cost/100,a.accumulated/100,nbv/100,a.lifeMonths,a.status])
+        return [
+          esc(a.code),
+          esc(a.name)+(a.location?'<small>'+esc(a.location)+'</small>':''),
+          esc(a.category || '—'),
+          a.acquiredDate,
+          money(a.cost),
+          money(a.accumulated),
+          money(nbv),
+          a.lifeMonths+' mo',
+          statusBadge(a.status),
+          trace(a.disposalEventId ?? a.acquireEventId)+(enabled && a.status!=='disposed'?action('asset-dispose','Dispose',a.id):'')
+        ]
+      })
+      contents=(enabled?`<div class="actions">${action('asset-create','Add fixed asset')}${action('asset-depreciate','Run depreciation')}</div>`:'')+
+        `<p>Active original cost <b>${money(activeCost)}</b> · Accumulated depreciation <b>${money(activeAccum)}</b> · Net book value <b>${money(activeCost-activeAccum)}</b></p>`+
+        list('fixed assets',['Code','Asset','Category','Acquired','#Cost','#Accum. depr.','#Net book value','Life','Status',''],assetRows,'No fixed assets recorded yet.')+
+        (deps.length?`<details><summary>Depreciation run history (${deps.length})</summary>
+          ${table(['Period','Asset','#Amount','Entry','Date'],deps.map(d=>{
+            const a=assets.find(x=>x.id===d.assetId)
+            return [d.period,esc((a?.code ?? '')+' · '+(a?.name ?? '')),money(d.amount),trace(d.eventId),d.created.slice(0,10)]
+          }))}</details>`:'')
+    } else if (view==='recurring') {
+      const templates=(data.recurringTemplates ?? []).filter(scoped)
+      const tIds=new Set(templates.map(t=>t.id))
+      const runs=(data.recurringRuns ?? []).filter(r=>tIds.has(r.templateId)).reverse()
+      const tmplRows=templates.map(t=>{
+        const amt=sum(t.lines,l=>l.debit ?? 0)
+        csv.push([t.name,t.frequency,t.nextDate,t.endDate,amt/100,t.active?'Active':'Paused',t.reason])
+        return [
+          esc(t.name),
+          esc(t.frequency),
+          t.nextDate+(t.endDate?'<small>Until '+t.endDate+'</small>':''),
+          money(amt),
+          badge?badge(t.active?'Active':'Paused',t.active?'green':'blue'):(t.active?'Active':'Paused'),
+          (enabled && t.active?action('rec-run','Post now',t.id):'')+
+            (enabled?action('rec-save','Edit',t.id)+action('rec-toggle',t.active?'Pause':'Resume',t.id):'')
+        ]
+      })
+      contents=(enabled?`<div class="actions">${action('rec-save','New recurring template')}</div>`:'')+
+        list('recurring templates',['Template','Frequency','Next run','#Amount','Status',''],tmplRows,'No recurring journal templates defined yet.')+
+        (runs.length?`<details><summary>Posted recurring runs (${runs.length})</summary>
+          ${table(['Scheduled date','Template','Entry','Posted'],runs.map(r=>{
+            const t=templates.find(x=>x.id===r.templateId)
+            return [r.scheduledDate,esc(t?.name ?? '#'+r.templateId),trace(r.eventId),r.created.slice(0,10)]
+          }))}</details>`:'')
     } else {
       contents='<p>All statement dates. Open a statement to review cleared entries.</p>'+
         grid(['Account','Through','Reference','#Ending balance','Status'],bank.map(b=>[b.account,b.through,b.reason,b.ending,
@@ -109,7 +262,9 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,table,list,
         <p>${r.from} through ${r.through} · ${locked?'Closed through '+locked:'Books open'}</p>${contents}</section>
       <section><div class="bar"><h2>Bookkeeping</h2></div>
         ${enabled?`<div class="actions">${action('account','Add account')}${action('opening','Opening balances')}
-          ${action('journal','Journal entry')}${action('budget','Set budget')}${action('reconcile','Reconcile bank')}
+          ${action('journal','Journal entry')}${action('rec-save','New recurring template')}
+          ${action('asset-create','Add fixed asset')}${action('asset-depreciate','Run depreciation')}
+          ${action('budget','Set budget')}${action('reconcile','Reconcile bank')}
           ${action('closePeriod','Close period')}${locked?action('reopen','Reopen books'):''}</div>`:
           '<p>Turn on bookkeeping in Company setup to post journals and manage closing dates.</p>'}
         ${history.length?'<h3>Period history</h3>'+table(['Recorded','Closed through','Reason'],
@@ -137,6 +292,141 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,table,list,
           const l=lines.get(c.eventId)
           return [trace(c.eventId),money(l.debit-l.credit)]
         }))+(enabled && active.find(r=>r.account===b.account)?.id===id?action('undoReconcile','Undo reconciliation',id):''))
+    }
+    if (type==='asset-create') {
+      const funders=options(a=>['bank','liability','equity'].includes(a.kind) && !a.controlled)
+      dialog('Add fixed asset',`<form data-type="fin-asset-create"><p>Capitalizes an asset onto Fixed assets and credits the chosen funding account.</p>
+        <div class="fields">
+          ${input('code','Asset code','FA-101')}${input('name','Asset name')}${input('category','Category (optional)','Equipment',false)}
+          ${input('serial','Serial number (optional)','',false)}${input('location','Location (optional)','',false)}
+          ${input('department','Department (optional)','',false)}
+          <label>Acquired date<input type="date" required name="acquiredDate" value="${today()}" max="${today()}"></label>
+          ${number('cost','Cost ($)',1000,0.01,0.01)}${number('salvage','Salvage value ($)',0,0,0.01)}
+          ${number('lifeMonths','Useful life (months)',12,1,1)}
+          ${select('fundingAccount','Funding account',funders)}${input('notes','Notes (optional)','',false)}
+        </div><p id="preview" aria-live="polite"></p><p role="alert"></p>
+        <div class="actions">${btn('close','Cancel')}<button class="primary">Record fixed asset</button></div></form>`)
+      const form=$('dialog form'), f=form.elements
+      form.oninput=()=>{
+        const c=cents(f.cost.value), s=cents(f.salvage.value), m=Math.max(1,+f.lifeMonths.value || 1)
+        const dep=Math.max(0,c-s)
+        const mo=dep?Math.max(1,Math.round(dep/m)):0
+        $('#preview').textContent=`Depreciable base ${money(dep)} over ${m} months (~${money(mo)}/month straight-line).`
+      }
+      form.oninput()
+      f.code.focus()
+      return
+    }
+    if (type==='asset-depreciate') {
+      const assets=(data.fixedAssets ?? []).filter(scoped)
+      const deps=(data.assetDepreciations ?? []).filter(scoped)
+      dialog('Run monthly depreciation',`<form data-type="fin-asset-depreciate">
+        <p>Posts Depreciation expense and Accumulated depreciation as of month-end (proof preview shown below).</p>
+        <div class="fields">
+          <label>Depreciation month<input type="month" required name="period" value="${defaultCompletedMonth()}" max="${today().slice(0,7)}"></label>
+          ${input('person','Prepared by (optional)','',false)}
+        </div><div id="dep-preview"></div><p id="preview" aria-live="polite"></p><p role="alert"></p>
+        <div class="actions">${btn('close','Cancel')}<button class="primary">Post depreciation</button></div></form>`)
+      const form=$('dialog form'), f=form.elements
+      const refresh=()=>{
+        const plan=previewDepreciation(assets,deps,f.period.value)
+        const total=sum(plan,p=>p.amount)
+        $('#dep-preview').innerHTML=table(['Asset','#Depreciation','#Next NBV'],plan.map(p=>[
+          esc(p.asset.code+' · '+p.asset.name),money(p.amount),money(p.nextNbv)+(p.willFinish?' (Final)':'')
+        ]),'No active assets qualify for depreciation in this month.')
+        $('#preview').textContent=`${plan.length} qualifying asset(s) · Total entry ${money(total)}.`
+        form.querySelector('.primary').disabled=!plan.length
+      }
+      f.period.oninput=f.period.onchange=refresh
+      refresh()
+      f.period.focus()
+      return
+    }
+    if (type==='asset-dispose') {
+      const a=(data.fixedAssets ?? []).find(x=>x.id===id && x.entityId===entityId)
+      const nbv=a.cost-a.accumulated
+      dialog('Dispose asset · '+esc(a.code),`<form data-type="fin-asset-dispose">
+        <input type="hidden" name="assetId" value="${a.id}">
+        <p>${esc(a.name)} · Cost ${money(a.cost)} · Accum. depr. ${money(a.accumulated)} · Net book value <b>${money(nbv)}</b></p>
+        <div class="fields">
+          <label>Disposal date<input type="date" required name="disposalDate" value="${today()}" min="${a.acquiredDate}" max="${today()}"></label>
+          ${number('proceeds','Sale proceeds ($ · 0 to scrap)',0,0,0.01)}
+          ${select('proceedsAccount','Proceeds account',bankOptions)}
+          ${input('reason','Disposal reason')}
+        </div><p id="preview" aria-live="polite"></p><p role="alert"></p>
+        <div class="actions">${btn('close','Cancel')}<button class="primary">Post disposal</button></div></form>`)
+      const form=$('dialog form'), f=form.elements
+      form.oninput=()=>{
+        const diff=cents(f.proceeds.value)-nbv
+        $('#preview').textContent=diff>0?`Gain on disposal: ${money(diff)} (credited).`:diff<0?`Loss on disposal: ${money(-diff)} (debited).`:'Break-even disposal ($0.00 gain/loss).'
+      }
+      form.oninput()
+      f.reason.focus()
+      return
+    }
+    if (type==='rec-save') {
+      const tmpl=id?(data.recurringTemplates ?? []).find(t=>t.id===id && t.entityId===entityId):null
+      const lineRow=(l={})=>`<div class="journal-row">${select('account','Account',options(a=>!a.controlled))
+        .replace(`value="${esc(l.account ?? '')}"`,`value="${esc(l.account ?? '')}" selected`)}
+        ${number('debit','Debit ($)',l.debit?(l.debit/100).toFixed(2):0,0,0.01)}${number('credit','Credit ($)',l.credit?(l.credit/100).toFixed(2):0,0,0.01)}</div>`
+      dialog(tmpl?'Edit recurring template':'New recurring template',`<form data-type="fin-rec-save">
+        ${tmpl?`<input type="hidden" name="id" value="${tmpl.id}">`:''}
+        <p>Save a balanced journal schedule for monthly, quarterly or yearly posting.</p>
+        <div class="fields">
+          ${input('name','Template name',tmpl?.name ?? '')}
+          ${select('frequency','Frequency',[['monthly','Monthly'],['quarterly','Quarterly'],['yearly','Yearly']].map(([v,l])=>option(v,l,v===(tmpl?.frequency ?? 'monthly'))).join(''))}
+          <label>Next run date<input type="date" required name="nextDate" value="${tmpl?.nextDate ?? today()}"></label>
+          <label>End date (optional)<input type="date" name="endDate" value="${tmpl?.endDate ?? ''}"></label>
+          ${input('reason','Journal description',tmpl?.reason ?? '')}
+          ${input('department','Department (optional)',tmpl?.department ?? '',false)}
+          ${input('project','Project (optional)',tmpl?.project ?? '',false)}
+        </div>
+        <div id="journal-lines">${(tmpl?.lines?.length?tmpl.lines:[{},{}]).map(lineRow).join('')}</div>
+        <button type="button" id="add-rec-line">Add line</button>
+        <div id="category">${select('cashClass','Cash flow category',[
+          ['review','Needs review'],['operating','Operating · day-to-day business'],
+          ['investing','Investing · long-term assets'],['financing','Financing · loans or owner funding']
+        ].map(([k,l])=>option(k,l,k===(tmpl?.cashClass ?? 'review'))).join(''))}</div>
+        <p id="preview" aria-live="polite"></p><p role="alert"></p>
+        <div class="actions">${btn('close','Cancel')}<button class="primary">Save template</button></div></form>`)
+      const form=$('dialog form'), f=form.elements
+      $('#add-rec-line').onclick=()=>{
+        $('#journal-lines').insertAdjacentHTML('beforeend',lineRow({}))
+        $('#journal-lines').lastElementChild.querySelector('select').focus()
+      }
+      form.oninput=()=>{
+        const rows=journalLines(form)
+        const debit=sum(rows,l=>l.debit), credit=sum(rows,l=>l.credit)
+        $('#preview').textContent='Debits '+money(debit)+' · Credits '+money(credit)+' · Difference '+money(debit-credit)
+        const shape=journalShape(rows,l=>accounts.some(a=>a.name===l.account && a.kind==='bank'))
+        $('#category').hidden=f.cashClass.disabled=shape!=='simple'
+        if (shape!=='simple') f.cashClass.value='review'
+      }
+      form.oninput()
+      f.name.focus()
+      return
+    }
+    if (type==='rec-toggle') {
+      const tmpl=(data.recurringTemplates ?? []).find(t=>t.id===id && t.entityId===entityId)
+      dialog((tmpl.active?'Pause':'Resume')+' recurring template',`<form data-type="fin-rec-toggle">
+        <input type="hidden" name="id" value="${tmpl.id}">
+        <p>${tmpl.active?'Pause':'Resume'} <b>${esc(tmpl.name)}</b> (next scheduled date ${tmpl.nextDate})?</p>
+        <p role="alert"></p><div class="actions">${btn('close','Cancel')}<button class="primary">${tmpl.active?'Pause':'Resume'}</button></div></form>`)
+      return
+    }
+    if (type==='rec-run') {
+      const tmpl=(data.recurringTemplates ?? []).find(t=>t.id===id && t.entityId===entityId)
+      const amt=sum(tmpl.lines,l=>l.debit ?? 0)
+      dialog('Post recurring journal · '+esc(tmpl.name),`<form data-type="fin-rec-run">
+        <input type="hidden" name="templateId" value="${tmpl.id}">
+        <p>${esc(tmpl.frequency)} · ${money(amt)} · Advances next run date automatically after posting.</p>
+        <div class="fields">
+          <label>Posting date<input type="date" required name="postingDate" value="${tmpl.nextDate <= today() ? tmpl.nextDate : today()}" max="${today()}"></label>
+        </div>
+        ${table(['Account','#Debit','#Credit'],tmpl.lines.map(l=>[esc(l.account),money(l.debit ?? 0),money(l.credit ?? 0)]))}
+        <p role="alert"></p><div class="actions">${btn('close','Cancel')}<button class="primary">Post journal now</button></div></form>`)
+      $('dialog form [name=postingDate]').focus()
+      return
     }
     let title=financeLabels[type],fields='',hint='',button='Save'
     const reason=input('reason','Reason or reference')

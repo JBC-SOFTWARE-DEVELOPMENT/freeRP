@@ -500,3 +500,28 @@ test('sales credit limits, holds, price rules and RMAs enforce owner role and st
   assert.deepEqual(d.salesHolds.map(h=>h.operator),['admin','admin'])
   assert.equal(d.rmas[0].operator,'admin')
 })
+
+test('fixed assets and recurring templates enforce owner-only access and stamp operator',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const bookkeeper=await staff('bk1','bookkeeper','A')
+  await admin.send({type:'account',entityId,kind:'expense',name:'Rent'})
+  await admin.send({type:'opening',entityId,postingDate:'2026-01-01',reason:'Seed',lines:[{account:'Cash',debit:100000},{account:'Opening equity',credit:100000}]})
+
+  await bookkeeper.send({type:'assetCreate',entityId,code:'FA-NO',name:'Blocked',acquiredDate:'2026-01-05',cost:1000,lifeMonths:10,fundingAccount:'Cash'},403)
+  await bookkeeper.send({type:'recurringSave',entityId,name:'Blocked',frequency:'monthly',nextDate:'2026-01-31',reason:'Rent',lines:[{account:'Rent',debit:100},{account:'Cash',credit:100}]},403)
+
+  const {id:assetId}=await admin.send({type:'assetCreate',entityId,code:'FA-1',name:'Lathe',acquiredDate:'2026-01-05',cost:12000,lifeMonths:12,fundingAccount:'Cash'})
+  await bookkeeper.send({type:'assetDepreciate',entityId,period:'2026-01'},403)
+  await bookkeeper.send({type:'assetDispose',entityId,assetId,disposalDate:'2026-02-01',proceeds:0,reason:'Blocked'},403)
+  await admin.send({type:'assetDepreciate',entityId,period:'2026-01'})
+
+  const {id:tmplId}=await admin.send({type:'recurringSave',entityId,name:'Rent Monthly',frequency:'monthly',nextDate:'2026-01-31',reason:'Rent',lines:[{account:'Rent',debit:500},{account:'Cash',credit:500}]})
+  await bookkeeper.send({type:'recurringRun',entityId,templateId:tmplId},403)
+  await admin.send({type:'recurringRun',entityId,templateId:tmplId})
+
+  const d=await admin.read()
+  assert.equal(d.fixedAssets[0].operator,'admin')
+  assert.equal(d.assetDepreciations[0].operator,'admin')
+  assert.equal(d.recurringTemplates[0].operator,'admin')
+  assert.equal(d.recurringRuns[0].operator,'admin')
+})

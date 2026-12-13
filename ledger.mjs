@@ -6,7 +6,7 @@ import { initWarehouse, initWarehouseV2, warehouseState, warehouse, warehouseTyp
 
 import { initSales, initSalesV2, salesState, sales, salesTypes, checkReservations } from './sales.mjs'
 
-import { initFinance, finance, financeState, financeTypes, postingDay, dueDate, salesTax, returnedTax } from './finance.mjs'
+import { initFinance, initFinanceV2, finance, financeState, financeTypes, postingDay, dueDate, salesTax, returnedTax } from './finance.mjs'
 
 import { initTeam } from './identity.mjs'
 import { initSourcing, sourcingState } from './sourcing.mjs'
@@ -14,7 +14,7 @@ import { conversion, unitChoices } from './web/units.js'
 import { initProduction, initScheduling, production, productionState, productionTypes } from './production.mjs'
 import { initJobs, jobs, jobState, jobTypes, jobIssueContext, linkJobMaterial } from './jobs.mjs'
 
-export const schemaVersion = 17
+export const schemaVersion = 18
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -133,6 +133,7 @@ export function init(db) {
     if (version<15) initJobs(db)
     if (version<16) initWarehouseV2(db)
     if (version<17) initSalesV2(db)
+    if (version<18) initFinanceV2(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -210,6 +211,8 @@ export function post(db, command) {
       ? 'That company already exists.' : command.type === 'bin' ? 'That bin already exists in this warehouse.'
         : command.type === 'station' ? 'That work station already exists in this company.'
         : command.type === 'job' ? 'That job code already exists in this company.'
+        : command.type === 'assetCreate' ? 'That asset code already exists in this company.'
+        : command.type === 'recurringSave' ? 'That recurring template name already exists in this company.'
         : error.message.includes('items.barcode') ? 'That barcode already exists.' : 'This SKU already exists in that company.')
     throw error
   }
@@ -289,7 +292,7 @@ function correct(db, cmd, journal) {
 function record(db, cmd, quote, sameInvoice = false) {
   check(cmd && typeof cmd === 'object' && !Array.isArray(cmd), 'Expected a transaction.')
   const { type, entityId, person = '', department = '', project = '' } = cmd
-  check(cmd.cashClass===undefined || type==='journal' || type==='classifyCash','Only a manual cash journal needs a cash flow category.')
+  check(cmd.cashClass===undefined || ['journal','classifyCash','recurringSave'].includes(type),'Only a manual cash journal needs a cash flow category.')
   if (type === 'entity') {
     return db.prepare('INSERT INTO entities(name) VALUES (?)').run(text(cmd.name, 'company')).lastInsertRowid
   }
@@ -297,7 +300,7 @@ function record(db, cmd, quote, sameInvoice = false) {
   if (type === 'modules') return configure(db, cmd)
   checkEnabled(db, cmd)
   check(cmd.quantityUnit===undefined || ['order','receive','sale','issue'].includes(type),'Enter this quantity in base units.')
-  const journal = (db,event,entries,created)=>writeJournal(db,event,entries,created,cmd.postingDate)
+  const journal = (db,event,entries,created,requested)=>writeJournal(db,event,entries,created,requested ?? cmd.postingDate)
   if (financeTypes.includes(type)) return finance(db,cmd,journal)
   if (productionTypes.includes(type) || type==='cancelWork') return production(db,cmd,journal)
   if (jobTypes.includes(type)) return jobs(db,cmd,journal)

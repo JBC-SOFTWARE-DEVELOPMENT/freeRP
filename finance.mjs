@@ -1,7 +1,8 @@
 import { check, text, integer } from './validation.mjs'
 import { journalShape, cashLabels } from './web/statements.js'
 
-export const financeTypes = ['account','journal','classifyCash','opening','budget','close','reopen','reconcile','undoReconcile']
+export const financeTypes = ['account','journal','classifyCash','opening','budget','close','reopen','reconcile','undoReconcile',
+  'assetCreate','assetDepreciate','assetDispose','recurringSave','recurringRun']
 
 const defaults = {
   bank:['Cash'],
@@ -11,7 +12,86 @@ const defaults = {
   income:['Sales'],
   expense:['Cost of goods sold','Job costs','Purchase price variance','Stock adjustments']
 }
+const assetRoles = {
+  cost: { label: 'Fixed assets', kind: 'asset' },
+  accum: { label: 'Accumulated depreciation', kind: 'asset' },
+  expense: { label: 'Depreciation expense', kind: 'expense' },
+  disposal: { label: 'Gain or loss on asset disposal', kind: 'expense' }
+}
 const protectedAccounts = new Set(['Accounts payable','Accounts receivable','Inventory','Shipped not invoiced','Received not billed'])
+
+export function initFinanceV2(db) {
+  db.exec(`
+    ALTER TABLE accounts ADD COLUMN assetRole TEXT NOT NULL DEFAULT '';
+    CREATE UNIQUE INDEX assetRole ON accounts(entityId, assetRole) WHERE assetRole <> '';
+    CREATE TABLE fixedAssets (
+      id INTEGER PRIMARY KEY,
+      entityId INTEGER NOT NULL REFERENCES entities,
+      code TEXT NOT NULL COLLATE NOCASE,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT '',
+      serial TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      department TEXT NOT NULL DEFAULT '',
+      acquiredDate TEXT NOT NULL,
+      cost INTEGER NOT NULL CHECK(cost BETWEEN 1 AND 100000000000),
+      salvage INTEGER NOT NULL DEFAULT 0 CHECK(salvage >= 0 AND salvage < cost),
+      lifeMonths INTEGER NOT NULL CHECK(lifeMonths BETWEEN 1 AND 1200),
+      method TEXT NOT NULL DEFAULT 'straight_line' CHECK(method IN ('straight_line')),
+      accumulated INTEGER NOT NULL DEFAULT 0 CHECK(accumulated >= 0 AND accumulated <= cost - salvage),
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','fully_depreciated','disposed')),
+      fundingAccount TEXT NOT NULL,
+      acquireEventId INTEGER NOT NULL REFERENCES events,
+      disposalDate TEXT NOT NULL DEFAULT '',
+      disposalProceeds INTEGER NOT NULL DEFAULT 0 CHECK(disposalProceeds >= 0),
+      disposalEventId INTEGER REFERENCES events,
+      notes TEXT NOT NULL DEFAULT '',
+      operator TEXT NOT NULL DEFAULT '',
+      created TEXT NOT NULL,
+      UNIQUE(entityId, code)
+    ) STRICT;
+    CREATE TABLE assetDepreciations (
+      id INTEGER PRIMARY KEY,
+      entityId INTEGER NOT NULL REFERENCES entities,
+      assetId INTEGER NOT NULL REFERENCES fixedAssets,
+      period TEXT NOT NULL,
+      amount INTEGER NOT NULL CHECK(amount >= 1),
+      eventId INTEGER NOT NULL REFERENCES events,
+      operator TEXT NOT NULL DEFAULT '',
+      created TEXT NOT NULL,
+      UNIQUE(assetId, period)
+    ) STRICT;
+    CREATE TABLE recurringTemplates (
+      id INTEGER PRIMARY KEY,
+      entityId INTEGER NOT NULL REFERENCES entities,
+      name TEXT NOT NULL COLLATE NOCASE,
+      frequency TEXT NOT NULL CHECK(frequency IN ('monthly','quarterly','yearly')),
+      nextDate TEXT NOT NULL,
+      endDate TEXT NOT NULL DEFAULT '',
+      cashClass TEXT NOT NULL DEFAULT 'review',
+      department TEXT NOT NULL DEFAULT '',
+      project TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL,
+      lines TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),
+      lastPostedAt TEXT NOT NULL DEFAULT '',
+      operator TEXT NOT NULL DEFAULT '',
+      created TEXT NOT NULL,
+      UNIQUE(entityId, name)
+    ) STRICT;
+    CREATE TABLE recurringRuns (
+      id INTEGER PRIMARY KEY,
+      templateId INTEGER NOT NULL REFERENCES recurringTemplates,
+      scheduledDate TEXT NOT NULL,
+      eventId INTEGER NOT NULL REFERENCES events,
+      operator TEXT NOT NULL DEFAULT '',
+      created TEXT NOT NULL,
+      UNIQUE(templateId, scheduledDate)
+    ) STRICT;
+    UPDATE revision SET token=hex(randomblob(16));
+    PRAGMA user_version=18;
+  `)
+}
 
 export function initFinance(db) {
   // Rebuild to allow journals without an item on every supported SQLite version.
@@ -60,13 +140,17 @@ export function initFinance(db) {
 export function financeState(db) {
   return {
     accounts:[...Object.entries(defaults).flatMap(([kind,names])=>names.map(name=>({name,kind,controlled:protectedAccounts.has(name)}))),
-      ...db.prepare('SELECT * FROM accounts ORDER BY id').all().map(({productionRole,jobRole,...a})=>
-        (productionRole||jobRole)?{...a,...(productionRole?{productionRole}:{}),...(jobRole?{jobRole}:{}),controlled:true}:a)],
+      ...db.prepare('SELECT * FROM accounts ORDER BY id').all().map(({productionRole,jobRole,assetRole,...a})=>
+        (productionRole||jobRole||assetRole)?{...a,...(productionRole?{productionRole}:{}),...(jobRole?{jobRole}:{}),...(assetRole?{assetRole}:{}),controlled:true}:a)],
     periods:db.prepare('SELECT * FROM periods ORDER BY id').all(),
     cashClasses:db.prepare('SELECT * FROM cashClasses ORDER BY id').all(),
     budgets:db.prepare('SELECT * FROM budgets ORDER BY id').all(),
     statements:db.prepare('SELECT * FROM statements ORDER BY id').all(),
-    cleared:db.prepare('SELECT * FROM cleared ORDER BY statementId,eventId').all()
+    cleared:db.prepare('SELECT * FROM cleared ORDER BY statementId,eventId').all(),
+    fixedAssets:db.prepare('SELECT * FROM fixedAssets ORDER BY id').all(),
+    assetDepreciations:db.prepare('SELECT * FROM assetDepreciations ORDER BY id').all(),
+    recurringTemplates:db.prepare('SELECT * FROM recurringTemplates ORDER BY id').all().map(t=>({...t,lines:JSON.parse(t.lines)})),
+    recurringRuns:db.prepare('SELECT * FROM recurringRuns ORDER BY id').all()
   }
 }
 
@@ -77,7 +161,7 @@ function cashJournal(db,eventId) {
   return journalShape(lines,l=>l.bank)==='simple'
 }
 
-export function verifyFinance(db,version=11) {
+export function verifyFinance(db,version=18) {
   if (version>=11) {
     for (const e of db.prepare(`SELECT DISTINCT e.id,e.type FROM cashClasses c JOIN events e ON e.id=c.eventId`).iterate()) {
       if (e.type!=='journal' || !cashJournal(db,e.id)) throw new Error('Cash flow category does not match a manual cash journal.')
@@ -99,6 +183,54 @@ export function verifyFinance(db,version=11) {
     JOIN lines l ON l.eventId=c.eventId AND l.account=a.account
     WHERE a.entityId=s.entityId AND a.account=s.account AND a.id<=s.id) LIMIT 1`).get()
   if (invalid) throw new Error('Bank reconciliation no longer matches the journal.')
+  if (version>=18) {
+    const badRole=db.prepare(`SELECT id FROM accounts WHERE assetRole<>'' AND
+      ((assetRole IN ('cost','accum') AND kind<>'asset') OR (assetRole IN ('expense','disposal') AND kind<>'expense')
+        OR assetRole NOT IN ('cost','accum','expense','disposal')) LIMIT 1`).get()
+    if (badRole) throw new Error('Fixed asset account roles must keep their system types.')
+    for (const a of db.prepare('SELECT * FROM fixedAssets').all()) {
+      const acq=db.prepare('SELECT * FROM events WHERE id=?').get(a.acquireEventId)
+      if (!acq || acq.entityId!==a.entityId || acq.type!=='assetCreate') throw new Error('Fixed asset acquisition entry is inconsistent.')
+      const depSum=db.prepare('SELECT coalesce(sum(amount),0) AS s FROM assetDepreciations WHERE assetId=?').get(a.id).s
+      if (depSum!==a.accumulated) throw new Error('Fixed asset accumulated depreciation does not match posted schedules.')
+      if (a.status==='disposed') {
+        const disp=a.disposalEventId!=null && db.prepare('SELECT * FROM events WHERE id=?').get(a.disposalEventId)
+        if (!disp || disp.entityId!==a.entityId || disp.type!=='assetDispose') throw new Error('Disposed asset is missing its disposal journal entry.')
+      } else if (a.disposalEventId!=null) {
+        throw new Error('Active asset cannot reference a disposal entry.')
+      }
+    }
+    for (const d of db.prepare('SELECT * FROM assetDepreciations').all()) {
+      const ev=db.prepare('SELECT * FROM events WHERE id=?').get(d.eventId)
+      if (!ev || ev.entityId!==d.entityId || ev.type!=='assetDepreciate') throw new Error('Asset depreciation link is inconsistent.')
+    }
+    for (const e of db.prepare('SELECT id FROM entities').all()) {
+      const assetBookCost=db.prepare("SELECT coalesce(sum(cost),0) AS s FROM fixedAssets WHERE entityId=? AND status<>'disposed'").get(e.id).s
+      const assetBookAccum=db.prepare("SELECT coalesce(sum(accumulated),0) AS s FROM fixedAssets WHERE entityId=? AND status<>'disposed'").get(e.id).s
+      const glBalance=role=>{
+        const acct=db.prepare('SELECT name FROM accounts WHERE entityId=? AND assetRole=?').get(e.id,role)?.name
+        if (!acct) return 0
+        return db.prepare(`SELECT coalesce(sum(l.debit-l.credit),0) AS s FROM lines l
+          JOIN events ev ON ev.id=l.eventId WHERE ev.entityId=? AND l.account=? COLLATE BINARY`).get(e.id,acct).s
+      }
+      if (assetBookCost!==glBalance('cost') || assetBookAccum!==-glBalance('accum')) {
+        throw new Error('Fixed asset ledger balances do not match the general ledger.')
+      }
+    }
+    for (const t of db.prepare('SELECT * FROM recurringTemplates').all()) {
+      day(t.nextDate)
+      if (t.endDate) day(t.endDate)
+      const parsed=JSON.parse(t.lines)
+      if (!Array.isArray(parsed) || parsed.length<2) throw new Error('Recurring template lines are incomplete.')
+      const net=parsed.reduce((s,l)=>s+(l.debit??0)-(l.credit??0),0)
+      if (net!==0) throw new Error('Recurring template journal lines do not balance.')
+    }
+    for (const r of db.prepare('SELECT * FROM recurringRuns').all()) {
+      const ev=db.prepare('SELECT * FROM events WHERE id=?').get(r.eventId)
+      const t=db.prepare('SELECT entityId FROM recurringTemplates WHERE id=?').get(r.templateId)
+      if (!ev || !t || ev.entityId!==t.entityId || ev.type!=='journal') throw new Error('Recurring journal history link is invalid.')
+    }
+  }
 }
 
 export function day(value) {
@@ -137,7 +269,40 @@ export function returnedTax(source,qty,prior) {
 
 function kindOf(db,id,name) {
   return Object.keys(defaults).find(k=>defaults[k].includes(name)) ??
-    db.prepare("SELECT kind FROM accounts WHERE entityId=? AND name=? COLLATE BINARY AND productionRole='' AND jobRole=''").get(id,name)?.kind
+    db.prepare("SELECT kind FROM accounts WHERE entityId=? AND name=? COLLATE BINARY AND productionRole='' AND jobRole='' AND assetRole=''").get(id,name)?.kind
+}
+
+function ensureAssetAccounts(db,entityId,created) {
+  const existing=new Map(db.prepare("SELECT assetRole,name FROM accounts WHERE entityId=? AND assetRole<>''").all(entityId).map(r=>[r.assetRole,r.name]))
+  const byName=db.prepare('SELECT assetRole FROM accounts WHERE entityId=? AND name=? COLLATE NOCASE')
+  const add=db.prepare("INSERT INTO accounts(entityId,name,kind,created,productionRole,jobRole,assetRole) VALUES(?,?,?,?,'','',?)")
+  for (const [role,spec] of Object.entries(assetRoles)) {
+    if (existing.has(role)) continue
+    const conflict=byName.get(entityId,spec.label)
+    check(!conflict,`Remove or rename the manual account "${spec.label}" before using Fixed assets.`)
+    add.run(entityId,spec.label,spec.kind,created,role)
+    existing.set(role,spec.label)
+  }
+  return Object.fromEntries(existing)
+}
+
+function periodEnd(period) {
+  const start=day(period+'-01')
+  const d=new Date(start+'T00:00:00Z')
+  d.setUTCMonth(d.getUTCMonth()+1,0)
+  return d.toISOString().slice(0,10)
+}
+
+function nextRecurringDate(iso,frequency) {
+  const d=new Date(day(iso)+'T00:00:00Z')
+  const targetDay=d.getUTCDate()
+  const months=frequency==='yearly'?12:frequency==='quarterly'?3:1
+  const targetMonth=d.getUTCMonth()+months
+  d.setUTCDate(1)
+  d.setUTCMonth(targetMonth)
+  const lastDay=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate()
+  d.setUTCDate(Math.min(targetDay,lastDay))
+  return d.toISOString().slice(0,10)
 }
 
 function reconcile(db,cmd,created) {
@@ -195,6 +360,154 @@ export function finance(db,cmd,journal) {
       .run(entityId,month,account,integer(cmd.amount,'budget in cents',0,1000000000000),created).lastInsertRowid
   }
   if (type==='reconcile' || type==='undoReconcile') return reconcile(db,cmd,created)
+  if (type==='assetCreate') {
+    const code=text(cmd.code,'asset code')
+    const name=text(cmd.name,'asset name')
+    const category=text(cmd.category ?? '','category',false)
+    const serial=text(cmd.serial ?? '','serial',false)
+    const location=text(cmd.location ?? '','location',false)
+    const department=text(cmd.department ?? '','department',false)
+    const notes=text(cmd.notes ?? '','notes',false)
+    const acquiredDate=day(cmd.acquiredDate ?? cmd.postingDate ?? created.slice(0,10))
+    const cost=integer(cmd.cost,'asset cost in cents',1,100000000000)
+    const salvage=integer(cmd.salvage ?? 0,'salvage value in cents',0,cost-1)
+    const lifeMonths=integer(cmd.lifeMonths,'useful life in months',1,1200)
+    const fundingAccount=text(cmd.fundingAccount ?? 'Cash','funding account')
+    const fk=kindOf(db,entityId,fundingAccount)
+    check(['bank','equity','liability'].includes(fk) && !protectedAccounts.has(fundingAccount),
+      'Choose a bank, liability or equity funding account for this asset.')
+    const accts=ensureAssetAccounts(db,entityId,created)
+    const acquireEventId=journal(db,{entityId,type:'assetCreate',reason:`Acquire ${code} · ${name}`,itemId:null,orderId:null,billId:null,
+      qty:0,amount:cost,party:'',lot:'',project:text(cmd.project ?? '','project',false),department,
+      person:text(cmd.person ?? '','person',false)},[[accts.cost,cost,0],[fundingAccount,0,cost]],created,acquiredDate)
+    return db.prepare(`INSERT INTO fixedAssets(entityId,code,name,category,serial,location,department,acquiredDate,
+      cost,salvage,lifeMonths,method,accumulated,status,fundingAccount,acquireEventId,disposalDate,disposalProceeds,disposalEventId,notes,operator,created)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,'straight_line',0,'active',?,?,'',0,null,?,'',?)`)
+      .run(entityId,code,name,category,serial,location,department,acquiredDate,cost,salvage,lifeMonths,fundingAccount,acquireEventId,notes,created).lastInsertRowid
+  }
+  if (type==='assetDepreciate') {
+    const period=day(text(cmd.period,'depreciation month')+'-01').slice(0,7)
+    const through=periodEnd(period)
+    check(through<=created.slice(0,10),'Depreciation month must end on or before today.')
+    check(through>lock(db,entityId),'This period is closed. Choose an open depreciation month.')
+    const assetFilter=cmd.assetId!==undefined && cmd.assetId!==null && cmd.assetId!=='' ? integer(cmd.assetId,'asset') : null
+    const eligible=db.prepare(`SELECT * FROM fixedAssets f WHERE f.entityId=? AND f.status='active' AND f.acquiredDate<=?
+      AND (? IS NULL OR f.id=?) AND NOT EXISTS(SELECT 1 FROM assetDepreciations d WHERE d.assetId=f.id AND d.period=?)
+      ORDER BY f.id`).all(entityId,through,assetFilter,assetFilter,period)
+    check(eligible.length>0,'No active assets are eligible for depreciation in this period.')
+    const accts=ensureAssetAccounts(db,entityId,created)
+    let lastId=0
+    const addDep=db.prepare('INSERT INTO assetDepreciations(entityId,assetId,period,amount,eventId,operator,created) VALUES(?,?,?,?,?,?,?)')
+    const updAsset=db.prepare("UPDATE fixedAssets SET accumulated=?,status=? WHERE id=?")
+    for (const a of eligible) {
+      const depreciable=a.cost-a.salvage
+      const remaining=depreciable-a.accumulated
+      const priorRuns=db.prepare('SELECT count(*) AS n FROM assetDepreciations WHERE assetId=?').get(a.id).n
+      const monthly=Math.max(1,Number((BigInt(depreciable)+BigInt(a.lifeMonths)/2n)/BigInt(a.lifeMonths)))
+      const amount=priorRuns>=a.lifeMonths-1?remaining:Math.min(remaining,monthly)
+      const eventId=journal(db,{entityId,type:'assetDepreciate',reason:`Depreciation ${period} · ${a.code}`,itemId:null,orderId:null,billId:null,
+        qty:0,amount,party:'',lot:'',project:'',department:a.department,person:text(cmd.person ?? '','person',false)},
+        [[accts.expense,amount,0],[accts.accum,0,amount]],created,through)
+      lastId=addDep.run(entityId,a.id,period,amount,eventId,'',created).lastInsertRowid
+      const nextAccum=a.accumulated+amount
+      updAsset.run(nextAccum,nextAccum>=depreciable?'fully_depreciated':'active',a.id)
+    }
+    return lastId
+  }
+  if (type==='assetDispose') {
+    const assetId=integer(cmd.assetId,'asset')
+    const asset=db.prepare('SELECT * FROM fixedAssets WHERE id=? AND entityId=?').get(assetId,entityId)
+    check(asset,'Unknown asset for this company.')
+    check(asset.status!=='disposed','This asset has already been disposed.')
+    const disposalDate=day(cmd.disposalDate ?? cmd.postingDate ?? created.slice(0,10))
+    check(disposalDate>=asset.acquiredDate,'Disposal date must be on or after the acquisition date.')
+    for (const d of db.prepare('SELECT period FROM assetDepreciations WHERE assetId=?').iterate(assetId)) {
+      check(periodEnd(d.period)<=disposalDate,'A depreciation run is dated after this disposal date.')
+    }
+    const proceeds=integer(cmd.proceeds ?? 0,'proceeds in cents',0,100000000000)
+    const proceedsAccount=text(cmd.proceedsAccount ?? 'Cash','proceeds account')
+    const reason=text(cmd.reason,'disposal reason')
+    if (proceeds>0) check(kindOf(db,entityId,proceedsAccount)==='bank','Choose a bank or cash account for disposal proceeds.')
+    const accts=ensureAssetAccounts(db,entityId,created)
+    const nbv=asset.cost-asset.accumulated
+    const diff=proceeds-nbv
+    const entries=[]
+    if (proceeds>0) entries.push([proceedsAccount,proceeds,0])
+    if (asset.accumulated>0) entries.push([accts.accum,asset.accumulated,0])
+    entries.push([accts.cost,0,asset.cost])
+    if (diff<0) entries.push([accts.disposal,-diff,0])
+    if (diff>0) entries.push([accts.disposal,0,diff])
+    const disposalEventId=journal(db,{entityId,type:'assetDispose',reason:`Dispose ${asset.code}: ${reason}`,itemId:null,orderId:null,billId:null,
+      qty:0,amount:Math.max(asset.cost,proceeds),party:'',lot:'',project:text(cmd.project ?? '','project',false),
+      department:asset.department,person:text(cmd.person ?? '','person',false)},entries,created,disposalDate)
+    db.prepare("UPDATE fixedAssets SET status='disposed',disposalDate=?,disposalProceeds=?,disposalEventId=? WHERE id=?")
+      .run(disposalDate,proceeds,disposalEventId,assetId)
+    return assetId
+  }
+  if (type==='recurringSave') {
+    if (cmd.toggle) {
+      const id=integer(cmd.id,'recurring template')
+      const row=db.prepare('SELECT active FROM recurringTemplates WHERE id=? AND entityId=?').get(id,entityId)
+      check(row,'Unknown recurring template for this company.')
+      db.prepare("UPDATE recurringTemplates SET active=?,operator='' WHERE id=?").run(row.active?0:1,id)
+      return id
+    }
+    const name=text(cmd.name,'template name')
+    const frequency=cmd.frequency
+    check(['monthly','quarterly','yearly'].includes(frequency),'Choose monthly, quarterly or yearly.')
+    const nextDate=day(cmd.nextDate)
+    const endDate=cmd.endDate ? day(cmd.endDate) : ''
+    check(!endDate || endDate>=nextDate,'End date must be on or after the next run date.')
+    const reason=text(cmd.reason,'reason')
+    const cashClass=cmd.cashClass ?? 'review'
+    check(typeof cashClass==='string' && Object.hasOwn(cashLabels,cashClass),'Choose a cash flow category.')
+    const department=text(cmd.department ?? '','department',false)
+    const project=text(cmd.project ?? '','project',false)
+    check(Array.isArray(cmd.lines) && cmd.lines.length>=2 && cmd.lines.length<=100,'Use 2 to 100 journal lines.')
+    const used=new Set()
+    let totalDebit=0,totalCredit=0
+    const cleanLines=cmd.lines.map(l=>{
+      const acc=text(l?.account,'account')
+      const k=kindOf(db,entityId,acc)
+      check(k && !protectedAccounts.has(acc),'Choose a manual account for recurring journals.')
+      check(!used.has(acc),'Combine amounts for the same account.')
+      used.add(acc)
+      const d=integer(l.debit ?? 0,'debit in cents',0,1000000000000)
+      const c=integer(l.credit ?? 0,'credit in cents',0,1000000000000)
+      check(Boolean(d)!==Boolean(c),'Enter a debit or credit on each line.')
+      totalDebit+=d; totalCredit+=c
+      return d?{account:acc,debit:d}:{account:acc,credit:c}
+    })
+    check(totalDebit===totalCredit && totalDebit>0,'Recurring journal debits and credits must balance.')
+    if (cmd.id!=null) {
+      const id=integer(cmd.id,'recurring template')
+      check(db.prepare('SELECT id FROM recurringTemplates WHERE id=? AND entityId=?').get(id,entityId),'Unknown recurring template for this company.')
+      db.prepare(`UPDATE recurringTemplates SET name=?,frequency=?,nextDate=?,endDate=?,cashClass=?,department=?,project=?,reason=?,lines=?,operator='' WHERE id=?`)
+        .run(name,frequency,nextDate,endDate,cashClass,department,project,reason,JSON.stringify(cleanLines),id)
+      return id
+    }
+    return db.prepare(`INSERT INTO recurringTemplates(entityId,name,frequency,nextDate,endDate,cashClass,department,project,reason,lines,active,lastPostedAt,operator,created)
+      VALUES(?,?,?,?,?,?,?,?,?,?,1,'','',?)`).run(entityId,name,frequency,nextDate,endDate,cashClass,department,project,reason,JSON.stringify(cleanLines),created).lastInsertRowid
+  }
+  if (type==='recurringRun') {
+    const templateId=integer(cmd.templateId,'recurring template')
+    const t=db.prepare('SELECT * FROM recurringTemplates WHERE id=? AND entityId=?').get(templateId,entityId)
+    check(t,'Unknown recurring template for this company.')
+    check(t.active,'Resume this recurring template before posting.')
+    const scheduledDate=cmd.postingDate ? day(cmd.postingDate) : t.nextDate
+    check(!t.endDate || scheduledDate<=t.endDate,'This template has passed its end date.')
+    check(!db.prepare('SELECT 1 FROM recurringRuns WHERE templateId=? AND scheduledDate=?').get(templateId,scheduledDate),
+      'This recurring journal has already been posted for that date.')
+    const runJournal=(d,ev,en,c)=>journal(d,ev,en,c,scheduledDate)
+    const eventId=finance(db,{entityId,type:'journal',postingDate:scheduledDate,reason:`${t.name}: ${t.reason}`,
+      department:t.department,project:t.project,cashClass:t.cashClass,lines:JSON.parse(t.lines)},runJournal)
+    db.prepare('INSERT INTO recurringRuns(templateId,scheduledDate,eventId,operator,created) VALUES(?,?,?,?,?)')
+      .run(templateId,scheduledDate,eventId,'',created)
+    const next=nextRecurringDate(scheduledDate,t.frequency)
+    const stillActive=!t.endDate || next<=t.endDate ? 1 : 0
+    db.prepare('UPDATE recurringTemplates SET nextDate=?,active=?,lastPostedAt=? WHERE id=?').run(next,stillActive,created,templateId)
+    return eventId
+  }
   const reason = text(cmd.reason,'reason')
   function classify(eventId) {
     const activity=cmd.cashClass

@@ -521,3 +521,51 @@ test('sales credit, holds, price rules, RMAs and pre-17 startupBackup verify and
   assert.ok(pre17Snap)
   await verify(pre17Snap)
 })
+
+test('fixed assets, depreciation, recurring journals and pre-18 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'FinRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('account', { kind: 'expense', name: 'Rent' })
+  send('opening', { postingDate: '2025-01-01', reason: 'Start', lines: [{ account: 'Cash', debit: 200000 }, { account: 'Opening equity', credit: 200000 }] })
+  const a1 = send('assetCreate', { code: 'FA-1', name: 'Van', acquiredDate: '2025-01-05', cost: 24000, salvage: 0, lifeMonths: 12, fundingAccount: 'Cash' })
+  send('assetDepreciate', { period: '2025-01' })
+  const tmpl = send('recurringSave', { name: 'Lease', frequency: 'monthly', nextDate: '2025-01-31', cashClass: 'operating', reason: 'Rent', lines: [{ account: 'Rent', debit: 1000 }, { account: 'Cash', credit: 1000 }] })
+  send('recurringRun', { templateId: tmpl })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'fcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: mismatched fixed asset accumulated vs depreciation log
+  r1.prepare('UPDATE fixedAssets SET accumulated=500 WHERE id=?').run(a1)
+  await assert.rejects(backup(copy1), /accumulated depreciation/)
+
+  // Tamper 2: invalid assetRole account kind
+  const copy2 = await restore(snap, join(dir, 'fcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare("UPDATE accounts SET kind='liability' WHERE entityId=? AND assetRole='cost'").run(entityId)
+  await assert.rejects(backup(copy2), /asset account roles/)
+
+  // Tamper 3: pre-upgrade schema 17 database passes startupBackup before schema 18 migration
+  const copy3 = await restore(snap, join(dir, 'fcopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE recurringRuns; DROP TABLE recurringTemplates; DROP TABLE assetDepreciations; DROP TABLE fixedAssets;
+      DROP INDEX assetRole; ALTER TABLE accounts DROP COLUMN assetRole;
+      PRAGMA user_version = 17;
+    `)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type IN ('assetCreate','assetDepreciate','assetDispose'))").run()
+      d.prepare("DELETE FROM events WHERE type IN ('assetCreate','assetDepreciate','assetDispose')").run()
+      d.prepare("DELETE FROM accounts WHERE name IN ('Fixed assets','Accumulated depreciation','Depreciation expense','Gain or loss on asset disposal')").run()
+    }
+  }
+  const pre18Snap = await startupBackup(copy3)
+  assert.ok(pre18Snap)
+  await verify(pre18Snap)
+})

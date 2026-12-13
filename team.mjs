@@ -252,6 +252,10 @@ export function submit(db,actor,cmd,sample,headers) {
     if (cmd.type==='reserve') db.prepare("UPDATE salesHolds SET operator=? WHERE documentId=? AND operator=''").run(actor.login,result.id)
     if (cmd.type==='priceRule' && !cmd.delete) db.prepare('UPDATE priceLists SET operator=? WHERE id=?').run(actor.login,result.id)
     if (['rmaCreate','rmaProcess','rmaCancel'].includes(cmd.type)) db.prepare('UPDATE rmas SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='assetCreate') db.prepare('UPDATE fixedAssets SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='assetDepreciate') db.prepare('UPDATE assetDepreciations SET operator=? WHERE eventId>?').run(actor.login,before)
+    if (cmd.type==='recurringSave') db.prepare('UPDATE recurringTemplates SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='recurringRun') db.prepare('UPDATE recurringRuns SET operator=? WHERE eventId=?').run(actor.login,result.id)
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId

@@ -147,6 +147,8 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
     DROP TRIGGER companyVersion; DROP TABLE companyVersions;
     DROP TABLE decisions; DROP TABLE operations; DROP TABLE approvalRules; DROP TABLE teamLog;
     DROP VIEW activeStatements; DROP TABLE cleared; DROP TABLE statements;
+    DROP TABLE recurringRuns; DROP TABLE recurringTemplates; DROP TABLE assetDepreciations; DROP TABLE fixedAssets;
+    DROP INDEX assetRole; ALTER TABLE accounts DROP COLUMN assetRole;
     DROP TABLE periods; DROP TABLE accounts; DROP TABLE budgets;
     DROP VIEW billBalances; ALTER TABLE bills DROP COLUMN due;
     DROP VIEW lots; DROP VIEW history; DROP VIEW orderStatus;
