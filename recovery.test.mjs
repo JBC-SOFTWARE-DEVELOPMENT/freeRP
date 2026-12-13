@@ -300,3 +300,74 @@ test('workStations, schedule revisions and circular BOM checks enforce backup ve
   restored.prepare('UPDATE workPlans SET stationId=? WHERE workId=?').run(foreignStation, wo)
   await assert.rejects(backup(copy), /station does not belong/)
 })
+
+test('PO revisions, holds, confirmations and blanket agreements survive backup and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'ProcureCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  const itemA = send('item', { sku: 'A', name: 'Bolt', supplier: 'Acme', qty: 0, min: 1, target: 5, pack: 1, cost: 100, price: 200 })
+  send('contact', { kind: 'supplier', name: 'Acme', terms: 30 })
+  const poId = send('purchase', { promised: '2026-12-20', lines: [{ itemId: itemA, qty: 5 }] })
+  const orderId = state(db).purchaseOrders.find(p => p.id === poId).lines[0]
+  const confId = send('confirmPO', { purchaseId: poId, confirmedDate: '2026-12-22', vendorRef: 'AC-1' })
+  send('holdPO', { purchaseId: poId, action: 'hold', code: 'price', reason: 'Verify discount' })
+  send('holdPO', { purchaseId: poId, action: 'release', code: 'price', reason: 'Discount matched' })
+  send('revisePO', { purchaseId: poId, promised: '2026-12-23', reason: 'Updated dock', lines: [{ orderId, qty: 6 }] })
+  const blanketId = send('blanket', {
+    supplier: 'Acme', startDate: '2026-01-01', endDate: '2028-12-31', maxAmount: 5000,
+    lines: [{ itemId: itemA, agreedQty: 10, cost: 90 }]
+  })
+  send('releaseBlanket', { blanketId, promised: '2026-12-29', lines: [{ itemId: itemA, qty: 4 }] })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'copy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: missing Rev 0 baseline fails verification
+  r1.prepare('DELETE FROM poLineRevisions WHERE revisionId=(SELECT id FROM poRevisions WHERE purchaseId=? AND revision=0)').run(poId)
+  r1.prepare('DELETE FROM poRevisions WHERE purchaseId=? AND revision=0').run(poId)
+  await assert.rejects(backup(copy1), /revision history/)
+
+  // Tamper 2: consecutive hold without intervening release
+  const copy2 = await restore(snap, join(dir, 'copy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare("INSERT INTO poHolds(purchaseId,action,code,reason,operator,created) VALUES (?,'hold','quality','Tamper','',?)")
+    .run(poId, new Date().toISOString())
+  r2.prepare("INSERT INTO poHolds(purchaseId,action,code,reason,operator,created) VALUES (?,'hold','quality','Double','',?)")
+    .run(poId, new Date().toISOString())
+  await assert.rejects(backup(copy2), /hold sequence/)
+
+  // Tamper 3: blanket releasedQty out of sync with release lines
+  const copy3 = await restore(snap, join(dir, 'copy3'))
+  const r3 = open('books.sqlite', copy3)
+  r3.prepare('UPDATE blanketLines SET releasedQty=9 WHERE blanketId=?').run(blanketId)
+  await assert.rejects(backup(copy3), /released quantity/)
+
+  // Tamper 4: invalid calendar confirmation date
+  const copy4 = await restore(snap, join(dir, 'copy4'))
+  const r4 = open('books.sqlite', copy4)
+  r4.prepare('UPDATE poConfirmations SET confirmedDate=? WHERE id=?').run('2026-02-30', confId)
+  await assert.rejects(backup(copy4), /calendar date/)
+})
+
+test('startupBackup verifies a pre-upgrade schema 13 database without schema 14 PO tables', async t => {
+  const { dir, open } = workspace(t)
+  for (const name of ['books.sqlite', 'sample.sqlite']) {
+    const db = open(name)
+    db.exec(`
+      DROP TABLE blanketReleaseLines; DROP TABLE blanketReleases; DROP TABLE blanketLines; DROP TABLE blankets;
+      DROP TABLE poHolds; DROP TABLE poConfirmations; DROP TABLE poLineRevisions; DROP TABLE poRevisions;
+      ALTER TABLE purchaseOrders DROP COLUMN revision; ALTER TABLE purchaseOrders DROP COLUMN notes;
+      ALTER TABLE purchaseOrders DROP COLUMN shipTo; ALTER TABLE purchaseOrders DROP COLUMN deliveryTerms;
+      ALTER TABLE purchaseOrders DROP COLUMN freight; ALTER TABLE purchaseOrders DROP COLUMN buyer;
+      ALTER TABLE purchaseOrders DROP COLUMN terms;
+      PRAGMA user_version = 13;
+    `)
+  }
+  const folder = await startupBackup(dir)
+  assert.ok(folder)
+  await verify(folder)
+})

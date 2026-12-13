@@ -6,7 +6,7 @@ import { auth, signIn, changeFields, touch } from './access.js'
 import { financeDesk, financeLabels, journalLines } from './finance.js'
 import { cashLabels } from './statements.js'
 import { salesDesk, salesLabels } from './sales.js'
-import { procurement } from './procurement.js'
+import { procurement, procurementLabels } from './procurement.js'
 import { importCatalog, catalogCommand } from './import.js'
 import { productionDesk, productionLabels, productionCommand, workSummary, effectiveSchedule } from './production.js'
 
@@ -15,7 +15,7 @@ const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
 const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', manufacturing: 'Manufacturing', jobs: 'Jobs', contacts:'Contacts',
   team:'Team', statements:'Statements', warehouse:'Warehouse', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
-const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...productionLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
+const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...productionLabels, ...procurementLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
   requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
@@ -311,7 +311,7 @@ function contactRows() {
 }
 
 function transactions() {
-  buying = page === 'purchasing' ? procurement({data,entityId,items,orders,btn,esc,money,table,list:pagesOf.render,dialog,option,po}) : null
+  buying = page === 'purchasing' ? procurement({data,entityId,items,orders,directory,btn,badge,stats,number,input,select,sum,esc,money,table,list:pagesOf.render,dialog,option,po}) : null
   selling = page === 'sales' ? salesDesk({data,entityId,company,items,directory,btn,table,list:pagesOf.render,search,esc,option,binName,dialog,
     money,number,input,select,dollars,sum,match}) : null
   const suggestions = items.filter(low)
@@ -336,9 +336,14 @@ function transactionRows() {
     e.returned ? ' · ' + e.returned + ' returned' : '')
   if (page === 'purchasing') {
     const ids = new Map(events.filter(e => e.type === 'order').map(e => [e.orderId,e.id]))
+    const heldPoIds = new Set()
+    const holdState = new Map()
+    for (const h of data.poHolds ?? []) holdState.set(h.purchaseId, h.action)
+    for (const [pid, act] of holdState) if (act === 'hold') heldPoIds.add(pid)
+    const heldOrders = new Set((data.purchaseLines ?? []).filter(l => heldPoIds.has(l.purchaseId)).map(l => l.orderId))
     names = ['Entry','Order','Item','Supplier','','#Open','#Ordered','#Received','#Cancelled','#Returned','#Total','#Net total','Entered as']
     rows = orders.map(o => [ids.get(o.id),po(o.id),o.description,o.supplier,
-      (o.open ? btn('receive','Receive',o.id,'',po(o.id)+' · '+o.description) : '') + (o.unbilled ? btn('bill','Bill',o.id,'',po(o.id)+' · '+o.description) : '') ||
+      (o.open ? (heldOrders.has(o.id) ? badge('On hold','orange') : btn('receive','Receive',o.id,'',po(o.id)+' · '+o.description)) : '') + (o.unbilled ? btn('bill','Bill',o.id,'',po(o.id)+' · '+o.description) : '') ||
       (o.cancelled || o.returned ? badge('Closed','blue') : badge('Complete','green')),
       o.open,o.qty,o.received,o.cancelled,o.returned,money(o.qty*o.cost),money((o.open+o.received)*o.cost),entered(o)])
     empty = 'Create an order to start receiving.'

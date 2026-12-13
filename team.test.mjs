@@ -403,3 +403,34 @@ test('owner approval rules require a separate reviewer and reject changed orders
   await reviewer.send({...decision,outcome:'rejected'})
   assert.equal((await admin.read()).orders.length,0)
 })
+
+test('buyer confirms department PO with operator audit while holds, revisions and blankets enforce roles',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const {id:itemId}=await admin.send({...item,entityId})
+  const buyer=await staff('buyer1','buyer','A')
+  const otherBuyer=await staff('buyer2','buyer','B')
+  const receiver=await staff('recv1','receiver','A')
+  const {id:poId}=await admin.send({type:'purchase',entityId,department:'A',promised:'2030-01-10',lines:[{itemId,qty:4}]})
+
+  // Department-matched buyer can record supplier confirmation; foreign dept & restricted actions return 403
+  await otherBuyer.send({type:'confirmPO',entityId,purchaseId:poId,confirmedDate:'2030-01-15',vendorRef:'ACK-7'},403)
+  await buyer.send({type:'confirmPO',entityId,purchaseId:poId,confirmedDate:'2030-01-15',vendorRef:'ACK-7'})
+  await buyer.send({type:'holdPO',entityId,purchaseId:poId,action:'hold',reason:'Blocked'},403)
+  await buyer.send({type:'revisePO',entityId,purchaseId:poId,promised:'2030-01-20',reason:'Blocked'},403)
+  await buyer.send({type:'blanket',entityId,supplier:'Depot',startDate:'2026-01-01',endDate:'2030-12-31',maxAmount:5000,lines:[{itemId,agreedQty:5,cost:500}]},403)
+
+  const stateAfterAck=await admin.read()
+  assert.equal(stateAfterAck.poConfirmations[0].operator,'buyer1')
+
+  // Owner hold prevents receiver from receiving and flags onHold in receiver workspace
+  await admin.send({type:'holdPO',entityId,purchaseId:poId,action:'hold',code:'price',reason:'Reviewing tier'})
+  const recvWs=await receiver.read()
+  const orderId=recvWs.orders[0].id
+  assert.equal(recvWs.orders[0].onHold,1)
+  const binId=recvWs.bins[0].id
+  await receiver.send({type:'receive',entityId,orderId,qty:2,binId},400)
+
+  await admin.send({type:'holdPO',entityId,purchaseId:poId,action:'release',reason:'Tier verified'})
+  await receiver.send({type:'receive',entityId,orderId,qty:2,binId})
+  assert.equal((await admin.read()).poHolds.map(h=>h.operator).join(','),'admin,admin')
+})

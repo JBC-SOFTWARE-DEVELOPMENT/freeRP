@@ -50,7 +50,8 @@ export function teamDesk({actor,data,entityId,table,list,btn,dialog,esc,money,in
     if (role==='buyer' && data.items) body=list('catalog items',['Item','Supplier','#Unit cost',''],data.items.filter(i=>matches(i.sku,i.name,i.supplier)).map(i=>[esc(i.sku+' · '+i.name),esc(i.supplier),
       money(i.cost),action('order','Request',i.id,'',i.sku+' · '+i.name)]))
     if (data.orders) body=list('order lines',['Order','Item','Supplier',receive?'#Open':'#Unbilled',''],data.orders.filter(o=>matches('#'+o.id,o.sku,o.description,o.supplier)).map(o=>
-      ['#'+o.id,esc(o.description),esc(o.supplier),receive?o.open:o.unbilled,action(receive?'receive':'bill',receive?'Receive':'Bill',o.id,'','#'+o.id+' · '+o.description)]))
+      ['#'+o.id,esc(o.description),esc(o.supplier),receive?o.open:o.unbilled,
+        receive && o.onHold ? '<span class="badge orange">On hold</span>' : action(receive?'receive':'bill',receive?'Receive':'Bill',o.id,'','#'+o.id+' · '+o.description)]))
     if (data.bills) body+='<h3>Unpaid bills</h3>'+list('unpaid bills',['Invoice','Supplier','Due','#Balance',''],data.bills.filter(b=>matches(b.ref,b.supplier,b.due)).map(b=>
       [esc(b.ref),esc(b.supplier),b.due,money(b.balance),action('pay','Request payment',b.id,'',b.ref+' · '+b.supplier)]))
     if (data.stock) body=list('available items',['Item','Location','Lot / serial','#Free','#Price',''],data.stock.flatMap((s,n)=>{

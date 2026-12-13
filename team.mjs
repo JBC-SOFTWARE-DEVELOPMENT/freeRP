@@ -10,7 +10,7 @@ import { post, state } from './ledger.mjs'
 const now = ()=>new Date().toISOString()
 const rule = (db,id)=>db.prepare('SELECT * FROM approvalRules WHERE entityId=? ORDER BY id DESC LIMIT 1').get(id)
 const approver = type=>type==='pay'?'treasurer':'approver'
-const allowed = {buyer:['order','purchase'],receiver:['receive'],bookkeeper:['bill','pay'],seller:['sale'],approver:[],treasurer:[]}
+const allowed = {buyer:['order','purchase','confirmPO'],receiver:['receive'],bookkeeper:['bill','pay'],seller:['sale'],approver:[],treasurer:[]}
 
 function tasks(db,actor) {
   return db.prepare(`SELECT a.id,a.entityId,a.department,a.summary,a.amount,a.created,a.assignee,a.requestedBy,
@@ -59,7 +59,9 @@ export function workspace(db,actor,sample) {
   if (role==='requester') data.items=db.prepare('SELECT id,sku,name,unit FROM items WHERE entityId=? ORDER BY name').all(entityId)
   if (role==='buyer') data.items=db.prepare('SELECT id,sku,name,cost,supplier,unit,pack,conversions FROM items WHERE entityId=? ORDER BY name').all(entityId)
   if (role==='receiver' || role==='bookkeeper') {
-    const fields=role==='receiver'?'o.open,i.serialized,i.unit,i.pack,i.conversions':'o.unbilled,o.cost'
+    const fields=role==='receiver'
+      ? `o.open,i.serialized,i.unit,i.pack,i.conversions,EXISTS(SELECT 1 FROM purchaseLines l JOIN poHolds h ON h.purchaseId=l.purchaseId WHERE l.orderId=o.id AND h.id=(SELECT max(id) FROM poHolds WHERE purchaseId=l.purchaseId) AND h.action='hold') AS onHold`
+      : 'o.unbilled,o.cost'
     data.orders=db.prepare(`SELECT o.id,o.description,i.sku,e.party AS supplier,e.department,${fields}
       FROM orderStatus o JOIN events e ON e.orderId=o.id AND e.type='order' JOIN items i ON i.id=o.itemId
       WHERE o.entityId=? AND (?='' OR e.department=?) AND ${role==='receiver'?'o.open':'o.unbilled'}>0 ORDER BY o.id`)
@@ -89,7 +91,16 @@ function permitted(db,actor,cmd) {
     if (!source || (actor.department && source.department!==actor.department)) deny()
     Object.assign(safe,source)
   }
-  const keys={order:['itemId','qty','quantityUnit','project'],purchase:['lines','promised','project'],
+  if (cmd.type==='confirmPO') {
+    const source=db.prepare(`SELECT e.department FROM purchaseOrders p JOIN purchaseLines l ON l.purchaseId=p.id
+      JOIN events e ON e.orderId=l.orderId AND e.type='order' WHERE p.id=? AND p.entityId=? LIMIT 1`)
+      .get(integer(cmd.purchaseId,'purchase order'),actor.entityId)
+    if (!source || (actor.department && source.department!==actor.department)) deny()
+    safe.department=source.department
+  }
+  const keys={order:['itemId','qty','quantityUnit','project'],
+    purchase:['lines','promised','project','terms','freight','deliveryTerms','shipTo','notes','buyer'],
+    confirmPO:['purchaseId','confirmedDate','vendorRef','notes'],
     receive:['orderId','qty','quantityUnit','binId','lot','serial'],bill:['orderId','qty','ref','cost'],pay:['billId','amount'],
     sale:['itemId','binId','lot','serial','qty','quantityUnit','party','taxRate']}
   for (const k of keys[cmd.type]) if (Object.hasOwn(cmd,k)) safe[k]=cmd[k]
@@ -222,6 +233,10 @@ export function submit(db,actor,cmd,sample,headers) {
     if (cmd.type==='journal') db.prepare('UPDATE cashClasses SET operator=? WHERE eventId=?').run(actor.login,result.id)
     if (cmd.type==='rescheduleWork') db.prepare('UPDATE workPlans SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='workOrder') db.prepare('UPDATE workPlans SET operator=? WHERE workId=?').run(actor.login,result.id)
+    if (cmd.type==='revisePO') db.prepare('UPDATE poRevisions SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='confirmPO') db.prepare('UPDATE poConfirmations SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='holdPO') db.prepare('UPDATE poHolds SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='blanket') db.prepare('UPDATE blankets SET operator=? WHERE id=?').run(actor.login,result.id)
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId

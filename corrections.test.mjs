@@ -163,6 +163,8 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
     DROP TABLE moduleChanges;
     DROP TABLE changes; DROP TABLE contacts; DROP TABLE revision;
     ALTER TABLE orders DROP COLUMN description;
+    DROP TABLE blanketReleaseLines; DROP TABLE blanketReleases; DROP TABLE blanketLines; DROP TABLE blankets;
+    DROP TABLE poHolds; DROP TABLE poConfirmations; DROP TABLE poLineRevisions; DROP TABLE poRevisions;
     DROP TABLE purchaseLines; DROP TABLE purchaseOrders; DROP TABLE quotes;
     DROP INDEX orderEvents;
     ALTER TABLE items DROP COLUMN unit;

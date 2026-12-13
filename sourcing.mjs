@@ -177,7 +177,7 @@ export function offerOrder(db,cmd) {
   return {...offer,lines}
 }
 
-export function verifySourcing(db) {
+export function verifySourcing(db, version = 14) {
   const bad=db.prepare(`SELECT r.id FROM requisitions r WHERE
     NOT EXISTS (SELECT 1 FROM requirements l WHERE l.requisitionId=r.id) OR
     EXISTS (SELECT 1 FROM requirements l JOIN items i ON i.id=l.itemId
@@ -188,15 +188,31 @@ export function verifySourcing(db) {
         WHERE c.offerId=o.id AND l.requisitionId=q.requisitionId AND c.cost>0)
       OR (SELECT count(*) FROM offerRates WHERE offerId=o.id)<>(SELECT count(*) FROM requirements WHERE requisitionId=q.requisitionId)
     LIMIT 1`).get()
-  const broken=db.prepare(`SELECT a.purchaseId FROM awards a JOIN requestStatus r ON r.id=a.requisitionId
-    JOIN purchaseOrders p ON p.id=a.purchaseId JOIN offers o ON o.id=a.offerId JOIN rfqs q ON q.id=o.rfqId
-    WHERE r.withdrawn IS NOT NULL OR p.entityId<>r.entityId OR q.requisitionId<>r.id OR p.supplier<>q.supplier OR p.promised<>o.promised
-      OR (SELECT count(*) FROM purchaseLines WHERE purchaseId=p.id)<>(SELECT count(*) FROM requirements WHERE requisitionId=r.id)
-      OR EXISTS (SELECT 1 FROM requirements l JOIN offerRates c ON c.itemId=l.itemId AND c.offerId=o.id
-        WHERE l.requisitionId=r.id AND NOT EXISTS (SELECT 1 FROM purchaseLines x JOIN orders b ON b.id=x.orderId
-          JOIN events e ON e.orderId=b.id AND e.type='order' WHERE x.purchaseId=p.id AND b.itemId=l.itemId
-          AND b.qty=l.qty AND b.cost=c.cost AND e.project=r.project AND e.department=r.department AND e.party=p.supplier))
-    LIMIT 1`).get()
+  const broken=version>=14
+    ? db.prepare(`SELECT a.purchaseId FROM awards a JOIN requestStatus r ON r.id=a.requisitionId
+        JOIN purchaseOrders p ON p.id=a.purchaseId JOIN offers o ON o.id=a.offerId JOIN rfqs q ON q.id=o.rfqId
+        LEFT JOIN poRevisions r0 ON r0.purchaseId=p.id AND r0.revision=0
+        WHERE r.withdrawn IS NOT NULL OR p.entityId<>r.entityId OR q.requisitionId<>r.id OR p.supplier<>q.supplier
+          OR (CASE WHEN p.revision>0 THEN coalesce(r0.oldPromised,'') ELSE p.promised END)<>o.promised
+          OR (SELECT count(*) FROM purchaseLines WHERE purchaseId=p.id)<>(SELECT count(*) FROM requirements WHERE requisitionId=r.id)
+          OR EXISTS (SELECT 1 FROM requirements l JOIN offerRates c ON c.itemId=l.itemId AND c.offerId=o.id
+            WHERE l.requisitionId=r.id AND NOT EXISTS (SELECT 1 FROM purchaseLines x JOIN orders b ON b.id=x.orderId
+              JOIN events e ON e.orderId=b.id AND e.type='order'
+              LEFT JOIN poLineRevisions rl ON rl.revisionId=r0.id AND rl.orderId=b.id
+              WHERE x.purchaseId=p.id AND b.itemId=l.itemId
+              AND (CASE WHEN p.revision>0 THEN rl.oldQty ELSE b.qty END)=l.qty
+              AND (CASE WHEN p.revision>0 THEN rl.oldCost ELSE b.cost END)=c.cost
+              AND e.project=r.project AND e.department=r.department AND e.party=p.supplier))
+        LIMIT 1`).get()
+    : db.prepare(`SELECT a.purchaseId FROM awards a JOIN requestStatus r ON r.id=a.requisitionId
+        JOIN purchaseOrders p ON p.id=a.purchaseId JOIN offers o ON o.id=a.offerId JOIN rfqs q ON q.id=o.rfqId
+        WHERE r.withdrawn IS NOT NULL OR p.entityId<>r.entityId OR q.requisitionId<>r.id OR p.supplier<>q.supplier OR p.promised<>o.promised
+          OR (SELECT count(*) FROM purchaseLines WHERE purchaseId=p.id)<>(SELECT count(*) FROM requirements WHERE requisitionId=r.id)
+          OR EXISTS (SELECT 1 FROM requirements l JOIN offerRates c ON c.itemId=l.itemId AND c.offerId=o.id
+            WHERE l.requisitionId=r.id AND NOT EXISTS (SELECT 1 FROM purchaseLines x JOIN orders b ON b.id=x.orderId
+              JOIN events e ON e.orderId=b.id AND e.type='order' WHERE x.purchaseId=p.id AND b.itemId=l.itemId
+              AND b.qty=l.qty AND b.cost=c.cost AND e.project=r.project AND e.department=r.department AND e.party=p.supplier))
+        LIMIT 1`).get()
   const missing=db.prepare(`SELECT p.id FROM approvals p JOIN decisions d ON d.requestId=p.id
     LEFT JOIN awards a ON a.purchaseId=d.documentId
     WHERE d.outcome='approved' AND json_extract(p.summary,'$.selection') IS NOT NULL AND

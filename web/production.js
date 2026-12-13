@@ -131,7 +131,7 @@ export function materialPlan(workOrders, bomPartsByBom, stock, items) {
 
 export function mrpPlan({
   workOrders, boms = [], bomParts = [], stock = [], items = [], orders = [], purchaseOrders = [],
-  today = new Date().toISOString().slice(0, 10)
+  poConfirmations = [], today = new Date().toISOString().slice(0, 10)
 }) {
   const catalog = new Map(items.map(i => [i.id, i]))
   const latestBomByItem = new Map()
@@ -146,9 +146,15 @@ export function mrpPlan({
       partsByBom.get(row.bomId).push(row)
     }
   }
+  const latestConfirmedByPo = new Map()
+  for (const c of poConfirmations) {
+    const cur = latestConfirmedByPo.get(c.purchaseId)
+    if (!cur || c.id > cur.id) latestConfirmedByPo.set(c.purchaseId, c)
+  }
   const promisedByOrder = new Map()
   for (const po of purchaseOrders) {
-    for (const oid of po.lines ?? []) promisedByOrder.set(oid, po.promised)
+    const arrival = latestConfirmedByPo.get(po.id)?.confirmedDate ?? po.promised
+    for (const oid of po.lines ?? []) promisedByOrder.set(oid, arrival)
   }
 
   const onHandMap = new Map()
@@ -490,7 +496,10 @@ export function productionDesk({
   const woCode = id => 'WO-' + String(id).padStart(4, '0')
   const bomCode = id => 'BOM-' + String(id).padStart(4, '0')
   const statusColors = { Planned: 'blue', 'In progress': 'orange', Completed: 'green', Cancelled: 'blue' }
-  const mrp = mrpPlan({ workOrders, boms, bomParts: partsByBom, stock, items, orders, purchaseOrders, today })
+  const mrp = mrpPlan({
+    workOrders, boms, bomParts: partsByBom, stock, items, orders, purchaseOrders,
+    poConfirmations: data.poConfirmations ?? [], today
+  })
   const sched = scheduleLoad({ workOrders, stations, today })
   const openOrders = workOrders.filter(w => w.status === 'Planned' || w.status === 'In progress')
   const shortages = mrp.rows.filter(r => r.short > 0).length

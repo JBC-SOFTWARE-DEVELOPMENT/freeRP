@@ -2,7 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { init, post, state } from './ledger.mjs'
+import { source, verifySourcing } from './sourcing.mjs'
 import { demandPlan, supplierPerformance } from './web/procurement.js'
+import { mrpPlan } from './web/production.js'
 
 test('lead time estimate nets returns and inbound units, excludes old or reversed issues and rounds packs',()=>{
   const item = {id:1,pack:5,qty:5,available:2,onOrder:4,leadDays:8}
@@ -137,4 +139,124 @@ test('invalid lines, dates, offers and foreign company references roll back the 
   send({ type: 'modules', enabled: [] })
   reject(po)
   reject(quote)
+})
+
+test('PO header terms, change order Rev 0 baseline and closed periods enforce audit and sourcing integrity', t => {
+  const { db, send, read, reject, a, b } = setup(t)
+  send({ type: 'contact', kind: 'supplier', name: 'West', terms: 30, email: 'west@example.com' })
+  const poDefault = send({
+    type: 'purchase', promised: '2026-12-20', buyer: 'Pat', freight: 1500,
+    deliveryTerms: 'FOB Origin', shipTo: 'Dock 1', notes: 'Leave at gate',
+    lines: [{ itemId: a, qty: 4 }, { itemId: b, qty: 2 }]
+  })
+  const header = read().purchaseOrders.find(p => p.id === poDefault)
+  assert.equal(header.terms, 30)
+  assert.equal(header.freight, 1500)
+  assert.equal(header.revision, 0)
+
+  const today = new Date().toISOString().slice(0, 10)
+  const [lineA, lineB] = header.lines
+  send({ type: 'receive', orderId: lineA, qty: 2, postingDate: today })
+  const billId = send({ type: 'bill', orderId: lineA, qty: 2, cost: 800, ref: 'W-TERM-1', postingDate: today })
+  const expectedDue = new Date(Date.parse(today) + 30 * 86400000).toISOString().slice(0, 10)
+  assert.equal(read().bills.find(x => x.id === billId).due, expectedDue)
+
+  // Cannot reduce qty below received, change cost after receipt, or make an empty revision
+  reject({ type: 'revisePO', purchaseId: poDefault, reason: 'Too low', lines: [{ orderId: lineA, qty: 1 }] })
+  reject({ type: 'revisePO', purchaseId: poDefault, reason: 'Price up', lines: [{ orderId: lineA, cost: 900 }] })
+  reject({ type: 'revisePO', purchaseId: poDefault, reason: 'No change' })
+
+  // Valid Rev 1: updates unreceived line cost/qty and header terms/freight/notes while creating Rev 0 baseline
+  send({
+    type: 'revisePO', purchaseId: poDefault, promised: '2026-12-24', terms: 45, freight: 2000,
+    reason: 'Supplier revised dock schedule & line B price',
+    lines: [{ orderId: lineA, qty: 5 }, { orderId: lineB, qty: 3, cost: 850 }]
+  })
+  const afterRev = read()
+  assert.equal(afterRev.purchaseOrders.find(p => p.id === poDefault).revision, 1)
+  assert.equal(afterRev.poRevisions.filter(r => r.purchaseId === poDefault).length, 2)
+  assert.equal(afterRev.poRevisions[0].revision, 0)
+  assert.equal(afterRev.orders.find(o => o.id === lineB).cost, 850)
+
+  // Closed period blocks revisions posted in closed period
+  send({ type: 'close', through: '2026-01-31', reason: 'Jan close' })
+  reject({ type: 'revisePO', purchaseId: poDefault, postingDate: '2026-01-15', notes: 'Late note', reason: 'Backdated' })
+
+  // Awarded requisition PO keeps verifySourcing intact across revisions
+  const entityId = afterRev.entities[0].id
+  const owner = { role: 'owner', login: 'owner' }
+  const reqId = source(db, owner, { type: 'requisition', entityId, lines: [{ itemId: a, qty: 2 }], needed: '2099-01-10', reason: 'Award rev test' })
+  const rfqId = source(db, owner, { type: 'rfq', entityId, requisitionId: reqId, supplier: 'West', deadline: '2099-01-01' })
+  const offerId = source(db, owner, { type: 'offer', entityId, requisitionId: reqId, rfqId, lines: [{ itemId: a, cost: 790 }],
+    ref: 'W-OFFER', promised: '2099-01-09', validThrough: '2099-01-02' })
+  const awardPo = send({ type: 'purchase', offerId, reason: 'Best offer' })
+  const awardOrder = read().purchaseOrders.find(p => p.id === awardPo).lines[0]
+  send({ type: 'revisePO', purchaseId: awardPo, promised: '2099-01-12', reason: 'Buyer requested later delivery',
+    lines: [{ orderId: awardOrder, qty: 3 }] })
+  verifySourcing(db)
+})
+
+test('supplier confirmation updates MRP arrival warnings and PO holds gate receipts', t => {
+  const { send, read, reject, a } = setup(t)
+  send({ type: 'modules', enabled: ['purchasing', 'warehouse', 'sales', 'jobs', 'finance', 'manufacturing'] })
+  const fg = send({ type: 'item', sku: 'FG', name: 'Finished', supplier: 'Internal', qty: 0, min: 0, target: 0, pack: 1, cost: 1000, price: 2000 })
+  const bomId = send({ type: 'bom', itemId: fg, lines: [{ itemId: a, qty: 2 }], reason: 'Build FG' })
+  const poId = send({ type: 'purchase', promised: '2026-12-20', lines: [{ itemId: a, qty: 5 }] })
+  const orderId = read().purchaseOrders.find(p => p.id === poId).lines[0]
+
+  // Slipped supplier ACK should drive MRP "Arrives late" date
+  send({ type: 'confirmPO', purchaseId: poId, confirmedDate: '2026-12-28', vendorRef: 'ACK-99', notes: 'Mill delay' })
+  send({ type: 'workOrder', eventId: bomId, qty: 2, plannedStart: '2026-12-18', due: '2026-12-24', reason: 'Customer order' })
+  const s = read()
+  const mrp = mrpPlan({
+    workOrders: s.events.filter(e => e.type === 'workOrder').map(w => ({ ...w, due: '2026-12-24', status: 'Planned' })),
+    boms: s.events.filter(e => e.type === 'bom'),
+    bomParts: s.bomParts, stock: [], items: s.items, orders: s.orders, purchaseOrders: s.purchaseOrders,
+    poConfirmations: s.poConfirmations, today: '2026-12-15'
+  })
+  const rowA = mrp.rows.find(r => r.itemId === a)
+  assert.ok(rowA.lateQty > 0)
+  assert.equal(rowA.lateDate, '2026-12-28')
+
+  // Hold blocks receiving until released; invalid hold transitions are rejected
+  send({ type: 'holdPO', purchaseId: poId, action: 'hold', code: 'quality', reason: 'Inspect cert first' })
+  reject({ type: 'holdPO', purchaseId: poId, action: 'hold', code: 'quality', reason: 'Duplicate hold' })
+  reject({ type: 'receive', orderId, qty: 1 })
+  send({ type: 'holdPO', purchaseId: poId, action: 'release', code: 'quality', reason: 'Cert received' })
+  reject({ type: 'holdPO', purchaseId: poId, action: 'release', reason: 'Not held' })
+  send({ type: 'receive', orderId, qty: 5 })
+})
+
+test('blanket agreements enforce contract prices, effective window, item caps and spend caps', t => {
+  const { send, read, reject, a, b } = setup(t)
+  const blanketId = send({
+    type: 'blanket', supplier: 'West', startDate: '2026-01-01', endDate: '2028-12-31',
+    maxAmount: 25000, terms: 60, deliveryTerms: 'DDP', shipTo: 'Plant 2',
+    lines: [{ itemId: a, agreedQty: 20, cost: 750 }, { itemId: b, agreedQty: 20, cost: 1000 }]
+  })
+  // Valid call-off within limits (10 * 750 + 5 * 1000 = 12,500)
+  const rel1 = send({
+    type: 'releaseBlanket', blanketId, promised: '2026-12-30',
+    lines: [{ itemId: a, qty: 10 }, { itemId: b, qty: 5 }]
+  })
+  const r1State = read()
+  const po1 = r1State.purchaseOrders.find(p => p.id === rel1)
+  assert.equal(po1.terms, 60)
+  assert.equal(po1.deliveryTerms, 'DDP')
+  assert.equal(r1State.orders.find(o => o.id === po1.lines[0]).cost, 750)
+  assert.deepEqual(r1State.blanketLines.map(l => l.releasedQty), [10, 5])
+
+  // Exceeds remaining item cap (20 - 10 = 10 left) -> rollback atomically
+  reject({ type: 'releaseBlanket', blanketId, promised: '2027-01-10', lines: [{ itemId: a, qty: 11 }] })
+  // Exceeds dollar cap (12,500 spent, 12,500 remaining -> 15 * 1000 = 15,000 > 12,500) -> rollback atomically
+  reject({ type: 'releaseBlanket', blanketId, promised: '2027-01-10', lines: [{ itemId: b, qty: 15 }] })
+  // Outside effective date window
+  reject({ type: 'releaseBlanket', blanketId, promised: '2026-12-30', postingDate: '2025-12-31', lines: [{ itemId: a, qty: 1 }] })
+
+  // Valid second call-off consumes remaining 12,500 (10 * 750 + 5 * 1000)
+  send({
+    type: 'releaseBlanket', blanketId, promised: '2027-01-10',
+    lines: [{ itemId: a, qty: 10 }, { itemId: b, qty: 5 }]
+  })
+  assert.deepEqual(read().blanketLines.map(l => l.releasedQty), [20, 10])
 })

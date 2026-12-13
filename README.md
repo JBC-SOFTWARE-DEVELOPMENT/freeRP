@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.15.0 · Local team preview · [MIT license](LICENSE)**
+**0.16.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -48,7 +48,7 @@ Use Tab to reach a wide table and the arrow keys to scroll. On narrow screens, o
 
 1. In **Inventory → Import CSV or Excel**, download the CSV template or use its row 1 headers in an Excel worksheet. Enter whole quantities, dollar prices, a unit of measure and supplier lead days. Check the preview before posting. Each batch adds up to 500 new items. Duplicates stop the whole batch. Use **Edit item** for an existing SKU. The item history keeps prior settings and reasons.
 2. In **Contacts**, add a customer or supplier. The combination of name and type identifies one contact. Supplier terms apply to new bills. Customer terms fill in on new quotes. The directory also includes names from existing records.
-3. Open **Purchasing → Supplier quotes** to compare cost and lead time. In **New purchase order**, choose one supplier, enter the quantities and check the promised date. Use **View and print purchase orders** to print or save as PDF locally. Orders created directly from item details use the catalog price and have no promised date.
+3. Open **Purchasing → New purchase order** to choose one supplier, review payment terms defaulted from **Contacts**, set estimated freight, delivery terms, ship-to location, and notes, and review the printable preview. Use **Confirm ACK** to record the supplier's confirmed delivery date (automatically feeding **Manufacturing** MRP arrival alerts). Use **Hold** / **Release hold** with a reason code to pause warehouse receiving, **Revise** for audited change orders (preserving Rev 0 and honoring closed periods), and **New blanket PO** / **Release call-off** for long-term vendor contracts. Use **Print PO** in the preview modal to print or save locally as PDF. Orders created directly from item details use the catalog price and default terms.
 4. Receive by line. **Match invoice** posts multiple received lines together under one invoice number. Enter zero for a line to exclude it. Use **Supplier bills** to record full or partial payments by line. Review **Overdue lines** and **Supplier performance** for dated orders.
 
 ## Import an Excel catalog

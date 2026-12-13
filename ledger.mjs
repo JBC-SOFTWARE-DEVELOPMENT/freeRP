@@ -1,5 +1,5 @@
 import { initModules, configure, checkEnabled, moduleState } from './modules.mjs'
-import { initProcurement, purchase, purchaseState } from './procurement.mjs'
+import { initProcurement, purchasingTypes, initPurchasingV2, poTerms, isOrderOnHold, purchase, purchaseState } from './procurement.mjs'
 import { check, text, integer } from './validation.mjs'
 
 import { initWarehouse, warehouseState, warehouse, location, take, incoming, removed, restoreStock } from './warehouse.mjs'
@@ -13,7 +13,7 @@ import { initSourcing, sourcingState } from './sourcing.mjs'
 import { conversion, unitChoices } from './web/units.js'
 import { initProduction, initScheduling, production, productionState, productionTypes } from './production.mjs'
 
-export const schemaVersion = 13
+export const schemaVersion = 14
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -128,6 +128,7 @@ export function init(db) {
     PRAGMA user_version=11`)
     if (version<12) initProduction(db)
     if (version<13) initScheduling(db)
+    if (version<14) initPurchasingV2(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -300,7 +301,7 @@ function record(db, cmd, quote, sameInvoice = false) {
     check(Array.isArray(cmd.items) && cmd.items.length && cmd.items.length <= 500, 'Import 1 to 500 items at once.')
     return cmd.items.map(row => record(db, { ...row, type:'item', entityId }))
   }
-  if (['purchase','quote','match'].includes(type)) return purchase(db,cmd,record)
+  if (purchasingTypes.includes(type)) return purchase(db,cmd,record)
   if (['cancel', 'reverse', 'return'].includes(type)) return correct(db, cmd, journal)
   const lot = text(cmd.lot === undefined ? '' : cmd.lot, 'lot', false)
   check(!lot || ['receive', 'sale', 'issue'].includes(type), 'This transaction does not use a lot.')
@@ -403,6 +404,7 @@ function record(db, cmd, quote, sameInvoice = false) {
     if (type==='receive') convert(order)
     if (type!=='pay') amount = qty * order.cost
     if (type === 'receive') {
+      check(!isOrderOnHold(db, orderId), 'This purchase order is on hold. Release the hold before receiving.')
       check(qty <= order.open, 'Quantity exceeds the remaining units on this order.')
       db.prepare('UPDATE orders SET received = received + ? WHERE id = ?').run(qty, orderId)
       const freight = integer(cmd.freight ?? 0,'paid freight in cents',0,1000000000)
@@ -420,9 +422,10 @@ function record(db, cmd, quote, sameInvoice = false) {
         WHERE b.entityId = ? AND NOT b.voided AND e.party = ? COLLATE NOCASE AND b.ref = ?`).get(entityId, party, ref),
         'That invoice reference already exists for this supplier.')
       check(qty <= order.unbilled, 'Quantity exceeds the units received and still unbilled.')
-      const terms = db.prepare("SELECT terms FROM contacts WHERE entityId=? AND kind='supplier' AND name=? ORDER BY id DESC LIMIT 1")
+      const contactTerms = db.prepare("SELECT terms FROM contacts WHERE entityId=? AND kind='supplier' AND name=? COLLATE NOCASE ORDER BY id DESC LIMIT 1")
         .get(entityId,party)?.terms ?? 0
-      const due = dueDate(cmd.postingDate ?? created.slice(0,10),integer(cmd.terms ?? terms,'payment terms',0,3650))
+      const terms = cmd.terms ?? poTerms(db, orderId) ?? contactTerms
+      const due = dueDate(cmd.postingDate ?? created.slice(0,10),integer(terms,'payment terms',0,3650))
       billId = db.prepare('INSERT INTO bills(entityId,orderId,ref,qty,cost,created,due) VALUES (?,?,?,?,?,?,?)')
         .run(entityId, orderId, ref, qty, order.cost, created,due).lastInsertRowid
       pair('Received not billed', 'Accounts payable', amount)

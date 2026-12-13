@@ -6,7 +6,7 @@ import { productionTypes } from './production.mjs'
 const workflows = {
   finance: financeTypes,
   manufacturing: productionTypes,
-  purchasing: ['order','receive','bill','pay','purchase','quote','match','requisition','withdraw','rfq','offer'],
+  purchasing: ['order','receive','bill','pay','purchase','quote','match','revisePO','confirmPO','holdPO','blanket','releaseBlanket','requisition','withdraw','rfq','offer'],
   warehouse: ['bin','transfer','count'],
   sales: ['sale',...salesTypes],
   jobs: ['issue']
