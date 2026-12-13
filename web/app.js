@@ -8,6 +8,7 @@ import { cashLabels } from './statements.js'
 import { salesDesk, salesLabels } from './sales.js'
 import { procurement, procurementLabels } from './procurement.js'
 import { jobsDesk, jobLabels, jobCommand } from './jobs.js'
+import { warehouseDesk, warehouseLabels, warehouseCommand } from './warehouse.js'
 import { importCatalog, catalogCommand } from './import.js'
 import { productionDesk, productionLabels, productionCommand, workSummary, effectiveSchedule } from './production.js'
 
@@ -16,7 +17,7 @@ const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
 const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', manufacturing: 'Manufacturing', jobs: 'Jobs', contacts:'Contacts',
   team:'Team', statements:'Statements', warehouse:'Warehouse', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
-const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...productionLabels, ...procurementLabels, ...jobLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
+const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...productionLabels, ...procurementLabels, ...jobLabels, ...warehouseLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
   requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
@@ -58,7 +59,7 @@ const option = (value, label, selected) => `<option value="${esc(value)}" ${sele
 let mode = localStorage.getItem('mode') === 'books' ? 'books' : 'sample'
 let entityId = Number(localStorage.getItem('company-' + mode))
 let page = 'inventory', filter = 'All items', query = '', group = 'account', all = false
-let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, making, workingJobs, lineNumbers, directory, requests
+let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, making, workingJobs, storing, lineNumbers, directory, requests
 const pagesOf=lists(table)
 const itemIndex=new Map()
 const item = id => itemIndex.get(id)
@@ -162,7 +163,10 @@ function render() {
   }
   if (page === 'inventory') inventory()
   else if (page==='team') $('#body').innerHTML=team.admin()
-  else if (page === 'warehouse') warehouse()
+  else if (page === 'warehouse') {
+    storing = warehouseDesk({data,entityId,items,bins,binName,binOptions,btn,badge,stats,number,input,select,sum,esc,money,table,list:pagesOf.render,dialog,option,search,match,sub,saveCsv:rows=>{csv=rows},pagesRender:pagesOf.render})
+    storing.render()
+  }
   else if (page === 'statements') {
     books=financeDesk({data,entityId,events,labels,enabled:available('finance'),btn,table,list:pagesOf.render,esc,option,dialog,
       money,number,input,select,sum,stats,saveCsv:rows=>{csv=rows}})
@@ -679,12 +683,12 @@ function form(type,id) {
       const i = item(+f.itemId.value)
       f.qty.value = type === 'order' ? i.suggested || i.pack : 1
       if (f.lot) {
-        const rows = data.stock.filter(s=>s.itemId===i.id && s.qty>s.reserved)
+        const rows = data.stock.filter(s=>s.itemId===i.id && s.qty-s.reserved-(s.held ?? 0)>0)
         f.binId.innerHTML = [...new Set(rows.map(s=>s.binId))].map(b=>option(b,binName(b))).join('')
         f.binId.onchange = () => {
           const here = rows.filter(s=>s.binId===+f.binId.value)
           f.lot.innerHTML = [...new Set(here.map(s=>s.lot))].map(l=>
-            option(l,(l || 'Unassigned')+' · '+sum(here,s=>s.lot===l?s.qty-s.reserved:0)+' available')).join('')
+            option(l,(l || 'Unassigned')+' · '+sum(here,s=>s.lot===l?s.qty-s.reserved-(s.held ?? 0):0)+' available')).join('')
           f.lot.onchange = () => {
             f.serial.innerHTML = here.filter(s=>s.lot===f.lot.value).map(s=>option(s.serial,s.serial)).join('')
             preview()
@@ -797,9 +801,10 @@ modal.onsubmit = async event => {
   const sourcingForm=command.type.startsWith('src-')
   const prodForm=Object.hasOwn(productionLabels,command.type) || command.type==='mrp-requisition'
   const jobForm=command.type.startsWith('job-')
-  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm) {
+  const whForm=command.type.startsWith('wh-')
+  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm) {
     try {
-      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : buying.command(form))
+      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : buying.command(form))
     } catch (error) {
       form.querySelector('[role=alert]').textContent = error.message
       return
@@ -960,7 +965,7 @@ document.onclick = event => {
     inventoryRows()
     announceResults()
   }
-  else if (['count','transfer','bin'].includes(action)) warehouseForm(action,id)
+  else if (action.startsWith('wh-') || ['count','transfer','bin'].includes(action)) (storing ?? warehouseDesk({data,entityId,items,bins,binName,binOptions,btn,badge,stats,number,input,select,sum,esc,money,table,list:pagesOf.render,dialog,option,search,match,sub,saveCsv:rows=>{csv=rows},pagesRender:pagesOf.render})).action(action,id)
   else if (action === 'detail') detail(item(id))
   else if (action === 'trace') trace(id)
   else if (['cancel','return','reverse'].includes(action)) correction(action,id)
@@ -983,7 +988,7 @@ document.oninput = event => {
   if (event.target.id !== 'search') return
   query = event.target.value
   if (page === 'inventory') inventoryRows()
-  else if (page === 'warehouse') warehouseRows()
+  else if (page === 'warehouse') storing.rows()
   else if (page === 'contacts') contactRows()
   else if (page === 'reports') reports()
   else if (page === 'manufacturing') making.rows(Boolean(query.trim()))

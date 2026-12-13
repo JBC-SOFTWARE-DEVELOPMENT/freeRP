@@ -450,3 +450,23 @@ test('job endpoints enforce owner-only access and stamp signed-in operator acros
   assert.equal(d.jobStatusLog[0].operator,'admin')
   assert.equal(d.jobEntries[0].operator,'admin')
 })
+
+test('cashier workspace hides held stock, rejects selling held units and owner stamps warehouse operators',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const seller=await staff('cashier','seller','A')
+  const {id:itemId}=await admin.send({...item,entityId,qty:4})
+  const binId=(await admin.read()).bins[0].id
+  await admin.send({type:'stockHold',entityId,action:'hold',itemId,binId,qty:3,code:'qc',reason:'Hold for inspection'})
+  await admin.send({type:'lotMeta',entityId,itemId,lot:'L-9',expiryDate:'2028-01-01'})
+  const ccId=(await admin.send({type:'cycleCountCreate',entityId,warehouse:'Main'})).id
+
+  const ws=await seller.read()
+  assert.equal(ws.stock[0].available,1)
+  await seller.send({type:'sale',entityId,itemId,binId,qty:2,party:'Walk-in'},400)
+  await seller.send({type:'sale',entityId,itemId,binId,qty:1,party:'Walk-in'})
+
+  const d=await admin.read()
+  assert.equal(d.stockHolds[0].operator,'admin')
+  assert.equal(d.lotMeta[0].operator,'admin')
+  assert.equal(d.cycleCounts.find(c=>c.id===ccId).operator,'admin')
+})

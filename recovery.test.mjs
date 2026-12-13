@@ -420,3 +420,51 @@ test('jobs, tasks, labor, materials, invoices and pre-15 startupBackup survive b
   assert.ok(pre15Snap)
   await verify(pre15Snap)
 })
+
+test('warehouse holds, lot metadata, cycle counts, scrap and pre-16 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'WhRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  const itemId = send('item', { sku: 'WH-1', name: 'Filter', supplier: 'Sup', qty: 10, min: 2, target: 8, pack: 1, cost: 400, price: 900 })
+  const binId = state(db).bins[0].id
+  send('bin', { binId, warehouse: 'Main', name: 'General', zone: 'A1', kind: 'picking' })
+  send('lotMeta', { itemId, lot: 'L1', expiryDate: '2028-05-01', notes: 'Dry storage' })
+  send('stockHold', { action: 'hold', itemId, binId, qty: 3, code: 'qc', reason: 'Inspect' })
+  send('scrap', { itemId, binId, qty: 1, code: 'damaged', reason: 'Torn box' })
+  const ccId = send('cycleCountCreate', { warehouse: 'Main', blind: false })
+  const lineId = state(db).cycleCountLines.find(l => l.countId === ccId).id
+  send('cycleCountEnter', { countId: ccId, lines: [{ lineId, countedQty: 8 }] })
+  send('cycleCountPost', { countId: ccId, reason: 'Verified shelf' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'whcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: release exceeds held qty
+  r1.prepare("INSERT INTO stockHolds(entityId,itemId,binId,lot,serial,action,qty,code,reason,operator,created) VALUES(?,?,?,'','','release',5,'qc','Tamper','',?)")
+    .run(entityId, itemId, binId, new Date().toISOString())
+  await assert.rejects(backup(copy1), /hold release exceeds/)
+
+  // Tamper 2: invalid lotMeta calendar date
+  const copy2 = await restore(snap, join(dir, 'whcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare('UPDATE lotMeta SET expiryDate=? WHERE entityId=?').run('2026-02-30', entityId)
+  await assert.rejects(backup(copy2), /calendar date/)
+
+  // Tamper 3: pre-upgrade schema 15 database passes startupBackup before schema 16 migration
+  const copy3 = await restore(snap, join(dir, 'whcopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE cycleCountLines; DROP TABLE cycleCounts; DROP TABLE lotMeta; DROP VIEW stockHeld; DROP TABLE stockHolds;
+      ALTER TABLE bins DROP COLUMN kind; ALTER TABLE bins DROP COLUMN zone;
+      PRAGMA user_version = 15;
+    `)
+  }
+  const pre16Snap = await startupBackup(copy3)
+  assert.ok(pre16Snap)
+  await verify(pre16Snap)
+})

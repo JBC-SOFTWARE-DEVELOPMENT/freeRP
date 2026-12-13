@@ -52,7 +52,7 @@ export function pickList(parts, qty, stock) {
     let available = 0
     for (const s of stock) {
       if (s.itemId !== part.itemId) continue
-      const free = s.qty - s.reserved
+      const free = s.qty - s.reserved - (s.held ?? 0)
       if (free <= 0) continue
       available += free
       if (remaining > 0) {
@@ -70,7 +70,7 @@ export function canBuild(parts, stock) {
   if (!parts.length) return 0
   const free = new Map()
   for (const s of stock) {
-    const available = s.qty - s.reserved
+    const available = s.qty - s.reserved - (s.held ?? 0)
     if (available > 0) free.set(s.itemId, (free.get(s.itemId) ?? 0) + available)
   }
   return Math.min(...parts.map(p => Math.floor((free.get(p.itemId) ?? 0) / p.qty)))
@@ -103,7 +103,7 @@ export function workSummary(children) {
 export function materialPlan(workOrders, bomPartsByBom, stock, items) {
   const free = new Map()
   for (const s of stock) {
-    const available = s.qty - s.reserved
+    const available = s.qty - s.reserved - (s.held ?? 0)
     if (available > 0) free.set(s.itemId, (free.get(s.itemId) ?? 0) + available)
   }
   const catalog = new Map(items.map(i => [i.id, i]))
@@ -159,7 +159,7 @@ export function mrpPlan({
 
   const onHandMap = new Map()
   for (const s of stock) {
-    const free = s.qty - s.reserved
+    const free = s.qty - s.reserved - (s.held ?? 0)
     if (free > 0) onHandMap.set(s.itemId, (onHandMap.get(s.itemId) ?? 0) + free)
   }
   const onOrderMap = new Map()

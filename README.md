@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.17.0 · Local team preview · [MIT license](LICENSE)**
+**0.18.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -83,9 +83,9 @@ Each offer covers the whole request in USD. The current workflow chooses one sup
 
 ## Find, move and value stock
 
-1. **Warehouse → New bin** creates a location. Enter an existing warehouse name to add a shelf, or a new name to open another warehouse. Earlier stock starts in Main / General. A keyboard scanner can enter a barcode in search. Check the matching SKU before posting.
-2. Receive into a bin. For a serialized item, start with zero stock and record one serial at a time. A pack of ten means ten base units. The order, receipt, cash sale and job forms can convert whole packs to units. The posted quantity, price and inventory all use base units.
-3. Use **Move** to transfer stock and its cost between bins. Use **Count** to enter what you found for one bin, lot and serial. Enter zero to remove all units there. Use **Record count** for an unlisted location or new serial. An increase uses catalog cost. A decrease uses recorded cost. Correct a count by counting again, or a transfer by moving stock back. Include a reason.
+1. **Warehouse → New bin** creates a location with an optional **Zone / aisle** and **Location role** (`Storage`, `Receiving`, `Picking` or `Quarantine`). Click **Edit** on any bin to update its zone or role. A keyboard scanner can enter a barcode in search. Check the matching SKU before posting.
+2. Receive into a bin. Use **Hold** on a stocked bin/lot/serial with a hold code (`QC`, `Damaged`, `Expired`, `Recall`, `Other`) and reason to quarantine inventory; quarantined stock stays visible on hand but is excluded from sales, reservations, job issues and manufacturing builds until **Release hold** is posted. Use **Scrap** (`Stock adjustments / Inventory`) for damaged or expired units that cannot return to stock, and **Expiry** on any lot to track expiration dates in **Lot expiration watch**.
+3. Open **New cycle count** to snapshot stocked locations into an audited **Cycle count sheet** (`CC-…`, standard or blind mode). Print the sheet cleanly, enter counted quantities under **Enter counts**, review variances and choose **Post adjustments** with an approval reason (or **Cancel**). Direct **Move** and **Record count** remain available with live unheld-stock previews.
 4. **Ledger difference** compares the whole company's stock value with the Inventory account. Check that it is zero. Open the item and select an activity to see bin movements and matching journal lines. A CSV export is a view. Use a backup for a complete copy of costs and history.
 5. **Purchasing → Estimate demand and safety stock** projects the last 30 days of sales and job use, net of returns against those entries. Adjust extra days to see an estimate rounded up to packs. It counts all incoming stock and can understate shortages when orders are late or history is short. This calculation never places orders.
 

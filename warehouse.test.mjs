@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { init, post, state } from './ledger.mjs'
 import { statements } from './web/statements.js'
+import { expiryStatus } from './web/warehouse.js'
 
 function setup(t, costing, serialized=false) {
   const db = new DatabaseSync(':memory:')
@@ -157,4 +158,77 @@ test('serial number follows individual units across locations, issues and their 
   send({type:'return',eventId:id,qty:1})
   expect(2,300)
   assert.equal(read().stock.find(s=>s.serial==='SN1').binId,binId)
+})
+
+test('expiryStatus classifies expired, expiring-soon and OK lots sorted by expiry date', () => {
+  const lots = [
+    { itemId: 1, lot: 'L-OK', expiryDate: '2027-03-01', notes: '' },
+    { itemId: 1, lot: 'L-EXP', expiryDate: '2026-12-01', notes: 'Expired' },
+    { itemId: 1, lot: 'L-SOON', expiryDate: '2026-12-25', notes: 'Use first' }
+  ]
+  const stock = [{ itemId: 1, lot: 'L-EXP', qty: 4 }, { itemId: 1, lot: 'L-SOON', qty: 2 }, { itemId: 1, lot: 'L-OK', qty: 5 }]
+  const res = expiryStatus(lots, stock, '2026-12-13', 30)
+  assert.deepEqual(res.map(r => [r.lot, r.status, r.onHand]), [
+    ['L-EXP', 'expired', 4],
+    ['L-SOON', 'expiring', 2],
+    ['L-OK', 'ok', 5]
+  ])
+})
+
+test('quarantine holds gate picking/sales/scrap/reservations, scrap reverses cleanly, and cycle counts post variances', t => {
+  const { send, receive, read, expect, itemId, binId, reject } = setup(t, 'fifo')
+  const mainBin = read().bins[0].id
+  send({ type: 'bin', binId, warehouse: 'East', name: 'QC Cage', zone: 'Zone Q', kind: 'quarantine' })
+  assert.equal(read().bins.find(b => b.id === binId).kind, 'quarantine')
+
+  receive(4, 100)
+  receive(4, 200)
+  const today = new Date().toISOString().slice(0, 10)
+  send({ type: 'lotMeta', itemId, lot: 'LOT-A', expiryDate: '2028-06-30', notes: 'Cool dry' })
+  reject({ type: 'lotMeta', itemId, lot: '', expiryDate: '2028-06-30' })
+
+  // Hold 5 of 8 in mainBin: only 3 unheld remain
+  send({ type: 'stockHold', action: 'hold', itemId, binId: mainBin, qty: 5, code: 'qc', reason: 'Awaiting COA' })
+  assert.equal(read().items[0].held, 5)
+  assert.equal(read().items[0].available, 3)
+
+  // Cannot sell, issue, transfer, scrap, or reserve more than unheld 3; cannot hold more than free 3
+  reject({ type: 'sale', itemId, binId: mainBin, party: 'C', qty: 4 })
+  reject({ type: 'issue', itemId, binId: mainBin, project: 'J1', qty: 4 })
+  reject({ type: 'transfer', itemId, binId: mainBin, toBinId: binId, qty: 4 })
+  reject({ type: 'scrap', itemId, binId: mainBin, qty: 4, reason: 'Blocked' })
+  const est = send({ type: 'estimate', itemId, qty: 4, party: 'C' })
+  reject({ type: 'reserve', eventId: est, binId: mainBin })
+  reject({ type: 'stockHold', action: 'hold', itemId, binId: mainBin, qty: 4, reason: 'Over hold' })
+
+  // Release 2 holds -> 5 available; scrap 1 (FIFO takes oldest $100 unit) -> 7 on hand ($1100 value); reverse scrap restores $100
+  send({ type: 'stockHold', action: 'release', itemId, binId: mainBin, qty: 2, code: 'qc', reason: 'Sampled OK' })
+  assert.equal(read().items[0].available, 5)
+  const scrapEv = send({ type: 'scrap', itemId, binId: mainBin, qty: 1, code: 'damaged', reason: 'Crushed carton' })
+  expect(7, 1100)
+  send({ type: 'reverse', eventId: scrapEv, reason: 'Actually usable' })
+  expect(8, 1200)
+  send({ type: 'stockHold', action: 'release', itemId, binId: mainBin, qty: 3, reason: 'Batch cleared' })
+  assert.equal(read().items[0].held, 0)
+
+  // Audited Cycle Count workflow: create blind sheet, enter partial/complete counts, post adjustment (-2 @ FIFO = -$200)
+  const ccId = send({ type: 'cycleCountCreate', warehouse: 'Main', blind: true, assignee: 'Lee' })
+  const lineId = read().cycleCountLines.find(l => l.countId === ccId).id
+  reject({ type: 'cycleCountPost', countId: ccId, reason: 'Not counted yet' })
+  send({ type: 'cycleCountEnter', countId: ccId, lines: [{ lineId, countedQty: 6 }] })
+  assert.equal(read().cycleCounts.find(c => c.id === ccId).status, 'counted')
+  send({ type: 'cycleCountPost', countId: ccId, reason: 'Cycle variance approved', postingDate: today })
+  const afterCc = read()
+  assert.equal(afterCc.cycleCounts.find(c => c.id === ccId).status, 'posted')
+  assert.ok(afterCc.cycleCountLines.find(l => l.id === lineId).eventId > 0)
+  expect(6, 1000)
+
+  // Open cycle count can be cancelled, and warehouse module switch blocks new warehouse commands
+  const cc2 = send({ type: 'cycleCountCreate', warehouse: 'Main' })
+  send({ type: 'cycleCountCancel', countId: cc2, reason: 'Duplicate sheet' })
+  assert.equal(read().cycleCounts.find(c => c.id === cc2).status, 'cancelled')
+
+  send({ type: 'modules', enabled: ['purchasing', 'sales', 'jobs', 'finance'] })
+  reject({ type: 'stockHold', action: 'hold', itemId, binId: mainBin, qty: 1, reason: 'Disabled' })
+  reject({ type: 'cycleCountCreate', warehouse: 'Main' })
 })

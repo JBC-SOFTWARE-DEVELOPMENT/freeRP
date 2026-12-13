@@ -151,7 +151,9 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
     DROP VIEW billBalances; ALTER TABLE bills DROP COLUMN due;
     DROP VIEW lots; DROP VIEW history; DROP VIEW orderStatus;
     DROP VIEW salesLines; DROP VIEW reservations; DROP VIEW salesFlow; DROP TABLE salesDetails;
-    DROP VIEW layers; DROP TABLE moves; DROP TRIGGER defaultBin; DROP TABLE bins;
+    DROP VIEW layers; DROP TABLE moves; DROP TRIGGER defaultBin;
+    DROP TABLE cycleCountLines; DROP TABLE cycleCounts; DROP TABLE lotMeta; DROP VIEW stockHeld; DROP TABLE stockHolds;
+    ALTER TABLE bins DROP COLUMN kind; ALTER TABLE bins DROP COLUMN zone; DROP TABLE bins;
     DROP INDEX itemCodes; ALTER TABLE items DROP COLUMN barcode;
     ALTER TABLE items DROP COLUMN costing; ALTER TABLE items DROP COLUMN serialized;
     ALTER TABLE events DROP COLUMN requestId; ALTER TABLE events DROP COLUMN operator;

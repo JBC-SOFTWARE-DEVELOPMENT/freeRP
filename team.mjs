@@ -72,8 +72,9 @@ export function workspace(db,actor,sample) {
     WHERE b.entityId=? AND (?='' OR e.department=?) AND b.balance>0 ORDER BY b.due`).all(entityId,department,department)
   if (role==='receiver' || role==='seller') data.bins=db.prepare('SELECT id,warehouse,name FROM bins WHERE entityId=?').all(entityId)
   if (role==='seller') data.stock=db.prepare(`SELECT l.itemId,l.binId,l.lot,l.serial,i.name,i.sku,i.price,i.unit,i.pack,i.conversions,i.serialized,
-      sum(l.qty)-coalesce(r.qty,0) AS available FROM layers l JOIN items i ON i.id=l.itemId
+      sum(l.qty)-coalesce(r.qty,0)-coalesce(h.qty,0) AS available FROM layers l JOIN items i ON i.id=l.itemId
       LEFT JOIN reservations r USING(itemId,binId,lot,serial)
+      LEFT JOIN stockHeld h USING(itemId,binId,lot,serial)
       WHERE i.entityId=? GROUP BY l.itemId,l.binId,l.lot,l.serial HAVING available>0`).all(entityId)
   return data
 }
@@ -241,6 +242,11 @@ export function submit(db,actor,cmd,sample,headers) {
     if (cmd.type==='jobTask') db.prepare('UPDATE jobTasks SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='jobStatus') db.prepare('UPDATE jobStatusLog SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='jobCost') db.prepare('UPDATE jobEntries SET operator=? WHERE eventId=?').run(actor.login,result.id)
+    if (cmd.type==='stockHold') db.prepare('UPDATE stockHolds SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='lotMeta') db.prepare('UPDATE lotMeta SET operator=? WHERE rowid=?').run(actor.login,result.id)
+    if (['cycleCountCreate','cycleCountEnter','cycleCountPost','cycleCountCancel'].includes(cmd.type)) {
+      db.prepare('UPDATE cycleCounts SET operator=? WHERE id=?').run(actor.login,result.id)
+    }
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId

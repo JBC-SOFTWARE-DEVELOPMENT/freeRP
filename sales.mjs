@@ -1,6 +1,6 @@
 import { check, integer, text } from './validation.mjs'
 import { dueDate, returnedTax, salesTax } from './finance.mjs'
-import { location, take, removed, restoreStock } from './warehouse.mjs'
+import { location, take, removed, restoreStock, checkUnheld } from './warehouse.mjs'
 
 export const salesTypes = ['lead','estimate','reserve','decline','release','ship','unship','invoice','collect','credit','refund','undoCash']
 
@@ -243,6 +243,6 @@ function salesLine(db,cmd,journal,created,totals,subtotal,root,size) {
     project:src?.project ?? text(cmd.project ?? '','project',false),
     department:src?.department ?? text(cmd.department ?? '','department',false) },entries,created)
   db.prepare('INSERT INTO salesDetails VALUES(?,?,?,?,?,?,?,?,?)').run(id,description,price,terms,due,binId,serial,root ?? id,size)
-  if (type === 'reserve') checkReservations(db,itemId)
+  if (type === 'reserve') { checkReservations(db,itemId); checkUnheld(db,itemId) }
   return id
 }

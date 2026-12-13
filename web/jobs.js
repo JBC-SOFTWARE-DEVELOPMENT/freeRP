@@ -352,7 +352,7 @@ export function jobsDesk({
     }
 
     if (kind === 'job-issue' && j) {
-      const available = data.stock.filter(s => item(s.itemId)?.entityId === entityId && s.qty - s.reserved > 0)
+      const available = data.stock.filter(s => item(s.itemId)?.entityId === entityId && s.qty - s.reserved - (s.held ?? 0) > 0)
       if (!available.length) return dialog('No stock available', '<p>Receive or count stock in Inventory before issuing materials to this job.</p>')
       const taskOpts = option('', 'No specific task') + j.tasks.map(t => option(t.id, t.title)).join('')
       dialog(`Issue parts · ${j.code}`, `<form data-type="job-issue">
@@ -360,7 +360,7 @@ export function jobsDesk({
         <div class="fields">
           ${select('stockIndex', 'Stock item & bin', available.map((s, idx) => {
             const p = item(s.itemId)
-            const free = s.qty - s.reserved
+            const free = s.qty - s.reserved - (s.held ?? 0)
             return option(idx, `${p.sku} · ${p.name} · ${binName(s.binId)}${s.lot ? ' · Lot ' + s.lot : ''}${s.serial ? ' · SN ' + s.serial : ''} (${free} free)`)
           }).join(''))}
           ${number('qty', 'Quantity', 1)}
@@ -381,7 +381,7 @@ export function jobsDesk({
         const p = item(s.itemId)
         f.quantityUnit.innerHTML = unitOptions(p, option)
         f.quantityUnit.closest('label').hidden = f.quantityUnit.length === 1 || Boolean(p.serialized)
-        f.qty.max = p.serialized ? 1 : (s.qty - s.reserved)
+        f.qty.max = p.serialized ? 1 : (s.qty - s.reserved - (s.held ?? 0))
         if (p.serialized) f.qty.value = 1
         bindUnits(p, f.quantityUnit, f.qty, preview)
         preview()

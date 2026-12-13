@@ -2,7 +2,7 @@ import { initModules, configure, checkEnabled, moduleState } from './modules.mjs
 import { initProcurement, purchasingTypes, initPurchasingV2, poTerms, isOrderOnHold, purchase, purchaseState } from './procurement.mjs'
 import { check, text, integer } from './validation.mjs'
 
-import { initWarehouse, warehouseState, warehouse, location, take, incoming, removed, restoreStock } from './warehouse.mjs'
+import { initWarehouse, initWarehouseV2, warehouseState, warehouse, warehouseTypes, location, take, incoming, removed, restoreStock } from './warehouse.mjs'
 
 import { initSales, sales, salesTypes, checkReservations } from './sales.mjs'
 
@@ -14,7 +14,7 @@ import { conversion, unitChoices } from './web/units.js'
 import { initProduction, initScheduling, production, productionState, productionTypes } from './production.mjs'
 import { initJobs, jobs, jobState, jobTypes, jobIssueContext, linkJobMaterial } from './jobs.mjs'
 
-export const schemaVersion = 15
+export const schemaVersion = 16
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -131,6 +131,7 @@ export function init(db) {
     if (version<13) initScheduling(db)
     if (version<14) initPurchasingV2(db)
     if (version<15) initJobs(db)
+    if (version<16) initWarehouseV2(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -144,15 +145,16 @@ export function init(db) {
 export function state(db) {
   const items = db.prepare(`
     SELECT i.*, coalesce(m.qty,0) AS qty, coalesce(m.value,0) AS value,
-      coalesce(r.reserved,0) AS reserved, coalesce(o.onOrder,0) AS onOrder
+      coalesce(r.reserved,0) AS reserved, coalesce(h.held,0) AS held, coalesce(o.onOrder,0) AS onOrder
     FROM items i
     LEFT JOIN (SELECT itemId,sum(qty) AS qty,sum(value) AS value FROM moves GROUP BY itemId) m ON m.itemId=i.id
     LEFT JOIN (SELECT itemId,sum(qty) AS reserved FROM reservations GROUP BY itemId) r ON r.itemId=i.id
+    LEFT JOIN (SELECT itemId,sum(qty) AS held FROM stockHeld GROUP BY itemId) h ON h.itemId=i.id
     LEFT JOIN (SELECT itemId,sum(open) AS onOrder FROM orderStatus GROUP BY itemId) o ON o.itemId=i.id
     ORDER BY i.id
   `).all()
   for (const item of items) {
-    item.available = item.qty - item.reserved
+    item.available = item.qty - item.reserved - item.held
     const available = item.available + item.onOrder
     item.suggested = available < item.min ? Math.ceil((item.target - available) / item.pack) * item.pack : 0
   }
@@ -233,7 +235,7 @@ function correct(db, cmd, journal) {
       qty = integer(cmd.qty, 'return quantity', 1, 1000000)
       check(qty <= source.qty - source.returned, 'Return exceeds the remaining units on this transaction.')
     } else {
-      check(['pay', 'bill', 'receive', 'sale', 'issue','opening','journal'].includes(source.type), 'This transaction cannot be reversed.')
+      check(['pay', 'bill', 'receive', 'sale', 'issue','scrap','opening','journal'].includes(source.type), 'This transaction cannot be reversed.')
       check(!source.returned, 'Units have already been returned. Return only the remaining units.')
     }
     if (source.type === 'pay') {
@@ -264,7 +266,7 @@ function correct(db, cmd, journal) {
       entries = [['Received not billed',amount,0],['Inventory',0,cost]]
       if (cost !== amount) entries.push(['Purchase price variance',Math.max(0,cost-amount),Math.max(0,amount-cost)])
     }
-  } else if (['issue','sale'].includes(source.type)) {
+  } else if (['issue','sale','scrap'].includes(source.type)) {
     if (source.type === 'issue') {
       const mat = db.prepare('SELECT billedByEventId FROM jobMaterials WHERE eventId=?').get(source.id)
       if (mat) {
@@ -298,7 +300,7 @@ function record(db, cmd, quote, sameInvoice = false) {
   if (productionTypes.includes(type) || type==='cancelWork') return production(db,cmd,journal)
   if (jobTypes.includes(type)) return jobs(db,cmd,journal)
   if (salesTypes.includes(type)) return sales(db,cmd,journal)
-  if (['bin','transfer','count'].includes(type)) return warehouse(db,cmd,journal)
+  if (warehouseTypes.includes(type)) return warehouse(db,cmd,journal)
   const created = new Date().toISOString()
   if (type === 'contact') {
     check(['supplier','customer'].includes(cmd.kind),'Choose supplier or customer.')

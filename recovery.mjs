@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DatabaseSync, backup as snapshot } from 'node:sqlite'
 import { schemaVersion } from './ledger.mjs'
-import { verifyStock } from './warehouse.mjs'
+import { verifyWarehouse } from './warehouse.mjs'
 import { verifySales } from './sales.mjs'
 import { verifyFinance } from './finance.mjs'
 import { verifyProduction } from './production.mjs'
@@ -33,7 +33,7 @@ function inspect(path, full) {
         db.prepare('SELECT eventId FROM lines GROUP BY eventId HAVING sum(debit-credit) <> 0 LIMIT 1').get())) {
       throw new Error('Database integrity, reference or journal balance check failed.')
     }
-    if (full && version >= 4) verifyStock(db)
+    if (full && version >= 4) verifyWarehouse(db, version)
     if (full && version >= 5) verifySales(db,version)
     if (full && version >= 6) verifyFinance(db,version)
     if (full && version >= 7) verifyTeam(db)
