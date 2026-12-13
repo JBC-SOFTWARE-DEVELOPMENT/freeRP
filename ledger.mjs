@@ -4,7 +4,7 @@ import { check, text, integer } from './validation.mjs'
 
 import { initWarehouse, initWarehouseV2, warehouseState, warehouse, warehouseTypes, location, take, incoming, removed, restoreStock } from './warehouse.mjs'
 
-import { initSales, sales, salesTypes, checkReservations } from './sales.mjs'
+import { initSales, initSalesV2, salesState, sales, salesTypes, checkReservations } from './sales.mjs'
 
 import { initFinance, finance, financeState, financeTypes, postingDay, dueDate, salesTax, returnedTax } from './finance.mjs'
 
@@ -14,7 +14,7 @@ import { conversion, unitChoices } from './web/units.js'
 import { initProduction, initScheduling, production, productionState, productionTypes } from './production.mjs'
 import { initJobs, jobs, jobState, jobTypes, jobIssueContext, linkJobMaterial } from './jobs.mjs'
 
-export const schemaVersion = 16
+export const schemaVersion = 17
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -132,6 +132,7 @@ export function init(db) {
     if (version<14) initPurchasingV2(db)
     if (version<15) initJobs(db)
     if (version<16) initWarehouseV2(db)
+    if (version<17) initSalesV2(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -183,6 +184,7 @@ export function state(db) {
     ...purchaseState(db),
     ...sourcingState(db),
     ...warehouseState(db),
+    ...salesState(db),
     sales,
     contacts: db.prepare('SELECT * FROM contacts ORDER BY id').all(),
     changes: db.prepare('SELECT * FROM changes ORDER BY id').all().map(r => ({...r,previous:JSON.parse(r.previous)})),

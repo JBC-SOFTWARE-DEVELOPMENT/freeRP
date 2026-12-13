@@ -1,8 +1,98 @@
 import { check, integer, text } from './validation.mjs'
-import { dueDate, returnedTax, salesTax } from './finance.mjs'
-import { location, take, removed, restoreStock, checkUnheld } from './warehouse.mjs'
+import { day, dueDate, returnedTax, salesTax } from './finance.mjs'
+import { location, take, removed, restoreStock, checkUnheld, warehouse } from './warehouse.mjs'
 
-export const salesTypes = ['lead','estimate','reserve','decline','release','ship','unship','invoice','collect','credit','refund','undoCash']
+const salesEventTypes = ['lead','estimate','reserve','decline','release','ship','unship','invoice','collect','credit','refund','undoCash']
+export const salesTypes = [...salesEventTypes,'creditLimit','salesHold','priceRule','rmaCreate','rmaProcess','rmaCancel']
+
+export function initSalesV2(db) {
+  db.exec(`
+    CREATE TABLE customerCredit (
+      entityId INTEGER NOT NULL REFERENCES entities,
+      customer TEXT NOT NULL COLLATE NOCASE,
+      creditLimit INTEGER NOT NULL CHECK(creditLimit >= 0),
+      creditStop INTEGER NOT NULL DEFAULT 0 CHECK(creditStop IN (0,1)),
+      notes TEXT NOT NULL DEFAULT '',
+      operator TEXT NOT NULL DEFAULT '',
+      updated TEXT NOT NULL,
+      PRIMARY KEY(entityId, customer)
+    ) STRICT;
+    CREATE TABLE salesHolds (
+      id INTEGER PRIMARY KEY,
+      entityId INTEGER NOT NULL REFERENCES entities,
+      documentId INTEGER NOT NULL REFERENCES events,
+      action TEXT NOT NULL CHECK(action IN ('hold','release')),
+      code TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL,
+      operator TEXT NOT NULL DEFAULT '',
+      created TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE priceLists (
+      id INTEGER PRIMARY KEY,
+      entityId INTEGER NOT NULL REFERENCES entities,
+      customer TEXT NOT NULL COLLATE NOCASE,
+      itemId INTEGER NOT NULL REFERENCES items,
+      minQty INTEGER NOT NULL CHECK(minQty BETWEEN 1 AND 1000000),
+      price INTEGER NOT NULL CHECK(price BETWEEN 1 AND 1000000000),
+      startDate TEXT NOT NULL DEFAULT '',
+      endDate TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      operator TEXT NOT NULL DEFAULT '',
+      created TEXT NOT NULL,
+      UNIQUE(entityId, customer, itemId, minQty)
+    ) STRICT;
+    CREATE TABLE rmas (
+      id INTEGER PRIMARY KEY,
+      entityId INTEGER NOT NULL REFERENCES entities,
+      invoiceId INTEGER NOT NULL REFERENCES events,
+      customer TEXT NOT NULL,
+      reasonCode TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','completed','cancelled')),
+      creditEventId INTEGER REFERENCES events,
+      operator TEXT NOT NULL DEFAULT '',
+      created TEXT NOT NULL,
+      completedAt TEXT NOT NULL DEFAULT ''
+    ) STRICT;
+    CREATE TABLE rmaLines (
+      id INTEGER PRIMARY KEY,
+      rmaId INTEGER NOT NULL REFERENCES rmas,
+      invoiceLineId INTEGER NOT NULL REFERENCES events,
+      itemId INTEGER NOT NULL REFERENCES items,
+      qty INTEGER NOT NULL CHECK(qty >= 1),
+      disposition TEXT NOT NULL CHECK(disposition IN ('restock','scrap')),
+      scrapEventId INTEGER REFERENCES events,
+      UNIQUE(rmaId, invoiceLineId)
+    ) STRICT;
+    UPDATE revision SET token=hex(randomblob(16));
+    PRAGMA user_version=17;
+  `)
+}
+
+export function salesState(db) {
+  return {
+    customerCredit: db.prepare('SELECT * FROM customerCredit ORDER BY entityId, customer').all(),
+    salesHolds: db.prepare('SELECT * FROM salesHolds ORDER BY id').all(),
+    priceLists: db.prepare('SELECT * FROM priceLists ORDER BY entityId, customer, itemId, minQty').all(),
+    rmas: db.prepare('SELECT * FROM rmas ORDER BY id').all(),
+    rmaLines: db.prepare('SELECT * FROM rmaLines ORDER BY id').all()
+  }
+}
+
+export function isSalesOrderOnHold(db, documentId) {
+  return db.prepare('SELECT action FROM salesHolds WHERE documentId=? ORDER BY id DESC LIMIT 1')
+    .get(documentId)?.action === 'hold'
+}
+
+export function customerExposure(db, entityId, customer) {
+  const ar = Math.max(0, db.prepare(`SELECT coalesce(sum(balance),0) AS v FROM salesFlow
+    WHERE entityId=? AND party=? COLLATE NOCASE AND type='invoice'`).get(entityId, customer).v)
+  const shipped = db.prepare(`SELECT coalesce(sum(amount),0) AS v FROM salesFlow
+    WHERE entityId=? AND party=? COLLATE NOCASE AND type='ship' AND remaining>0`).get(entityId, customer).v
+  const reserved = db.prepare(`SELECT coalesce(sum(remaining*price),0) AS v FROM salesFlow
+    WHERE entityId=? AND party=? COLLATE NOCASE AND type='reserve' AND remaining>0`).get(entityId, customer).v
+  return ar + shipped + reserved
+}
 
 export function initSales(db) {
   db.exec(`CREATE TABLE salesDetails(
@@ -42,7 +132,7 @@ export function verifySales(db,version=10) {
       WHERE q.type='estimate' AND r.type='reserve' GROUP BY q.id
       HAVING sum(r.qty)<>q.qty OR count(DISTINCT r.documentId)<>1 LIMIT 1`).get()
     const omitted=db.prepare(`SELECT 1 FROM events e LEFT JOIN salesDetails d ON d.eventId=e.id
-      WHERE e.type IN (${salesTypes.map(()=>'?').join(',')}) AND d.eventId IS NULL LIMIT 1`).get(...salesTypes)
+      WHERE e.type IN (${salesEventTypes.map(()=>'?').join(',')}) AND d.eventId IS NULL LIMIT 1`).get(...salesEventTypes)
     if (broken || allocation || omitted) throw new Error('Incomplete sales document, stock allocation or receivables record.')
   }
   const mismatch = db.prepare(`SELECT b.id FROM entities b WHERE
@@ -51,6 +141,59 @@ export function verifySales(db,version=10) {
       WHERE e.entityId=b.id AND l.account='Accounts receivable'),0) LIMIT 1`).get()
   if (mismatch) throw new Error('Customer balances do not match the receivables journal.')
   for (const r of db.prepare('SELECT DISTINCT itemId FROM reservations').all()) checkReservations(db,r.itemId)
+  if (version>=17) {
+    const holdSeq=new Map()
+    for (const h of db.prepare(`SELECT h.*,e.type AS docType,e.entityId AS docEntity,d.documentId AS docRoot
+      FROM salesHolds h LEFT JOIN events e ON e.id=h.documentId LEFT JOIN salesDetails d ON d.eventId=h.documentId
+      ORDER BY h.documentId,h.id`).iterate()) {
+      if (h.docType!=='reserve' || h.docEntity!==h.entityId || h.docRoot!==h.documentId) {
+        throw new Error('Sales hold does not reference a matching sales order in this company.')
+      }
+      const prev=holdSeq.get(h.documentId) ?? 'release'
+      if (h.action===prev) throw new Error('Sales hold log has an invalid hold or release sequence.')
+      holdSeq.set(h.documentId,h.action)
+    }
+    for (const p of db.prepare(`SELECT p.*,i.entityId AS itemEntity FROM priceLists p
+      LEFT JOIN items i ON i.id=p.itemId`).iterate()) {
+      if (p.itemEntity!==p.entityId) throw new Error('Price rule item does not belong to its company.')
+      if (p.startDate) day(p.startDate)
+      if (p.endDate) day(p.endDate)
+      if (p.startDate && p.endDate && p.startDate>p.endDate) throw new Error('Price rule date window is invalid.')
+    }
+    for (const rma of db.prepare(`SELECT r.*,e.type AS invType,e.entityId AS invEntity,d.documentId AS invRoot
+      FROM rmas r LEFT JOIN events e ON e.id=r.invoiceId LEFT JOIN salesDetails d ON d.eventId=r.invoiceId`).all()) {
+      if (rma.invType!=='invoice' || rma.invEntity!==rma.entityId || rma.invRoot!==rma.invoiceId) {
+        throw new Error('RMA does not reference a valid invoice in this company.')
+      }
+      const rLines=db.prepare(`SELECT l.*,e.type AS lineType,e.itemId AS lineItem,d.documentId AS lineDoc
+        FROM rmaLines l LEFT JOIN events e ON e.id=l.invoiceLineId LEFT JOIN salesDetails d ON d.eventId=l.invoiceLineId
+        WHERE l.rmaId=?`).all(rma.id)
+      if (!rLines.length) throw new Error('RMA has no return lines.')
+      for (const l of rLines) {
+        if (l.lineType!=='invoice' || l.lineDoc!==rma.invoiceId || l.lineItem!==l.itemId) {
+          throw new Error('RMA line does not match an item on the referenced invoice.')
+        }
+        if (rma.status!=='completed' && l.scrapEventId!=null) {
+          throw new Error('Uncompleted RMA cannot reference a scrap adjustment.')
+        }
+        if (rma.status==='completed' && l.disposition==='scrap') {
+          const se=l.scrapEventId!=null && db.prepare('SELECT * FROM events WHERE id=?').get(l.scrapEventId)
+          if (!se || se.entityId!==rma.entityId || se.type!=='scrap' || se.itemId!==l.itemId) {
+            throw new Error('Completed RMA scrap line is missing a valid scrap adjustment.')
+          }
+        }
+      }
+      if (rma.status==='completed') {
+        const ce=rma.creditEventId!=null && db.prepare(`SELECT e.type,e.entityId,d.documentId
+          FROM events e JOIN salesDetails d ON d.eventId=e.id WHERE e.id=?`).get(rma.creditEventId)
+        if (!ce || ce.type!=='credit' || ce.entityId!==rma.entityId || ce.documentId!==rma.creditEventId) {
+          throw new Error('Completed RMA is missing a valid credit memo.')
+        }
+      } else if (rma.creditEventId!=null) {
+        throw new Error('Open or cancelled RMA cannot reference a credit memo.')
+      }
+    }
+  }
 }
 
 export function checkReservations(db, itemId) {
@@ -86,6 +229,127 @@ function invoiceTotals(db,rows,date) {
 export function sales(db,cmd,journal) {
   const {entityId,type,lines,shipmentIds}=cmd
   const created=new Date().toISOString()
+  if (type==='creditLimit') {
+    const customer=text(cmd.customer,'customer')
+    const creditLimit=integer(cmd.creditLimit ?? 0,'credit limit in cents',0,100000000000)
+    const creditStop=cmd.creditStop?1:0
+    const notes=text(cmd.notes ?? '','notes',false)
+    db.prepare(`INSERT INTO customerCredit(entityId,customer,creditLimit,creditStop,notes,operator,updated)
+      VALUES(?,?,?,?,?,'',?) ON CONFLICT(entityId,customer) DO UPDATE SET
+      creditLimit=excluded.creditLimit, creditStop=excluded.creditStop, notes=excluded.notes, operator='', updated=excluded.updated`)
+      .run(entityId,customer,creditLimit,creditStop,notes,created)
+    return db.prepare('SELECT rowid AS id FROM customerCredit WHERE entityId=? AND customer=? COLLATE NOCASE')
+      .get(entityId,customer).id
+  }
+  if (type==='salesHold') {
+    const documentId=integer(cmd.documentId,'sales order')
+    const action=cmd.action
+    check(action==='hold' || action==='release','Choose hold or release.')
+    const code=text(cmd.code ?? '','hold code',false)
+    const reason=text(cmd.reason,'reason')
+    const docRows=document(db,entityId,documentId)
+    check(docRows[0].type==='reserve' && docRows.some(r=>r.remaining>0),'Choose an open sales order.')
+    const held=isSalesOrderOnHold(db,documentId)
+    if (action==='hold') check(!held,'This sales order is already on hold.')
+    else check(held,'This sales order is not on hold.')
+    return db.prepare(`INSERT INTO salesHolds(entityId,documentId,action,code,reason,operator,created)
+      VALUES(?,?,?,?,?,'',?)`).run(entityId,documentId,action,code,reason,created).lastInsertRowid
+  }
+  if (type==='priceRule') {
+    if (cmd.delete) {
+      const id=integer(cmd.id,'price rule')
+      check(db.prepare('SELECT id FROM priceLists WHERE id=? AND entityId=?').get(id,entityId),'Unknown price rule for this company.')
+      db.prepare('DELETE FROM priceLists WHERE id=? AND entityId=?').run(id,entityId)
+      return id
+    }
+    const customer=text(cmd.customer,'customer or *')
+    const itemId=integer(cmd.itemId,'item')
+    check(db.prepare('SELECT id FROM items WHERE id=? AND entityId=?').get(itemId,entityId),'Unknown item for this company.')
+    const minQty=integer(cmd.minQty ?? 1,'minimum quantity',1,1000000)
+    const price=integer(cmd.price,'unit price in cents',1,1000000000)
+    const startDate=cmd.startDate ? day(cmd.startDate) : ''
+    const endDate=cmd.endDate ? day(cmd.endDate) : ''
+    check(!startDate || !endDate || startDate<=endDate,'End date must be on or after the start date.')
+    const notes=text(cmd.notes ?? '','notes',false)
+    db.prepare(`INSERT INTO priceLists(entityId,customer,itemId,minQty,price,startDate,endDate,notes,operator,created)
+      VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(entityId,customer,itemId,minQty) DO UPDATE SET
+      price=excluded.price, startDate=excluded.startDate, endDate=excluded.endDate, notes=excluded.notes, operator='', created=excluded.created`)
+      .run(entityId,customer,itemId,minQty,price,startDate,endDate,notes,'',created)
+    return db.prepare('SELECT id FROM priceLists WHERE entityId=? AND customer=? COLLATE NOCASE AND itemId=? AND minQty=?')
+      .get(entityId,customer,itemId,minQty).id
+  }
+  if (type==='rmaCreate') {
+    const invoiceId=integer(cmd.invoiceId,'invoice')
+    const invRows=document(db,entityId,invoiceId)
+    check(invRows[0].type==='invoice','Choose an invoice.')
+    const reasonCode=text(cmd.reasonCode ?? '','return reason code',false)
+    const reason=text(cmd.reason,'reason')
+    check(Array.isArray(cmd.lines) && cmd.lines.length>0,'Enter at least one return line.')
+    const seen=new Set()
+    const cleanLines=[]
+    for (const l of cmd.lines) {
+      check(l && typeof l==='object' && !Array.isArray(l),'Enter valid return lines.')
+      const lineId=integer(l.eventId,'invoice line')
+      check(!seen.has(lineId),'Enter each invoice line once.')
+      seen.add(lineId)
+      const inv=invRows.find(r=>r.id===lineId)
+      check(inv,'Choose an invoice line from this document.')
+      const disposition=l.disposition ?? 'restock'
+      check(disposition==='restock' || disposition==='scrap','Choose restock or scrap disposition.')
+      const qty=integer(l.qty,'return quantity',1,1000000)
+      const openRma=db.prepare(`SELECT coalesce(sum(rl.qty),0) AS q FROM rmaLines rl
+        JOIN rmas r ON r.id=rl.rmaId WHERE rl.invoiceLineId=? AND r.status='open'`).get(inv.id).q
+      check(qty<=inv.remaining-openRma,'Return quantity exceeds the remaining unreturned units on this invoice line.')
+      cleanLines.push({invoiceLineId:inv.id,itemId:inv.itemId,qty,disposition})
+    }
+    const rmaId=db.prepare(`INSERT INTO rmas(entityId,invoiceId,customer,reasonCode,reason,status,creditEventId,operator,created,completedAt)
+      VALUES(?,?,?,?,?,'open',null,'',?,'')`).run(entityId,invoiceId,invRows[0].party,reasonCode,reason,created).lastInsertRowid
+    const addLine=db.prepare('INSERT INTO rmaLines(rmaId,invoiceLineId,itemId,qty,disposition,scrapEventId) VALUES(?,?,?,?,?,null)')
+    for (const l of cleanLines) addLine.run(rmaId,l.invoiceLineId,l.itemId,l.qty,l.disposition)
+    return rmaId
+  }
+  if (type==='rmaProcess') {
+    const rmaId=integer(cmd.rmaId,'RMA')
+    const rma=db.prepare('SELECT * FROM rmas WHERE id=? AND entityId=?').get(rmaId,entityId)
+    check(rma && rma.status==='open','Choose an open return authorization.')
+    const reason=text(cmd.reason,'inspection reason')
+    const rLines=db.prepare('SELECT * FROM rmaLines WHERE rmaId=? ORDER BY id').all(rmaId)
+    if (cmd.lines!==undefined) {
+      check(Array.isArray(cmd.lines) && cmd.lines.length>0,'Enter valid disposition updates.')
+      const updateDisp=db.prepare('UPDATE rmaLines SET disposition=? WHERE id=?')
+      for (const upd of cmd.lines) {
+        const lineId=integer(upd?.lineId,'RMA line')
+        const row=rLines.find(r=>r.id===lineId)
+        check(row,'Line does not belong to this RMA.')
+        check(upd.disposition==='restock' || upd.disposition==='scrap','Choose restock or scrap disposition.')
+        updateDisp.run(upd.disposition,lineId)
+        row.disposition=upd.disposition
+      }
+    }
+    const label='RMA-'+String(rmaId).padStart(4,'0')+': '+reason
+    const creditEventId=sales(db,{entityId,type:'credit',eventId:rma.invoiceId,postingDate:cmd.postingDate,
+      reason:label,person:cmd.person,lines:rLines.map(l=>({eventId:l.invoiceLineId,qty:l.qty}))},journal)
+    const setScrap=db.prepare('UPDATE rmaLines SET scrapEventId=? WHERE id=?')
+    for (const l of rLines) {
+      if (l.disposition!=='scrap') continue
+      const srcLine=db.prepare(`SELECT e.itemId,e.lot,d.binId,d.serial FROM events e
+        JOIN salesDetails d ON d.eventId=e.id WHERE e.id=?`).get(l.invoiceLineId)
+      const scrapEventId=warehouse(db,{entityId,type:'scrap',itemId:srcLine.itemId,binId:srcLine.binId,
+        lot:srcLine.lot,serial:srcLine.serial,qty:l.qty,code:rma.reasonCode || 'rma',reason:label,
+        person:cmd.person,postingDate:cmd.postingDate},journal)
+      setScrap.run(scrapEventId,l.id)
+    }
+    db.prepare("UPDATE rmas SET status='completed',creditEventId=?,completedAt=? WHERE id=?").run(creditEventId,created,rmaId)
+    return rmaId
+  }
+  if (type==='rmaCancel') {
+    const rmaId=integer(cmd.rmaId,'RMA')
+    const rma=db.prepare('SELECT * FROM rmas WHERE id=? AND entityId=?').get(rmaId,entityId)
+    check(rma && rma.status==='open','Only open return authorizations can be cancelled.')
+    const reason=text(cmd.reason,'cancellation reason')
+    db.prepare("UPDATE rmas SET status='cancelled',reason=?,completedAt=? WHERE id=?").run(reason,created,rmaId)
+    return rmaId
+  }
   const date=cmd.postingDate ?? created.slice(0,10)
   const start=type==='lead' || (type==='estimate' && cmd.eventId===undefined)
   check(shipmentIds===undefined || type==='invoice','Choose shipments when invoicing.')
@@ -101,6 +365,7 @@ export function sales(db,cmd,journal) {
     sources=shipmentIds.flatMap(id=>document(db,entityId,id))
   }
   const first=sources[0]
+  if (type==='ship') check(!isSalesOrderOnHold(db,first.documentId),'This sales order is on hold. Release the hold before shipping.')
   for (const r of sources) {
     check(parents[type].includes(r.type),'Choose a matching sales record in this company.')
     check(['party','terms','department','project'].every(k=>r[k]===first[k]),
@@ -149,6 +414,15 @@ export function sales(db,cmd,journal) {
     const id=salesLine(db,{...cmd,...line},journal,created,totals,subtotal,root,work.length)
     root ??= id
     if (type==='invoice') subtotal+=db.prepare('SELECT amount-tax AS net FROM events WHERE id=?').get(id).net
+  }
+  if (type==='reserve') {
+    const credit=db.prepare('SELECT * FROM customerCredit WHERE entityId=? AND customer=? COLLATE NOCASE').get(entityId,first.party)
+    if (credit && (credit.creditStop || (credit.creditLimit>0 && customerExposure(db,entityId,first.party)>credit.creditLimit))) {
+      db.prepare(`INSERT INTO salesHolds(entityId,documentId,action,code,reason,operator,created)
+        VALUES(?,?,?,?,?,'',?)`).run(entityId,root,'hold','credit',
+        credit.creditStop ? 'Automatic hold: customer is on credit stop.' : 'Automatic hold: credit exposure exceeds credit limit.',
+        created)
+    }
   }
   return root
 }

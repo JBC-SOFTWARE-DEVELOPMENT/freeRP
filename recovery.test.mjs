@@ -468,3 +468,56 @@ test('warehouse holds, lot metadata, cycle counts, scrap and pre-16 startupBacku
   assert.ok(pre16Snap)
   await verify(pre16Snap)
 })
+
+test('sales credit, holds, price rules, RMAs and pre-17 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'SalesRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  const itemId = send('item', { sku: 'SR-1', name: 'Valve', supplier: 'Sup', qty: 6, min: 1, target: 4, pack: 1, cost: 300, price: 800 })
+  send('priceRule', { customer: 'Acme', itemId, minQty: 2, price: 700, startDate: '2025-01-01', endDate: '2035-12-31' })
+  send('creditLimit', { customer: 'Acme', creditLimit: 1000, creditStop: false })
+  const qId = send('estimate', { party: 'Acme', itemId, qty: 2, price: 700 })
+  const soId = send('reserve', { eventId: qId })
+  send('salesHold', { documentId: soId, action: 'release', reason: 'Cleared' })
+  const shipId = send('ship', { eventId: soId, qty: 2 })
+  const invId = send('invoice', { eventId: shipId })
+  const rmaId = send('rmaCreate', { invoiceId: invId, reasonCode: 'defective', reason: 'Bad seal', lines: [{ eventId: invId, qty: 1, disposition: 'scrap' }] })
+  send('rmaProcess', { rmaId, reason: 'Confirmed leak' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'scopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: duplicate release in salesHolds
+  r1.prepare("INSERT INTO salesHolds(entityId,documentId,action,code,reason,operator,created) VALUES(?,?,'release','','Tamper','',?)")
+    .run(entityId, soId, new Date().toISOString())
+  await assert.rejects(backup(copy1), /hold or release sequence/)
+
+  // Tamper 2: invalid priceLists date window
+  const copy2 = await restore(snap, join(dir, 'scopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare('UPDATE priceLists SET startDate=?, endDate=? WHERE entityId=?').run('2028-05-01', '2027-01-01', entityId)
+  await assert.rejects(backup(copy2), /date window/)
+
+  // Tamper 3: completed RMA missing scrap link
+  const copy3 = await restore(snap, join(dir, 'scopy3'))
+  const r3 = open('books.sqlite', copy3)
+  r3.prepare('UPDATE rmaLines SET scrapEventId=NULL WHERE rmaId=?').run(rmaId)
+  await assert.rejects(backup(copy3), /scrap adjustment/)
+
+  // Tamper 4: pre-upgrade schema 16 database passes startupBackup before schema 17 migration
+  const copy4 = await restore(snap, join(dir, 'scopy4'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy4)
+    d.exec(`
+      DROP TABLE rmaLines; DROP TABLE rmas; DROP TABLE priceLists; DROP TABLE salesHolds; DROP TABLE customerCredit;
+      PRAGMA user_version = 16;
+    `)
+  }
+  const pre17Snap = await startupBackup(copy4)
+  assert.ok(pre17Snap)
+  await verify(pre17Snap)
+})

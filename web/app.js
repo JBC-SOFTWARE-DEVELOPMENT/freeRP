@@ -5,7 +5,7 @@ import { bindUnits, conversion, entered, unitOptions } from './units.js'
 import { auth, signIn, changeFields, touch } from './access.js'
 import { financeDesk, financeLabels, journalLines } from './finance.js'
 import { cashLabels } from './statements.js'
-import { salesDesk, salesLabels } from './sales.js'
+import { salesDesk, salesLabels, salesCommand } from './sales.js'
 import { procurement, procurementLabels } from './procurement.js'
 import { jobsDesk, jobLabels, jobCommand } from './jobs.js'
 import { warehouseDesk, warehouseLabels, warehouseCommand } from './warehouse.js'
@@ -317,7 +317,7 @@ function contactRows() {
 
 function transactions() {
   buying = page === 'purchasing' ? procurement({data,entityId,items,orders,directory,btn,badge,stats,number,input,select,sum,esc,money,table,list:pagesOf.render,dialog,option,po}) : null
-  selling = page === 'sales' ? salesDesk({data,entityId,company,items,directory,btn,table,list:pagesOf.render,search,esc,option,binName,dialog,
+  selling = page === 'sales' ? salesDesk({data,entityId,company,items,directory,btn,badge,stats,table,list:pagesOf.render,search,esc,option,binName,dialog,
     money,number,input,select,dollars,sum,match}) : null
   workingJobs = page === 'jobs' ? jobsDesk({data,entityId,items,directory,binName,btn,badge,stats,number,input,select,sum,esc,money,table,list:pagesOf.render,dialog,option}) : null
   const suggestions = items.filter(low)
@@ -802,9 +802,10 @@ modal.onsubmit = async event => {
   const prodForm=Object.hasOwn(productionLabels,command.type) || command.type==='mrp-requisition'
   const jobForm=command.type.startsWith('job-')
   const whForm=command.type.startsWith('wh-')
-  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm) {
+  const salesForm=command.type.startsWith('sales-')
+  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm) {
     try {
-      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : buying.command(form))
+      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : buying.command(form))
     } catch (error) {
       form.querySelector('[role=alert]').textContent = error.message
       return
@@ -948,7 +949,7 @@ document.onclick = event => {
   else if (action.startsWith('fin-')) books.open(action.slice(4),id)
   else if (action === 'receipt') receipt(id)
   else if (action === 'print-sale') window.print()
-  else if (Object.hasOwn(salesLabels,action) || action==='paper') selling.action(action,id)
+  else if (Object.hasOwn(salesLabels,action) || action==='paper' || action.startsWith('sales-')) selling.action(action,id)
   else if (action === 'prod-paper') (making ?? makeDesk()).paper(id)
   else if (action === 'prod-sub') (making ?? makeDesk()).open('workOrder', id, {
     qty: +control.dataset.qty, plannedStart: control.dataset.start, due: control.dataset.due,

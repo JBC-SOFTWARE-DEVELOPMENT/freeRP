@@ -150,6 +150,7 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
     DROP TABLE periods; DROP TABLE accounts; DROP TABLE budgets;
     DROP VIEW billBalances; ALTER TABLE bills DROP COLUMN due;
     DROP VIEW lots; DROP VIEW history; DROP VIEW orderStatus;
+    DROP TABLE rmaLines; DROP TABLE rmas; DROP TABLE priceLists; DROP TABLE salesHolds; DROP TABLE customerCredit;
     DROP VIEW salesLines; DROP VIEW reservations; DROP VIEW salesFlow; DROP TABLE salesDetails;
     DROP VIEW layers; DROP TABLE moves; DROP TRIGGER defaultBin;
     DROP TABLE cycleCountLines; DROP TABLE cycleCounts; DROP TABLE lotMeta; DROP VIEW stockHeld; DROP TABLE stockHolds;

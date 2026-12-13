@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { init,post,state } from './ledger.mjs'
 import { statements } from './web/statements.js'
+import { resolveCustomerPrice, creditUsage } from './web/sales.js'
 
 function setup(t) {
   const db = new DatabaseSync(':memory:')
@@ -207,5 +208,118 @@ test('sales respect company, module, source type and quantity boundaries',t=>{
   send('modules',{enabled:['warehouse']})
   reject('reserve',{eventId})
   reject('lead',customer)
+  for (const extra of [
+    {type:'creditLimit',customer:'Buyer',creditLimit:100},
+    {type:'salesHold',documentId:1,action:'hold',reason:'Off'},
+    {type:'priceRule',customer:'*',itemId:customer.itemId,minQty:2,price:400},
+    {type:'rmaCreate',invoiceId:1,reason:'Off',lines:[{eventId:1,qty:1}]},
+    {type:'rmaProcess',rmaId:1,reason:'Off'},
+    {type:'rmaCancel',rmaId:1,reason:'Off'}
+  ]) {
+    assert.throws(()=>send(extra.type,extra),{status:400})
+  }
   reconcile()
+})
+
+test('resolveCustomerPrice and creditUsage calculate contract tiers and live credit exposure',()=>{
+  const item = { id: 1, price: 1000 }
+  const rules = [
+    { id: 1, itemId: 1, customer: '*', minQty: 5, price: 900, startDate: '', endDate: '' },
+    { id: 2, itemId: 1, customer: '*', minQty: 20, price: 800, startDate: '2026-01-01', endDate: '2026-12-31' },
+    { id: 3, itemId: 1, customer: 'Acme', minQty: 1, price: 850, startDate: '', endDate: '' },
+    { id: 4, itemId: 1, customer: 'Acme', minQty: 10, price: 750, startDate: '2026-06-01', endDate: '' }
+  ]
+  assert.equal(resolveCustomerPrice(rules, item, 'Walk-in', 3, '2026-06-15').price, 1000)
+  assert.equal(resolveCustomerPrice(rules, item, 'Walk-in', 5, '2026-06-15').price, 900)
+  assert.equal(resolveCustomerPrice(rules, item, 'Walk-in', 20, '2026-06-15').price, 800)
+  assert.equal(resolveCustomerPrice(rules, item, 'Walk-in', 20, '2027-01-01').price, 900)
+  assert.equal(resolveCustomerPrice(rules, item, 'acme', 12, '2026-05-01').price, 850)
+  assert.equal(resolveCustomerPrice(rules, item, 'acme', 12, '2026-06-15').price, 750)
+
+  const usage = creditUsage([
+    { type: 'invoice', party: 'Acme', balance: 2500 },
+    { type: 'invoice', party: 'Acme', balance: null },
+    { type: 'ship', party: 'Acme', remaining: 1, amount: 1200 },
+    { type: 'reserve', party: 'Acme', remaining: 2, price: 500 },
+    { type: 'reserve', party: 'Other', remaining: 10, price: 500 }
+  ], 'acme', { creditLimit: 4000, creditStop: 0 })
+  assert.deepEqual(usage, { ar: 2500, shipped: 1200, reserved: 1000, exposure: 4700, limit: 4000, stop: false, overLimit: true, available: 0 })
+})
+
+test('credit limits trigger auto-holds, price rules manage contract tiers, and RMAs handle restock and scrap',t=>{
+  const {itemId,send,reject,read,doc,row,account}=setup(t)
+  const secondItem=send('item',{name:'Gasket',sku:'G',supplier:'Depot',qty:4,cost:200,price:600,pack:1,min:1,target:5})
+  const checkTotals=()=>{
+    const s=read()
+    assert.equal(s.lines.reduce((n,l)=>n+l.debit-l.credit,0),0)
+    assert.equal(account('Inventory'),s.items.reduce((n,i)=>n+i.value,0))
+    assert.equal(account('Accounts receivable'),s.sales.reduce((n,r)=>n+(r.balance ?? 0),0))
+  }
+
+  // Price rules: wildcard, customer override, upsert, validation and delete
+  const wild=send('priceRule',{customer:'*',itemId,minQty:2,price:450,startDate:'2025-01-01',endDate:'2035-12-31',notes:'Bulk tier'})
+  const custom=send('priceRule',{customer:'Buyer',itemId,minQty:2,price:420,notes:'Contract rate'})
+  send('priceRule',{customer:'Buyer',itemId,minQty:2,price:410,notes:'Renewed rate'})
+  assert.equal(read().priceLists.find(p=>p.id===custom).price,410)
+  reject('priceRule',{customer:'Buyer',itemId,minQty:1,price:300,startDate:'2026-05-10',endDate:'2026-05-01'})
+  send('priceRule',{delete:true,id:wild})
+  assert.equal(read().priceLists.some(p=>p.id===wild),false)
+
+  // Credit limit triggers automatic hold when reserving beyond $10.00
+  send('creditLimit',{customer:'Buyer',creditLimit:1000,creditStop:false,notes:'Net 30 tier'})
+  const q1=send('estimate',{party:'Buyer',lines:[{itemId,qty:2,price:410},{itemId:secondItem,qty:1,price:600}]})
+  const binId=read().stock[0].binId
+  const so1=send('reserve',{eventId:q1,lines:doc(q1).map(l=>({eventId:l.id,qty:l.qty,binId}))})
+  assert.equal(read().salesHolds.at(-1).documentId,so1)
+  assert.equal(read().salesHolds.at(-1).action,'hold')
+  assert.equal(read().salesHolds.at(-1).code,'credit')
+  reject('ship',{eventId:so1,lines:doc(so1).map(l=>({eventId:l.id,qty:l.qty}))})
+  reject('salesHold',{documentId:so1,action:'hold',reason:'Already held'})
+
+  // Releasing hold permits shipping and invoicing; manual hold/release sequence enforced
+  send('salesHold',{documentId:so1,action:'release',reason:'Approved temporary limit increase'})
+  reject('salesHold',{documentId:so1,action:'release',reason:'Not held'})
+  send('salesHold',{documentId:so1,action:'hold',code:'pricing',reason:'Verify discount'})
+  reject('ship',{eventId:so1,lines:doc(so1).map(l=>({eventId:l.id,qty:l.qty}))})
+  send('salesHold',{documentId:so1,action:'release',reason:'Discount verified'})
+  const ship1=send('ship',{eventId:so1,lines:doc(so1).map(l=>({eventId:l.id,qty:l.qty}))})
+  const inv1=send('invoice',{eventId:ship1,taxRate:1000})
+
+  // Credit stop places any new reserved sales order on hold; releasing stock cancels reservation even when held
+  send('creditLimit',{customer:'StopCo',creditLimit:0,creditStop:true,notes:'Hold pending deposit'})
+  const q2=send('estimate',{party:'StopCo',itemId,qty:1})
+  const so2=send('reserve',{eventId:q2})
+  assert.equal(read().salesHolds.at(-1).code,'credit')
+  reject('ship',{eventId:so2,qty:1})
+  send('release',{eventId:so2,reason:'Customer cancelled'})
+  reject('salesHold',{documentId:so2,action:'release',reason:'Closed order'})
+
+  // RMA create, over-return guard across open RMAs, cancel freeing qty, process with restock + scrap
+  const invLines=doc(inv1)
+  const rmaCancelTest=send('rmaCreate',{invoiceId:inv1,reasonCode:'excess',reason:'Duplicate request',
+    lines:[{eventId:invLines[0].id,qty:2,disposition:'restock'}]})
+  reject('rmaCreate',{invoiceId:inv1,reasonCode:'defective',reason:'Exceeds open',
+    lines:[{eventId:invLines[0].id,qty:1,disposition:'restock'}]})
+  send('rmaCancel',{rmaId:rmaCancelTest,reason:'Customer revised return'})
+  reject('rmaProcess',{rmaId:rmaCancelTest,reason:'Cannot process cancelled'})
+
+  const qtyBeforeRma = [read().items.find(i=>i.id===itemId).qty, read().items.find(i=>i.id===secondItem).qty]
+  const rmaId=send('rmaCreate',{invoiceId:inv1,reasonCode:'damaged_transit',reason:'One crushed, one spare',
+    lines:[{eventId:invLines[0].id,qty:1,disposition:'restock'},{eventId:invLines[1].id,qty:1,disposition:'restock'}]})
+  send('rmaProcess',{rmaId,reason:'Inspected at dock',person:'QA Lead',
+    lines:[{lineId:read().rmaLines.find(l=>l.rmaId===rmaId && l.itemId===secondItem).id,disposition:'scrap'}]})
+
+  const after=read()
+  const completedRma=after.rmas.find(r=>r.id===rmaId)
+  assert.equal(completedRma.status,'completed')
+  assert.ok(completedRma.creditEventId>0)
+  const scrappedLine=after.rmaLines.find(l=>l.rmaId===rmaId && l.itemId===secondItem)
+  assert.ok(scrappedLine.scrapEventId>0)
+  // Restocked item increased by 1; scrapped item returned +1 then scrapped -1 = unchanged
+  assert.equal(after.items.find(i=>i.id===itemId).qty,qtyBeforeRma[0]+1)
+  assert.equal(after.items.find(i=>i.id===secondItem).qty,qtyBeforeRma[1])
+  assert.equal(row(invLines[0].id).remaining,1)
+  assert.equal(row(invLines[1].id).remaining,0)
+  assert.ok(account('Stock adjustments')>0)
+  checkTotals()
 })

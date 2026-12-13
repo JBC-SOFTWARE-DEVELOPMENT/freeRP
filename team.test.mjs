@@ -470,3 +470,33 @@ test('cashier workspace hides held stock, rejects selling held units and owner s
   assert.equal(d.lotMeta[0].operator,'admin')
   assert.equal(d.cycleCounts.find(c=>c.id===ccId).operator,'admin')
 })
+
+test('sales credit limits, holds, price rules and RMAs enforce owner role and stamp operator',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const seller=await staff('cashier','seller','A')
+  const {id:itemId}=await admin.send({...item,entityId,qty:6})
+
+  await seller.send({type:'creditLimit',entityId,customer:'Acme',creditLimit:1000},403)
+  await seller.send({type:'priceRule',entityId,customer:'Acme',itemId,minQty:2,price:650},403)
+
+  await admin.send({type:'priceRule',entityId,customer:'Acme',itemId,minQty:2,price:650})
+  await admin.send({type:'creditLimit',entityId,customer:'Acme',creditLimit:1000,creditStop:false})
+  const {id:qId}=await admin.send({type:'estimate',entityId,party:'Acme',itemId,qty:2,price:650})
+  const {id:soId}=await admin.send({type:'reserve',entityId,eventId:qId})
+  await seller.send({type:'salesHold',entityId,documentId:soId,action:'release',reason:'Unauthorized'},403)
+  await admin.send({type:'salesHold',entityId,documentId:soId,action:'release',reason:'Approved'})
+  const {id:shipId}=await admin.send({type:'ship',entityId,eventId:soId,qty:2})
+  const {id:invId}=await admin.send({type:'invoice',entityId,eventId:shipId})
+
+  await seller.send({type:'rmaCreate',entityId,invoiceId:invId,reason:'Unauthorized',lines:[{eventId:invId,qty:1}]},403)
+  const {id:rmaId}=await admin.send({type:'rmaCreate',entityId,invoiceId:invId,reason:'Damaged',lines:[{eventId:invId,qty:1,disposition:'scrap'}]})
+  await seller.send({type:'rmaProcess',entityId,rmaId,reason:'Unauthorized'},403)
+  await seller.send({type:'rmaCancel',entityId,rmaId,reason:'Unauthorized'},403)
+  await admin.send({type:'rmaProcess',entityId,rmaId,reason:'Inspected'})
+
+  const d=await admin.read()
+  assert.equal(d.customerCredit[0].operator,'admin')
+  assert.equal(d.priceLists[0].operator,'admin')
+  assert.deepEqual(d.salesHolds.map(h=>h.operator),['admin','admin'])
+  assert.equal(d.rmas[0].operator,'admin')
+})

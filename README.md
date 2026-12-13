@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.18.0 · Local team preview · [MIT license](LICENSE)**
+**0.19.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -95,12 +95,10 @@ Choose a costing method when creating an item. This choice stays fixed. Standard
 
 For an immediate cash sale, choose **Sales → New sale**. Open the entry in Cash sales for a printable receipt. To sell on terms, try this example in the sample company.
 
-1. Open **Sales → Add opportunity**. Choose Ball bearing 6204, enter five units at $5 and set terms to 30 days. Save, then **Make quote**. You can also start with **New quote**.
-2. Choose **Reserve stock** and check the suggested quantities. The order holds five units. Open the sales order number for a picking list. You can release unshipped units if the customer cancels.
-3. Choose **Ship** and enter three. Open the shipment for a packing slip. Two units remain reserved. Undo an incorrect shipment before invoicing.
-4. Select **Invoice**. The three shipped units create a $15 invoice. Record a $12 payment. The customer owes $3.
-5. Choose **Return goods** for one unit and enter a reason. A $5 credit memo puts the unit back and leaves $2 due to the customer. **Record refund** settles the balance. The remaining two units are still reserved until you ship or release them.
-6. Open **All sales documents and corrections** to print the settled invoice, trace the journal or correct a cash entry. To return a paid order use the invoice's **Return goods** action there. Reverse later cash entries first when needed. Each action is local. No funds move.
+1. Open **Sales → Add opportunity** or **New quote**. Use **New price rule** to set customer-specific contracts or wildcard (`*`) volume tiers with optional start and end dates; quotes auto-apply the matching contract or tier price as you change customer, item or quantity.
+2. Open **Set credit limit** to configure a customer's credit cap or place an immediate **Credit stop**. Choose **Reserve stock** to create a sales order; if open AR, unbilled shipments and open orders exceed the credit limit or a credit stop is active, freeRP automatically holds the order (`On hold · credit`). Choose **Hold** on any open order to pause shipping for pricing or compliance checks, and **Release hold** to resume fulfillment.
+3. Choose **Ship** and enter the units leaving now, then **Invoice** to recognize sales, tax, COGS and receivables. Record full or partial payments in **Record payment**, or refund an overpaid balance.
+4. For customer returns requiring inspection or write-off, choose **Create RMA** on an invoice (`RMA-...`) with reason codes and per-line **Restock** or **Scrap** dispositions, inspect and **View / print** the RMA sheet, then choose **Process RMA** to atomically credit the customer invoice and post any `Stock adjustments / Inventory` scrap entries. **Return goods** remains available for immediate direct restocks, and **All sales documents and corrections** prints settled invoices and traces cash reversals. Each action is local. No payment or message is sent.
 
 ### Combine several items and shipments
 

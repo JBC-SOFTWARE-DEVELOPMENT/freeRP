@@ -247,6 +247,11 @@ export function submit(db,actor,cmd,sample,headers) {
     if (['cycleCountCreate','cycleCountEnter','cycleCountPost','cycleCountCancel'].includes(cmd.type)) {
       db.prepare('UPDATE cycleCounts SET operator=? WHERE id=?').run(actor.login,result.id)
     }
+    if (cmd.type==='creditLimit') db.prepare('UPDATE customerCredit SET operator=? WHERE rowid=?').run(actor.login,result.id)
+    if (cmd.type==='salesHold') db.prepare('UPDATE salesHolds SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='reserve') db.prepare("UPDATE salesHolds SET operator=? WHERE documentId=? AND operator=''").run(actor.login,result.id)
+    if (cmd.type==='priceRule' && !cmd.delete) db.prepare('UPDATE priceLists SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (['rmaCreate','rmaProcess','rmaCancel'].includes(cmd.type)) db.prepare('UPDATE rmas SET operator=? WHERE id=?').run(actor.login,result.id)
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId
