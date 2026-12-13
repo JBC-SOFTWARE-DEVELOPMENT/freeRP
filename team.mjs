@@ -6,6 +6,7 @@ import { isEnabled } from './modules.mjs'
 import { entered } from './web/units.js'
 import { selectOffer, source, sourcingInbox, sourcingState, sourcingTypes } from './sourcing.mjs'
 import { post, state } from './ledger.mjs'
+import { peopleCommand, peopleTypes, peopleState, peopleInbox } from './people.mjs'
 
 const now = ()=>new Date().toISOString()
 const rule = (db,id)=>db.prepare('SELECT * FROM approvalRules WHERE entityId=? ORDER BY id DESC LIMIT 1').get(id)
@@ -37,13 +38,13 @@ export function inbox(db,actor) {
     .get(owner,actor.entityId,actor.id,actor.id)
   const b=db.prepare(`SELECT count(*) AS tasks,count(t.taskId) AS completed FROM assignments a
     LEFT JOIN taskUpdates t ON t.taskId=a.id WHERE ? OR (a.entityId=? AND a.assignee=?)`).get(owner,actor.entityId,actor.id)
-  return [a.requests,a.decisions,b.tasks,b.completed,sourcingInbox(db,actor)].join('/')
+  return [a.requests,a.decisions,b.tasks,b.completed,sourcingInbox(db,actor),peopleInbox(db,actor)].join('/')
 }
 
 export function workspace(db,actor,sample) {
   if (actor.role==='owner') {
     const data=state(db)
-    if (!sample) Object.assign(data,{users:userList(db),tasks:tasks(db,actor),assignments:assignments(db,actor),inbox:inbox(db,actor),
+    if (!sample) Object.assign(data,peopleState(db,actor),{users:userList(db),tasks:tasks(db,actor),assignments:assignments(db,actor),inbox:inbox(db,actor),
       teamLog:db.prepare('SELECT * FROM teamLog ORDER BY id DESC').all(),
       rules:db.prepare('SELECT * FROM approvalRules ORDER BY id').all()})
     return data
@@ -53,6 +54,8 @@ export function workspace(db,actor,sample) {
   const data={company:db.prepare('SELECT name FROM entities WHERE id=?').get(entityId).name,tasks:tasks(db,actor),assignments:assignments(db,actor),inbox:inbox(db,actor)}
   data.activity=db.prepare(`SELECT id,type,qty,postingDate,orderId,requestId FROM events WHERE entityId=?
     AND operator=? ORDER BY id DESC LIMIT 50`).all(entityId,actor.login)
+  Object.assign(data,peopleState(db,actor))
+  if (role==='employee') return data
   const workflow=role==='seller'?'sales':'purchasing'
   if (role==='buyer' || role==='requester') Object.assign(data,sourcingState(db,actor))
   if (!isEnabled(db,entityId,workflow)) return {...data,disabledWorkflow:workflow}
@@ -170,6 +173,11 @@ function decide(db,actor,cmd) {
 
 function execute(db,actor,cmd,sample) {
   const {type,entityId}=cmd
+  if (sample && type==='modules' && Array.isArray(cmd.enabled) && cmd.enabled.includes('people')) deny('Use a practice books workspace for People.')
+  if (peopleTypes.includes(type)) {
+    if (sample) deny()
+    return {id:peopleCommand(db,actor,cmd)}
+  }
   if (sample && (actor.role!=='owner' || ['rules','decision','assign','resolve'].includes(type))) deny()
   if (type==='assign') {
     if (actor.role!=='owner') deny()

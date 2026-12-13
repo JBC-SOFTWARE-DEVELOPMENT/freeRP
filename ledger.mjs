@@ -17,8 +17,9 @@ import { initJobs, jobs, jobState, jobTypes, jobIssueContext, linkJobMaterial } 
 import { initMaintenance, maintenanceTypes, maintenance, maintenanceState, verifyMaintenance } from './maintenance.mjs'
 
 import { initPayables, payablesTypes, payables, payablesState, isApOnHold } from './payables.mjs'
+import { initPeople } from './people.mjs'
 
-export const schemaVersion = 20
+export const schemaVersion = 21
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -140,6 +141,7 @@ export function init(db) {
     if (version<18) initFinanceV2(db)
     if (version<19) initMaintenance(db)
     if (version<20) initPayables(db)
+    if (version<21) initPeople(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {

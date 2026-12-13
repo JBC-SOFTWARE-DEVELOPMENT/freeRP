@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { backup, restore } from './recovery.mjs'
 import { teamDesk } from './web/team.js'
+import { approvedRegister } from './web/people.js'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync,mkdtempSync,readFileSync,rmSync } from 'node:fs'
@@ -66,6 +67,82 @@ async function server(t) {
 }
 
 const item={type:'item',name:'Coupling',sku:'C1',qty:1,min:2,target:5,pack:1,cost:500,price:800,supplier:'Depot'}
+
+test('private employee time and leave require separate review, survive recovery and exclude voided approvals',async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const employee=await staff('casey','employee'),other=await staff('alex','seller')
+  const {id:south}=await admin.send({type:'entity',name:'South'})
+  const users=(await admin.read()).users
+  const userId=users.find(u=>u.login==='casey').id
+  const alex=users.find(u=>u.login==='alex').id
+  const profile={entityId,type:'employee',name:'Casey',userId,title:'Machine operator',since:'2024-01-01'}
+  const on={type:'modules',entityId,enabled:['people']}
+  await admin.send(profile,400)
+  await admin.send(on)
+  await admin.send({...on,entityId:south})
+  await admin.send({...profile,entityId:south},400)
+  await employee.send(profile,403)
+  await admin.send(profile)
+  await admin.send({...profile,name:'Alex',userId:alex})
+  const {etag:sample}=await admin.call('sample')
+  await admin.call('sample',profile,403,{'If-Match':sample,'Idempotency-Key':randomUUID()})
+  const self=await employee.read()
+  assert.deepEqual(self.people.profiles.map(p=>p.name),['Casey'])
+  for (const field of ['users','stock','sales','items','orders','bills','lines','disabledWorkflow']) assert.equal(self[field],undefined)
+  await employee.send({...item,entityId},403)
+  const shift={type:'timeEntry',entityId,firstDay:'2024-01-30',start:'08:00',end:'16:30',breakMinutes:30,activity:'Stocktake',project:'Inventory'}
+  await admin.send(shift,403)
+  await employee.send({...shift,userId:alex},403)
+  await employee.send({...shift,entityId:south},403)
+  for (const bad of [{start:'07:99'},{breakMinutes:510},{firstDay:'2023-12-31'},{end:'05:00'},{firstDay:'9999-01-01'}])
+    await employee.send({...shift,...bad},400)
+  const before=(await other.call('inbox')).result
+  const key=randomUUID(),{etag}=await employee.call('books')
+  const worked=await employee.send(shift,201,etag,key)
+  assert.deepEqual(await employee.send(shift,201,etag,key),worked)
+  await employee.send(shift,400)
+  const extra=await employee.send({...shift,start:'16:30',end:'17:00',breakMinutes:0})
+  const leave={type:'leaveRequest',entityId,firstDay:'2024-01-31',lastDay:'2024-02-02',activity:'Personal'}
+  await employee.send({...leave,firstDay:'2024-01-30'},400)
+  await employee.send({...leave,lastDay:'2024-01-30'},400)
+  const request=await employee.send(leave)
+  const review={type:'timeDecision',entityId,entryId:worked.id,outcome:'approved',reason:'Checked against shift list'}
+  await employee.send(review,403)
+  await other.send({...review,outcome:'withdrawn'},403)
+  await admin.send({...review,entityId:south},403)
+  await admin.send(review)
+  await admin.send(review,400)
+  await admin.send({...review,entryId:request.id})
+  assert.equal((await other.call('inbox')).result,before)
+  assert.doesNotMatch(JSON.stringify(await other.read()),/Casey|Personal|Stocktake|Checked against/)
+  const {people}=await employee.read()
+  const month=m=>approvedRegister(people.entries,entityId,m)
+  assert.deepEqual(month('2024-01').map(r=>[r.work,r.leave]),[[0,1],[480,0]])
+  assert.deepEqual(month('2024-02').map(r=>r.leave),[2])
+  assert.deepEqual(approvedRegister(people.entries,south,'2024-01'),[])
+  assert.doesNotMatch(JSON.stringify(month('2024-01')),/Personal|Checked against|Stocktake/)
+  await admin.send({...profile,title:'Senior operator'})
+  await admin.send({...profile,since:'2024-01-02'},400)
+  await admin.send({...on,enabled:[]})
+  await employee.send({...shift,firstDay:'2024-01-29'},400)
+  await admin.send({...review,entryId:extra.id},400)
+  await employee.send({...review,entryId:extra.id,outcome:'withdrawn'})
+  await admin.send({...review,outcome:'voided',reason:'Incorrect date'})
+  assert.deepEqual(approvedRegister((await employee.read()).people.entries,entityId,'2024-01').map(r=>r.work),[0])
+  await admin.auth({type:'disable',login:'casey'})
+  await employee.call('books',null,401)
+  const {result:{folder}}=await admin.call('backup',{},201)
+  const copy=await restore(folder,join(folder,'..','restored'))
+  const db=new DatabaseSync(join(copy,'books.sqlite'))
+  try {
+    assert.equal(db.prepare("SELECT count(*) AS n FROM timeStatus WHERE status='approved'").get().n,1)
+    db.prepare('UPDATE timeEntries SET actorId=? WHERE id=?').run(alex,request.id)
+    await assert.rejects(backup(copy),/Employee, time/)
+    db.prepare('UPDATE timeEntries SET actorId=? WHERE id=?').run(userId,request.id)
+    db.prepare("UPDATE timeDecisions SET actorId=? WHERE outcome='approved'").run(userId)
+    await assert.rejects(backup(copy),/Employee, time/)
+  } finally {db.close()}
+})
 
 test('owner cash labels keep signed reasons, respect module settings and never post another entry',async t=>{
   const {admin,entityId,staff}=await server(t)

@@ -1,6 +1,6 @@
 import { bindUnits, conversion, unitOptions } from './units.js'
 
-const roles={buyer:'Buyer',requester:'Parts requester',receiver:'Receiver',bookkeeper:'Supplier billing',seller:'Cashier',approver:'Purchase approver',treasurer:'Payment approver'}
+const roles={buyer:'Buyer',requester:'Parts requester',receiver:'Receiver',bookkeeper:'Supplier billing',seller:'Cashier',approver:'Purchase approver',treasurer:'Payment approver',employee:'Employee · time and leave'}
 export function teamDesk({actor,data,entityId,table,list,btn,dialog,esc,money,input,number,select,option,stats,labels,requests}) {
   const owner=actor.role==='owner'
   const staff=data.users?.filter(u=>u.entityId===entityId)
@@ -20,10 +20,12 @@ export function teamDesk({actor,data,entityId,table,list,btn,dialog,esc,money,in
     const taskRows=list=>list.map(t=>[esc(t.title),esc(t.assigned),t.due,
       t.outcome?esc(t.outcome+' · '+t.note):action('resolve',owner?'Cancel task':'Mark done',t.id)])
     const taskNames=['Task','Assigned to','Due','']
-    return `<section><div class="bar"><h2>Tasks (${openTasks.length})</h2>${owner?action('assign','Assign task'):''}</div>
+    const taskList=`<section><div class="bar"><h2>Tasks (${openTasks.length})</h2>${owner?action('assign','Assign task'):actor.role==='employee'?btn('reload','Refresh'):''}</div>
       ${list('tasks',taskNames,taskRows(openTasks),'No open tasks.')}
       ${assignments.length>openTasks.length?'<details><summary>Completed and cancelled</summary>'+list('past tasks',taskNames,taskRows(assignments.filter(t=>t.outcome)))+'</details>':''}
-      </section><section><div class="bar"><h2>Requests (${pending.length})</h2>${btn('reload','Refresh')}</div>
+      </section>`
+    if (actor.role==='employee') return taskList
+    return taskList+`<section><div class="bar"><h2>Requests (${pending.length})</h2>${btn('reload','Refresh')}</div>
       ${list('requests',names,rows(pending),'No pending requests.')}
       ${tasks.length>pending.length?'<details><summary>Decision history</summary>'+list('decisions',names,rows(tasks.filter(t=>t.outcome)))+'</details>':''}</section>`
   }
@@ -62,13 +64,15 @@ export function teamDesk({actor,data,entityId,table,list,btn,dialog,esc,money,in
     }))
     return body
   }
-  function work() {
+  function work(personal='') {
     const name=roles[actor.role]
     const body=workRows()
     const find=data.disabledWorkflow?'':'<label class="search"><input id="staff-search" type="search" aria-label="Search work records" placeholder="Search work records"></label>'
-    return `<header><h1>${esc(data.company)}</h1>${btn('password','Change passphrase')}${btn('logout','Sign out')}</header>
-      <p>${esc(actor.login)} · ${name} · ${esc(actor.department || 'All departments')}</p>
-      ${queue()}${requests?.panel ?? ''}${body?'<section><div class="bar"><h2>'+name+' workspace</h2>'+find+'</div><div id="staff-rows">'+body+'</div></section>':''}
+    const header=`<header><h1>${esc(data.company)}</h1>${btn('password','Change passphrase')}${btn('logout','Sign out')}</header>
+      <p>${esc(actor.login)} · ${name} · ${esc(actor.department || 'All departments')}</p>`
+    if (actor.role==='employee') return header+(personal || '<section><p>Ask the owner to enable People and link your staff account. Refresh after setup.</p></section>')+queue()
+    return `${header}
+      ${personal}${queue()}${requests?.panel ?? ''}${body?'<section><div class="bar"><h2>'+name+' workspace</h2>'+find+'</div><div id="staff-rows">'+body+'</div></section>':''}
       <section><h2>My recent activity</h2>${table(['Date','Entry','Action','#Units'],data.activity.map(r=>
         [r.postingDate,'#'+r.id,esc(labels[r.type]),r.qty]))}</section>`
   }

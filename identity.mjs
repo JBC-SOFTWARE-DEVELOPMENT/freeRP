@@ -4,7 +4,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { check, text } from './validation.mjs'
 
-export const roles = ['requester','buyer','approver','receiver','bookkeeper','treasurer','seller']
+export const roles = ['requester','buyer','approver','receiver','bookkeeper','treasurer','seller','employee']
 export function initTeam(db) {
   db.exec(`CREATE TABLE users(id INTEGER PRIMARY KEY,login TEXT NOT NULL UNIQUE COLLATE NOCASE,
       role TEXT NOT NULL,entityId INTEGER REFERENCES entities,department TEXT NOT NULL,

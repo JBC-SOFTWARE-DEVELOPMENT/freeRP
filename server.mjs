@@ -18,6 +18,7 @@ const files = new Map([['/', 'text/html'], ['/app.js', 'text/javascript'], ['/st
   ['/team.js','text/javascript'], ['/access.js','text/javascript'],
   ['/lists.js','text/javascript'],
   ['/maintenance.js','text/javascript'],
+  ['/people.js','text/javascript'],
   ['/production.js','text/javascript'],
   ['/jobs.js','text/javascript'], ['/warehouse.js','text/javascript'],
   ['/sourcing.js','text/javascript'],

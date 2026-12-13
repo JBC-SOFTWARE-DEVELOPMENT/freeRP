@@ -1,4 +1,5 @@
 import { teamDesk } from './team.js'
+import { peopleDesk, peopleLabels } from './people.js'
 import { maintenanceDesk, serviceLabels } from './maintenance.js'
 import { lists } from './lists.js'
 import { sourcing } from './sourcing.js'
@@ -18,12 +19,13 @@ const $ = selector => document.querySelector(selector)
 const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
 const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', manufacturing: 'Manufacturing', jobs: 'Jobs', contacts:'Contacts',
-  team:'Team', statements:'Statements', warehouse:'Warehouse', maintenance:'Maintenance', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
+  team:'Team', people:'People', statements:'Statements', warehouse:'Warehouse', maintenance:'Maintenance', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
 const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...payablesLabels, ...productionLabels, ...procurementLabels, ...jobLabels, ...warehouseLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
-  ...serviceLabels,requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
+  ...serviceLabels,...peopleLabels,requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
 const paths = {
+  people:'M8 11A4 4 0 1 1 8 3A4 4 0 1 1 8 11 M2 21V18A5 5 0 0 1 7 13H9 M17 13V17L20 18 M17 10A6 6 0 1 1 17 22A6 6 0 1 1 17 10',
   maintenance:'M4 4H20V21H4Z M9 2V6 M15 2V6 M4 9H20 M8 15L11 18L16 12',
   team:'M9 11a4 4 0 1 1 0-8 4 4 0 1 1 0 8 M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2 M16 4a4 4 0 0 1 0 7 M18 14a5 5 0 0 1 4 5v2',
   statements:'M3 21H21 M3 8L12 3L21 8H3 M5 11V18 M12 11V18 M19 11V18',
@@ -70,8 +72,8 @@ const order = id => orders.find(o => o.id === id)
 const company = id => data.entities.find(c => c.id === id)?.name
 const endpoint = () => '/api/v1/' + mode
 const headers = { 'X-freeRP': '1' }
-const modules = { purchasing:'Purchasing and supplier bills', sales:'Sales', manufacturing:'Manufacturing and work orders', maintenance:'Equipment maintenance', jobs:'Jobs', warehouse:'Warehouse transfers and counts', finance:'Bookkeeping and period close' }
-let showService
+const modules = { people:'People, attendance and leave', purchasing:'Purchasing and supplier bills', sales:'Sales', manufacturing:'Manufacturing and work orders', maintenance:'Equipment maintenance', jobs:'Jobs', warehouse:'Warehouse transfers and counts', finance:'Bookkeeping and period close' }
+let showService, attendance
 let enabled
 const available = key => !Object.hasOwn(modules,key) || enabled.includes(key)
 
@@ -100,15 +102,17 @@ const makeDesk=()=>productionDesk({data,entityId,company,items,orders,events,can
 function render() {
   pagesOf.clear()
   making = null
+  attendance=null
   requests=data.requisitions && (actor.role!=='owner' || page==='purchasing') ? sourcingDesk() : null
   team=mode==='books' ? teamDesk({actor,data,entityId,table,list:pagesOf.render,btn,dialog,esc,money,input,number,select,option,stats,labels,requests}) : null
   if (actor.role!=='owner') {
     document.body.className='staff'
     document.title='My work · freeRP'
-    main.innerHTML=team.work()
+    if (data.people) attendance=peopleDesk({data,actor,entityId,enabled:data.people.enabled,btn,esc,input,number,select,option,stats,list:pagesOf.render,table,dialog})
+    main.innerHTML=team.work(attendance?.render())
     return
   }
-  if (page==='team' && !team) page='inventory'
+  if (['team','people'].includes(page) && !team) page='inventory'
   const scoped = r => r.entityId === entityId
   items = data.items.filter(scoped)
   orders = data.orders.filter(scoped).reverse()
@@ -129,11 +133,13 @@ function render() {
   directory = [...people.values()].sort((a,b) => a.name.localeCompare(b.name))
   lineNumbers = new Map(data.purchaseOrders.filter(scoped).flatMap(p =>
     p.lines.map((id,n) => [id,'PO-M' + String(p.id).padStart(4,'0') + ' / ' + (n+1)])))
-  enabled = data.moduleChanges.findLast(scoped)?.enabled ?? Object.keys(modules).filter(k => !['manufacturing','maintenance'].includes(k))
+  enabled = data.moduleChanges.findLast(scoped)?.enabled ?? Object.keys(modules).filter(k => !['manufacturing','maintenance','people'].includes(k))
+  const waiting=data.people?.entries.filter(e=>scoped(e) && e.status==='pending').length
   const plans=data.servicePlans.filter(scoped)
   const today=new Date().toISOString().slice(0,10)
   const due=plans.filter(p=>p.due && p.due<=today).length
-  const visible=key=>available(key==='bills'?'purchasing':key) || (key==='maintenance' && plans.length)
+  const visible=key=>available(key==='bills'?'purchasing':key) || (key==='maintenance' && plans.length) ||
+    (key==='people' && data.people?.profiles.some(scoped))
   if (!visible(page)) {
     page = 'inventory'
     history.replaceState(null,'','#inventory')
@@ -143,6 +149,7 @@ function render() {
   const pending = data.tasks?.filter(t=>!t.outcome && t.entityId===entityId && t.assignee===actor.id).length
   const nav = key => !visible(key) ? '' : `<a href="#${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key)}${pages[key]}
     ${key==='maintenance' && available(key) && due?'<span>'+due+'</span>':''}
+    ${key==='people' && available(key) && waiting?'<span>'+waiting+'</span>':''}
     ${key==='team' && pending ? '<span>'+pending+'</span>' : key === 'purchasing' && open ? '<span>' + open + '</span>' : key === 'manufacturing' && openWork ? '<span>' + openWork + '</span>' : ''}</a>`
   $('aside').innerHTML = `<div class="brand">${icon('logo')}freeRP</div>
     <div class="company">${icon('company')}<select aria-label="Company" id="company">
@@ -151,7 +158,7 @@ function render() {
     </select>${icon('down')}</div>
     <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','manufacturing','maintenance','jobs','contacts'].map(nav).join('')}
     <h2>Finance</h2>${['bills','ledger','reports','statements'].map(nav).join('')}
-    ${team?nav('team'):''}</nav>
+    ${team?nav('people')+nav('team'):''}</nav>
     <footer>${entityId ? btn('setup',icon('company') + 'Company setup') : ''}
     ${btn('download',icon('download') + 'Download data')}
     ${btn('password','Change passphrase')}${btn('logout','Sign out · '+esc(actor.login))}
@@ -171,6 +178,10 @@ function render() {
     return
   }
   if (page === 'inventory') inventory()
+  else if (page==='people') {
+    attendance=peopleDesk({data,actor,entityId,enabled:available('people'),btn,esc,input,number,select,option,stats,list:pagesOf.render,table,dialog,saveCsv:rows=>{csv=rows}})
+    $('#body').innerHTML=attendance.render()
+  }
   else if (page==='maintenance') showService=maintenanceDesk({data,entityId,events,plans,enabled:available('maintenance'),today,
     btn,esc,option,dialog,input,number,select,stats,sum,money,badge,list:pagesOf.render,saveCsv:rows=>{csv=rows}})
   else if (page==='team') $('#body').innerHTML=team.admin()
@@ -784,10 +795,10 @@ function setupCompany() {
   dialog('Company setup',`<form data-type="modules">
     <p><b>${esc(company(entityId))}</b> · ${mode === 'sample' ? 'Sample data' : 'My books'}</p>
     <fieldset><legend>Which workflows do you use?</legend>
-      ${Object.entries(modules).map(([key,name]) =>
+      ${Object.entries(modules).filter(([key])=>key!=='people'||team).map(([key,name]) =>
         `<label><input type="checkbox" name="enabled" value="${key}" ${available(key) ? 'checked' : ''}> ${name}</label>`).join('')}
     </fieldset>
-    <p>Turn off a workflow to hide it and stop new entries. Turn it back on anytime. Stock, history, corrections and reports stay available.</p>
+    <p>Turn off a workflow to stop new entries. Stock, history, corrections and reports stay available.${team?'':' People and staff sign-ins are available in My books.'}</p>
     ${changes.length ? '<details><summary>Setup history</summary>' + table(['Date','Enabled'],changes.map(c =>
       [new Date(c.created).toLocaleString(),c.enabled.map(k => modules[k]).join(', ') || 'Core only'])) + '</details>' : ''}
     <p role="alert"></p><div class="actions">${btn('close','Cancel')}<button class="primary">Save setup</button></div></form>
@@ -837,7 +848,7 @@ modal.onsubmit = async event => {
   else for (const [key,value] of fields) {
     if (['cost','price','freight','amount','taxRate','ending'].includes(key)) command[key] = Math.round(Number(value)*100)
     else if (key==='shipmentIds') command.shipmentIds=fields.getAll(key).map(Number)
-    else if (['binId','toBinId','statementId','assignee','taskId','assetId','intervalDays','downtime'].includes(key)) command[key] = Number(value)
+    else if (['binId','toBinId','statementId','assignee','taskId','assetId','intervalDays','downtime','userId','entryId','breakMinutes'].includes(key)) command[key] = Number(value)
     else if (key === 'serialized') command.serialized = value === 'yes'
     else if (['qty','min','target','pack','leadDays','terms','itemId','orderId','billId','eventId'].includes(key)) command[key] = Number(value)
     else command[key] = value
@@ -845,6 +856,7 @@ modal.onsubmit = async event => {
   if (command.type==='rules') Object.assign(command,{purchases:fields.has('purchases'),payments:fields.has('payments')})
   if (fields.has('requestId')) command.requestId=Number(fields.get('requestId'))
   if (fields.has('postingDate')) command.postingDate=fields.get('postingDate')
+  if (command.type==='timeEntry' && command.end==='00:00') command.end='24:00'
   if (form.salesLines) command.lines=form.salesLines()
   if (command.type==='journal' || command.type==='opening') command.lines=journalLines(form)
   if (command.type==='reconcile') command.eventIds=fields.getAll('cleared').map(Number)
@@ -966,6 +978,7 @@ document.onclick = event => {
   else if (action==='password') dialog('Change passphrase',`<form data-type="password"><div class="stack">${changeFields()}</div>
     <p role="alert"></p><div class="actions">${btn('close','Cancel')}<button class="primary">Save passphrase</button></div></form>`)
   else if (action.startsWith('team-')) team.open(action.slice(5),id)
+  else if (action.startsWith('people-')) attendance.show(action.slice(7),id)
   else if (action.startsWith('src-')) (requests ??= sourcingDesk()).act(action.slice(4),id)
   else if (action === 'setup') setupCompany()
   else if (action === 'import') importCatalog({dialog,items,esc,table,btn})
@@ -997,9 +1010,11 @@ document.onclick = event => {
   else if (['cancel','return','reverse'].includes(action)) correction(action,id)
   else if (action === 'csv') download(page + '.csv','\ufeff' + csv.map(row => row.map(cell).join(',')).join('\r\n'),'text/csv;charset=utf-8')
   else if (action === 'download') dialog('Download data',`<p>Export all companies, orders, stock, bills and journal entries in ${mode === 'sample' ? 'the sample database' : 'your books'} as JSON. Keep the file private.</p>
+    ${data.people?.profiles.length?'<label><input type="checkbox" id="include-people"> Include private People profiles, hours, leave and decisions for all companies</label>':''}
     ${btn('json','Download JSON','','primary')}`)
   else if (action === 'json') {
-    download('data.json',JSON.stringify(data,null,2),'application/json')
+    const output=$('#include-people')?.checked?data:{...data,people:undefined}
+    download('data.json',JSON.stringify(output,null,2),'application/json')
     modal.close()
   } else if (action === 'draft') {
     const draft = Object.groupBy(items.filter(low),i => i.supplier)
@@ -1025,6 +1040,7 @@ document.oninput = event => {
 document.onchange = event => {
   if (event.target.matches('.pages select')) return pagesOf.change(event.target)
   const {id,value,checked} = event.target
+  if (id==='attendance-month' && value && event.target.validity.valid) attendance.month(value)
   if (id === 'company') {
     if (document.body.classList.contains('menu')) showMenu(false)
     if (value === 'switch') return switchMode()
@@ -1056,7 +1072,7 @@ try {
         if (!res.ok || !data?.inbox) return
         const current=await res.json()
         if (current!==data.inbox && !$('#updates')) main.insertAdjacentHTML('afterbegin',
-          `<section id="updates" role="status">Tasks, requisitions or approvals changed. ${btn('reload','Refresh records')}</section>`)
+          `<section id="updates" role="status">Tasks, people records or approvals changed. ${btn('reload','Refresh records')}</section>`)
       } catch { /* The next poll retries when the local server is available. */ }
     }
     setInterval(checkUpdates,15000)

@@ -9,6 +9,7 @@ import { verifyWarehouse } from './warehouse.mjs'
 import { verifySales } from './sales.mjs'
 import { verifyFinance } from './finance.mjs'
 import { verifyMaintenance } from './maintenance.mjs'
+import { verifyPeople } from './people.mjs'
 import { verifyProduction } from './production.mjs'
 import { verifyTeam } from './identity.mjs'
 import { verifySourcing } from './sourcing.mjs'
@@ -45,6 +46,7 @@ function inspect(path, full) {
     if (full && version >= 15) verifyJobs(db, version)
     if (full && version >= 20) verifyPayables(db, version)
     if (full && version >= 19) verifyMaintenance(db)
+    if (full && version >= 21) verifyPeople(db)
     if (full && version >= 9) {
       for (const item of db.prepare("SELECT unit,pack,conversions FROM items WHERE conversions<>''").iterate()) unitChoices(item)
       if (db.prepare(`SELECT 1 FROM events WHERE (enteredUnit='' AND unitFactor<>1) OR
