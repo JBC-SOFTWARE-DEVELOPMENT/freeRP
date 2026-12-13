@@ -1,5 +1,13 @@
 # Local preview releases
 
+## 0.23.0 · People, attendance and leave
+
+[People](../README.md#track-time-and-leave) starts off. An owner links each employee to one staff sign-in. Staff can submit shifts and leave for themselves. Owners review submissions and can void an approval with a reason. The monthly export counts approved minutes and calendar days only. There is no payroll posting or external service.
+
+REA observed a separate employee and reviewer in the [Frappe HR leave guide](https://docs.frappe.io/hr/leave-application), evidence `ev_83c19c89a904ec9d0e104e6947d7395db1ddee0305be84e1b2ff68e755b3d47d`. The [ERPNext timesheet guide](https://docs.frappe.io/erpnext/timesheets) shows activities and a timer, evidence `ev_e9071ad22f9e4eb267301bc5fdc7975e43d477c1c9c20c429143f88656658ea1`. This review covered public documentation. freeRP independently uses owner review, local wall time, single-day shifts and whole calendar days of leave.
+
+Back up both databases first. Schema 21 adds employee profiles, submitted time and leave, and review records. Fictional tests cover employee and company isolation, retries, overlapping work and leave, withdrawals, approval, correction, account shutdown, recovery and altered reviewer IDs. Chromium checks used separate sign-ins, a 390-pixel staff screen, monthly CSVs and optional private JSON inclusion. Validate local working-time rules, daylight-saving transitions and leave policies independently before any pilot.
+
 ## 0.22.0 · Complete accounts payable & supplier bills
 
 [Supplier bills](../README.md#set-up-purchasing) is now a full Accounts Payable workbench modeled on Oracle JD Edwards EnterpriseOne Accounts Payable 9.2 (`P0411`, `R04570`, `P04571`), IFS Cloud 26R2 Manual Supplier Invoices, Payment Blocks & Payment Proposals, and SAP S/4HANA FI-AP (`FB60`, `FB65`, `F110`). Owners can record multi-line non-PO expense supplier bills (`apVoucher`, `apVoucherVoid`) inheriting payment terms from supplier **Contacts** into **Accounts payable** and aging reports; place or release invoice-level **Payment holds** (`apHold`) on both PO-matched bills and expense vouchers (gating single payments, bookkeeper portal bills via `onHold`, and batch payment runs); apply vendor **Credit memos** (`apCredit`) against any open PO bill or expense voucher; and prepare/execute **Batch payment runs** (`apPaymentRun`) displaying unheld eligible bills alongside excluded **On payment hold** exceptions, posting atomic multi-bill bank payments (`RUN-...`) and generating printable `.proc-paper` remittance registers.

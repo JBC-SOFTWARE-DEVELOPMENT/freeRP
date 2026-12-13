@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.22.0 · Local team preview · [MIT license](LICENSE)**
+**0.23.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -183,6 +183,20 @@ For a partially or fully paid supplier invoice reverse all payments first, then 
 
 Open **Company setup** to choose purchasing, warehouse controls, sales, manufacturing, maintenance, jobs and bookkeeping. Turning a workflow off blocks new work and keeps history, reports and corrections. Re-enable it to finish outstanding orders.
 
+## Track time and leave
+
+Use a new **practice workspace** with fictional people. Choose **Open my books** inside that copy. People uses its own staff sign-ins in the books database. It starts off and is unavailable in the shared sample.
+
+1. Create a company. Turn on **Company setup → People, attendance and leave**. Choose **Team → Add staff**. The **Employee** role only has personal time, leave and assigned tasks. Existing roles can use the same time tools.
+2. Choose **People → Add employee**, link a staff account and enter a name, job title and start date. Try January 1, 2024. Open the employee name later to see previous profiles or update the name and title. Disable access through Team.
+3. Sign in as the employee and replace the temporary passphrase. Under **My time and leave**, choose **Enter time**. Use January 30, 2024 from 08:00 to 16:30 with 30 minutes of breaks. Choose **Request leave** for January 31 through February 2. Enter whole calendar days including weekends where appropriate. Keep personal medical, bank and tax information out of the records.
+4. As the owner, refresh **People** and review both entries. Select a decision and enter a reason. Staff can see that reason. Approve the entries and choose January 2024. The approved totals should show one day worked, 8 hours and 1 leave day. February should show 2 leave days. The CSV for each month includes approved entries only. Time uses integer minutes. The file excludes activities, leave types and review notes.
+5. Staff can withdraw pending entries or an open shift. Owners can reject an entry or void approval with a reason. Submit a replacement separately. Corrections stay in history. Re-export after a correction. Turning People off pauses new entries and approvals. History, withdrawal and voiding stay available.
+
+For live attendance use **Clock in**, then **Clock out** after at least one working minute. Signing out keeps a shift open. The server uses local wall time to the minute. Shifts end at midnight at the latest. Record later hours separately. Check daylight-saving transitions manually. Leave and work cannot overlap. A pending request holds those dates until it is resolved.
+
+**Privacy and limits.** The owner can see all company records. Staff can only see their own People records. The general JSON download excludes the People section unless you tick the private records box. It still contains staff accounts and other business history. Backups include everything. Store all exports privately. This is an attendance summary. It does not calculate wages, overtime, leave entitlements, withholding or payroll filings.
+
 ## Try a purchase with staff
 
 1. As the owner, use the company menu to **Open my books**. Create a fictional company, add an item and open **Team → Add staff**. Give separate usernames to a Buyer, Purchase approver and Receiver. Use the same department spelling for all three. Blank gives access across departments within the selected company.
@@ -245,6 +259,11 @@ GET `/api/v1/books` for the current user's workspace. Only the owner can use `/a
 | reverse | entityId, eventId, reason |
 | return | entityId, eventId, qty, reason |
 | account | entityId, name, kind (bank, asset, liability, equity, income or expense) |
+| employee | Owner links or updates userId in entityId with name, optional title and original since date |
+| clockIn or clockOut | Staff only. Send entityId with activity and optional project to start. Send entryId and optional breakMinutes to end |
+| timeEntry | Staff send entityId, firstDay, start and end in HH:MM (24:00 ends at midnight), activity, optional breakMinutes and project |
+| leaveRequest | Staff send entityId, firstDay, lastDay and activity for the leave type |
+| timeDecision | entityId, entryId, reason and outcome. Staff can submit withdrawn. The owner can submit approved, rejected or voided |
 | servicePlan | entityId, assetId, reason (task), due, intervalDays (0 for once, up to 3650), optional postingDate and person. Returns the plan entry ID |
 | serviceDone | entityId, eventId of plan, reason, postingDate, optional person, downtime in minutes and amount in cents. Positive amounts require expense and bank account names |
 | serviceStop | entityId, eventId of plan, reason and optional postingDate. Use reverse with the latest visit entry ID for a visit correction |

@@ -68,4 +68,6 @@ For 0.21 and later, check **Maintenance** in companies with service history. Com
 
 For 0.22 and later, check **Supplier bills** for non-PO expense vouchers, payment hold logs, vendor credit memos and batch payment runs (`apVouchers`, `apVoucherLines`, `apHolds`, `apCredits`, `paymentRuns`, `paymentRunLines`). Verification checks voucher line totals, hold sequences, credit/run journal links and total `Accounts payable` reconciliation across PO bills and expense vouchers.
 
+From 0.23 onward, compare the employee list, open shifts, pending leave and approved monthly minutes in the recovered books. Verify using a fictional staff sign-in that only its own profile and entries are visible. Verification checks the employee and company links, attendance intervals, overlaps and review history. Backups contain private staff records even when People is off.
+
 To keep using the restored data, stop the old server and set `FREERP_HOME` to the verified copy whenever you start freeRP. Keep the original folder until you have reconciled the records. Never start the server directly from a backup folder.
