@@ -511,6 +511,20 @@ test('fixed assets and recurring templates enforce owner-only access and stamp o
   await bookkeeper.send({type:'recurringSave',entityId,name:'Blocked',frequency:'monthly',nextDate:'2026-01-31',reason:'Rent',lines:[{account:'Rent',debit:100},{account:'Cash',credit:100}]},403)
 
   const {id:assetId}=await admin.send({type:'assetCreate',entityId,code:'FA-1',name:'Lathe',acquiredDate:'2026-01-05',cost:12000,lifeMonths:12,fundingAccount:'Cash'})
+  const plan={type:'servicePlan',entityId,assetId,intervalDays:30,postingDate:'2026-01-05',due:'2026-01-30',reason:'Check',operator:'Fake'}
+  await admin.send(plan,400)
+  await admin.send({type:'modules',entityId,enabled:['finance','maintenance']})
+  await bookkeeper.send(plan,403)
+  const {id:eventId}=await admin.send(plan)
+  const visit={type:'serviceDone',entityId,eventId,postingDate:'2026-01-29',reason:'Checked',person:'Vendor',operator:'Fake'}
+  await bookkeeper.send(visit,403)
+  const key=randomUUID(),{etag}=await admin.call('books')
+  const done=await admin.send(visit,201,etag,key)
+  assert.deepEqual(await admin.send(visit,201,etag,key),done)
+  const maintenance=await admin.read()
+  assert.equal(maintenance.serviceLogs.length,1)
+  assert.equal(maintenance.events.find(e=>e.id===done.id).operator,'admin')
+  assert.equal((await bookkeeper.read()).serviceLogs,undefined)
   await bookkeeper.send({type:'assetDepreciate',entityId,period:'2026-01'},403)
   await bookkeeper.send({type:'assetDispose',entityId,assetId,disposalDate:'2026-02-01',proceeds:0,reason:'Blocked'},403)
   await admin.send({type:'assetDepreciate',entityId,period:'2026-01'})

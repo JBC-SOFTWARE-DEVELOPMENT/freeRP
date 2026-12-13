@@ -14,7 +14,9 @@ import { conversion, unitChoices } from './web/units.js'
 import { initProduction, initScheduling, production, productionState, productionTypes } from './production.mjs'
 import { initJobs, jobs, jobState, jobTypes, jobIssueContext, linkJobMaterial } from './jobs.mjs'
 
-export const schemaVersion = 18
+import { initMaintenance, maintenanceTypes, maintenance, maintenanceState, verifyMaintenance } from './maintenance.mjs'
+
+export const schemaVersion = 19
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -134,6 +136,7 @@ export function init(db) {
     if (version<16) initWarehouseV2(db)
     if (version<17) initSalesV2(db)
     if (version<18) initFinanceV2(db)
+    if (version<19) initMaintenance(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -180,6 +183,7 @@ export function state(db) {
   return {
     ...moduleState(db),
     ...financeState(db),
+    ...maintenanceState(db),
     ...productionState(db),
     ...jobState(db),
     ...purchaseState(db),
@@ -240,7 +244,9 @@ function correct(db, cmd, journal) {
       qty = integer(cmd.qty, 'return quantity', 1, 1000000)
       check(qty <= source.qty - source.returned, 'Return exceeds the remaining units on this transaction.')
     } else {
-      check(['pay', 'bill', 'receive', 'sale', 'issue','scrap','opening','journal'].includes(source.type), 'This transaction cannot be reversed.')
+      check(['pay', 'bill', 'receive', 'sale', 'issue','scrap','opening','journal','serviceDone'].includes(source.type), 'This transaction cannot be reversed.')
+      if (source.type==='serviceDone') check(db.prepare('SELECT lastId FROM serviceSchedule WHERE id=?').get(source.sourceId)?.lastId===source.id,
+        'Reverse the most recent service visit first.')
       check(!source.returned, 'Units have already been returned. Return only the remaining units.')
     }
     if (source.type === 'pay') {
@@ -301,6 +307,8 @@ function record(db, cmd, quote, sameInvoice = false) {
   checkEnabled(db, cmd)
   check(cmd.quantityUnit===undefined || ['order','receive','sale','issue'].includes(type),'Enter this quantity in base units.')
   const journal = (db,event,entries,created,requested)=>writeJournal(db,event,entries,created,requested ?? cmd.postingDate)
+  if (maintenanceTypes.includes(type)) return maintenance(db,cmd,journal)
+  if (type==='close') verifyMaintenance(db)
   if (financeTypes.includes(type)) return finance(db,cmd,journal)
   if (productionTypes.includes(type) || type==='cancelWork') return production(db,cmd,journal)
   if (jobTypes.includes(type)) return jobs(db,cmd,journal)

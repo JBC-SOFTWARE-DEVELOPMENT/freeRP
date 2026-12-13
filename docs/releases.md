@@ -1,5 +1,15 @@
 # Local preview releases
 
+## 0.21.0 · Equipment maintenance
+
+Owners can [schedule service](../README.md#schedule-equipment-maintenance), record downtime and trace an optional immediate payment to its visit. Maintenance is off by default. Enabling it adds local reminders. Turning it off preserves prior work and corrections. Schema 19 adds maintenance records. Back up both databases before upgrading.
+
+REA observed that the public [ERPNext maintenance guide](https://docs.frappe.io/erpnext/asset-maintenance) separates a plan from the [log of completed work](https://docs.frappe.io/erpnext/asset-maintenance-log). The latter describes the relationship between the most recent completion and the next due date. Evidence `ev_56b5158f47a0a498ce31e8de199aaef4eee1fa09dd5c91b230a78b2c867ab2be` covers the public plan guide. No private installation was inspected. freeRP uses its own day intervals, owner-only commands, payment journal and reversal history. The provider tag carries no sign-in authority.
+
+Existing custom account names are preserved. A conflicting asset control account gets a numeric suffix. New asset disposals report the full journal total including accumulated depreciation. Existing journal entries stay intact. Verification checks dates and bank receipts against the register. Fixed asset and recurring journal CSVs identify the current register and include column names.
+
+Fictional checks cover leap-year due dates, one-time and repeated visits, a fully depreciated machine still in use, retirement, signed history, module shutdown, owner permissions, company boundaries, reversals across closed months, backup tampering and restored records. External reminders and parts consumption remain outside this workflow.
+
 ## 0.20.0 · Complete finance, fixed assets & recurring journals
 
 [Statements](../README.md#check-a-month-of-books) now includes a Fixed Asset Register and Recurring Journal automation engine modeled on Oracle JD Edwards EnterpriseOne Fixed Assets / General Accounting (`P1201`, `R12855`, `P12105`, `P09021`), IFS Cloud 26R2 Fixed Assets & Recurring Vouchers, and SAP S/4HANA FI-AA (`AFAB`, `ABAON`, `ABAVN`, `FBD1`, `F.14`). Owners can capitalize fixed assets (`assetCreate`) onto protected **Fixed assets** accounts funded from cash, loans or equity (automatically classified as **Investing** outflows in Cash Flow); run monthly straight-line depreciation (`assetDepreciate`) with live proof-mode previews (`previewDepreciation`), exact final-month salvage rounding, duplicate-period guards and closed-period protection (`Depreciation expense / Accumulated depreciation`); dispose or scrap assets (`assetDispose`) clearing original cost and accumulated depreciation into **Gain or loss on asset disposal** (`Investing` inflow on proceeds); and save/execute balanced **Recurring journal templates** (`recurringSave`, `recurringRun`) across monthly, quarterly and yearly frequencies with month-end date clamping, duplicate-run guards, pause/resume toggles and end-date expiration.

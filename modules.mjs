@@ -4,10 +4,12 @@ import { financeTypes } from './finance.mjs'
 import { productionTypes } from './production.mjs'
 import { jobTypes } from './jobs.mjs'
 import { warehouseTypes } from './warehouse.mjs'
+import { maintenanceTypes } from './maintenance.mjs'
 
 const workflows = {
   finance: financeTypes,
   manufacturing: productionTypes,
+  maintenance: maintenanceTypes,
   purchasing: ['order','receive','bill','pay','purchase','quote','match','revisePO','confirmPO','holdPO','blanket','releaseBlanket','requisition','withdraw','rfq','offer'],
   warehouse: warehouseTypes,
   sales: ['sale',...salesTypes],
@@ -38,7 +40,7 @@ export function configure(db, { entityId, enabled }) {
 
 export function isEnabled(db,entityId,key) {
   const change = db.prepare('SELECT enabled FROM moduleChanges WHERE entityId=? ORDER BY id DESC LIMIT 1').get(entityId)
-  return change ? JSON.parse(change.enabled).includes(key) : key!=='manufacturing'
+  return change ? JSON.parse(change.enabled).includes(key) : !['manufacturing','maintenance'].includes(key)
 }
 
 export function checkEnabled(db, { entityId, type }) {

@@ -123,7 +123,8 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,badge,table
   function render() {
     report=statements(data,entityId,annual?month.slice(0,4):month)
     const r=report
-    const rows=[],csv=[['Period',r.from,r.through],['Report',reports[view]]]
+    const current=['assets','recurring'].includes(view)
+    const rows=[],csv=[current?['Current register',today()]:['Period',r.from,r.through],['Report',reports[view]]]
     function grid(names,values,actions=[]) {
       csv.push(names.map(n=>n.replace(/^#/,'')),...values.map(row=>row.map(v=>typeof v==='number'?v/100:v)))
       const body = values.map((row,i)=>[...row.map(v=>typeof v==='number'?money(v):esc(v)),...(actions.length?[actions[i]]:[])])
@@ -196,6 +197,7 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,badge,table
       contents=grid(['Account','Type','#Opening','#Debit','#Credit','#Closing'],rows,[...activity(accounts),''])+
         '<p>Opening and closing balances use positive debits and negative credits. View shows the selected period’s entries.</p>'
     } else if (view==='assets') {
+      csv.push(['Code','Asset','Category','Acquired','Cost','Accumulated depreciation','Net book value','Life in months','Status','Acquisition entry','Disposal entry'])
       const assets=(data.fixedAssets ?? []).filter(scoped)
       const deps=(data.assetDepreciations ?? []).filter(scoped).reverse()
       const activeCost=sum(assets.filter(a=>a.status!=='disposed'),a=>a.cost)
@@ -203,7 +205,7 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,badge,table
       const statusBadge=s=>badge?badge(s==='active'?'Active':s==='fully_depreciated'?'Fully depreciated':'Disposed',s==='active'?'green':s==='disposed'?'orange':'blue'):s
       const assetRows=assets.map(a=>{
         const nbv=a.status==='disposed'?0:a.cost-a.accumulated
-        csv.push([a.code,a.name,a.category,a.acquiredDate,a.cost/100,a.accumulated/100,nbv/100,a.lifeMonths,a.status])
+        csv.push([a.code,a.name,a.category,a.acquiredDate,a.cost/100,a.accumulated/100,nbv/100,a.lifeMonths,a.status,a.acquireEventId,a.disposalEventId ?? ''])
         return [
           esc(a.code),
           esc(a.name)+(a.location?'<small>'+esc(a.location)+'</small>':''),
@@ -226,6 +228,7 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,badge,table
             return [d.period,esc((a?.code ?? '')+' · '+(a?.name ?? '')),money(d.amount),trace(d.eventId),d.created.slice(0,10)]
           }))}</details>`:'')
     } else if (view==='recurring') {
+      csv.push(['Template','Frequency','Next date','End date','Amount','Status','Reason'])
       const templates=(data.recurringTemplates ?? []).filter(scoped)
       const tIds=new Set(templates.map(t=>t.id))
       const runs=(data.recurringRuns ?? []).filter(r=>tIds.has(r.templateId)).reverse()
@@ -259,7 +262,7 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,badge,table
       `<section><div class="bar"><label>Report <select id="statement-view">${Object.entries(reports).map(([k,v])=>option(k,v,k===view)).join('')}</select></label>
         <label>Month <input type="month" id="period" min="0001-01" max="9998-12" value="${month}"></label>
         <label><input id="annual" type="checkbox" ${annual?'checked':''}> Full year</label></div>
-        <p>${r.from} through ${r.through} · ${locked?'Closed through '+locked:'Books open'}</p>${contents}</section>
+        <p>${current?'Current register · Month and year apply to the summary above':r.from+' through '+r.through} · ${locked?'Closed through '+locked:'Books open'}</p>${contents}</section>
       <section><div class="bar"><h2>Bookkeeping</h2></div>
         ${enabled?`<div class="actions">${action('account','Add account')}${action('opening','Opening balances')}
           ${action('journal','Journal entry')}${action('rec-save','New recurring template')}

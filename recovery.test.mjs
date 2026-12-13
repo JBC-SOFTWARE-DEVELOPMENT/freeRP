@@ -522,6 +522,28 @@ test('sales credit, holds, price rules, RMAs and pre-17 startupBackup verify and
   await verify(pre17Snap)
 })
 
+test('upgrade a pre-maintenance register, restore a service payment and reject damaged links or amounts',async t=>{
+  const {dir,open}=workspace(t)
+  const db=open('books.sqlite')
+  const entityId=post(db,{type:'entity',name:'Practice'})
+  const send=(type,fields)=>post(db,{type,entityId,postingDate:'2024-01-05',reason:'Inspection',...fields})
+  const assetId=send('assetCreate',{name:'Van',code:'FA-V',cost:150000,lifeMonths:48})
+  for (const d of [db,open('sample.sqlite')]) d.exec('DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans; PRAGMA user_version=18')
+  await verify(await startupBackup(dir))
+  init(db)
+  send('modules',{enabled:['maintenance','finance']})
+  send('account',{kind:'expense',name:'Repairs'})
+  const eventId=send('servicePlan',{assetId,intervalDays:30,due:'2024-01-12'})
+  const id=send('serviceDone',{eventId,expense:'Repairs',bank:'Cash',amount:2222,downtime:10})
+  const restored=await restore(await backup(dir),join(dir,'restored'))
+  const copy=open('books.sqlite',restored)
+  assert.deepEqual(state(copy),state(db))
+  copy.prepare('UPDATE lines SET debit=credit,credit=debit WHERE eventId=?').run(id)
+  await assert.rejects(backup(restored),/Maintenance/)
+  db.exec('DELETE FROM serviceLogs')
+  await assert.rejects(backup(dir),/Maintenance/)
+})
+
 test('fixed assets, depreciation, recurring journals and pre-18 startupBackup verify and catch tampering', async t => {
   const { dir, open } = workspace(t)
   open('sample.sqlite')
@@ -555,6 +577,7 @@ test('fixed assets, depreciation, recurring journals and pre-18 startupBackup ve
   for (const file of ['books.sqlite', 'sample.sqlite']) {
     const d = open(file, copy3)
     d.exec(`
+      DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans;
       DROP TABLE recurringRuns; DROP TABLE recurringTemplates; DROP TABLE assetDepreciations; DROP TABLE fixedAssets;
       DROP INDEX assetRole; ALTER TABLE accounts DROP COLUMN assetRole;
       PRAGMA user_version = 17;

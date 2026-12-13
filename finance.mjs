@@ -190,12 +190,18 @@ export function verifyFinance(db,version=18) {
     if (badRole) throw new Error('Fixed asset account roles must keep their system types.')
     for (const a of db.prepare('SELECT * FROM fixedAssets').all()) {
       const acq=db.prepare('SELECT * FROM events WHERE id=?').get(a.acquireEventId)
-      if (!acq || acq.entityId!==a.entityId || acq.type!=='assetCreate') throw new Error('Fixed asset acquisition entry is inconsistent.')
+      if (!acq || acq.entityId!==a.entityId || acq.type!=='assetCreate' || acq.postingDate!==a.acquiredDate ||
+        acq.amount!==a.cost) throw new Error('Fixed asset acquisition entry is inconsistent.')
       const depSum=db.prepare('SELECT coalesce(sum(amount),0) AS s FROM assetDepreciations WHERE assetId=?').get(a.id).s
       if (depSum!==a.accumulated) throw new Error('Fixed asset accumulated depreciation does not match posted schedules.')
       if (a.status==='disposed') {
         const disp=a.disposalEventId!=null && db.prepare('SELECT * FROM events WHERE id=?').get(a.disposalEventId)
-        if (!disp || disp.entityId!==a.entityId || disp.type!=='assetDispose') throw new Error('Disposed asset is missing its disposal journal entry.')
+        if (!disp || disp.entityId!==a.entityId || disp.type!=='assetDispose' || disp.postingDate!==a.disposalDate ||
+          a.disposalDate<a.acquiredDate) throw new Error('Disposed asset is missing its matching disposal journal entry.')
+        const receipt=db.prepare(`SELECT coalesce(sum(l.debit),0) AS amount FROM lines l LEFT JOIN accounts b
+          ON b.entityId=? AND b.name=l.account COLLATE BINARY WHERE l.eventId=? AND (l.account='Cash' OR b.kind='bank')`)
+          .get(a.entityId,disp.id)
+        if (receipt.amount!==a.disposalProceeds) throw new Error('Asset disposal proceeds do not match the bank entry.')
       } else if (a.disposalEventId!=null) {
         throw new Error('Active asset cannot reference a disposal entry.')
       }
@@ -267,7 +273,7 @@ export function returnedTax(source,qty,prior) {
   return portion(prior+qty)-portion(prior)
 }
 
-function kindOf(db,id,name) {
+export function kindOf(db,id,name) {
   return Object.keys(defaults).find(k=>defaults[k].includes(name)) ??
     db.prepare("SELECT kind FROM accounts WHERE entityId=? AND name=? COLLATE BINARY AND productionRole='' AND jobRole='' AND assetRole=''").get(id,name)?.kind
 }
@@ -278,10 +284,10 @@ function ensureAssetAccounts(db,entityId,created) {
   const add=db.prepare("INSERT INTO accounts(entityId,name,kind,created,productionRole,jobRole,assetRole) VALUES(?,?,?,?,'','',?)")
   for (const [role,spec] of Object.entries(assetRoles)) {
     if (existing.has(role)) continue
-    const conflict=byName.get(entityId,spec.label)
-    check(!conflict,`Remove or rename the manual account "${spec.label}" before using Fixed assets.`)
-    add.run(entityId,spec.label,spec.kind,created,role)
-    existing.set(role,spec.label)
+    let name=spec.label
+    for (let n=2;byName.get(entityId,name);n++) name=spec.label+' '+n
+    add.run(entityId,name,spec.kind,created,role)
+    existing.set(role,name)
   }
   return Object.fromEntries(existing)
 }
@@ -421,6 +427,9 @@ export function finance(db,cmd,journal) {
     check(asset.status!=='disposed','This asset has already been disposed.')
     const disposalDate=day(cmd.disposalDate ?? cmd.postingDate ?? created.slice(0,10))
     check(disposalDate>=asset.acquiredDate,'Disposal date must be on or after the acquisition date.')
+    check(!db.prepare(`SELECT 1 FROM servicePlans p JOIN events e ON e.id=p.id OR e.sourceId=p.id
+      WHERE p.assetId=? AND e.postingDate>? LIMIT 1`).get(assetId,disposalDate),
+      'This asset has a later maintenance record. Check the disposal date.')
     for (const d of db.prepare('SELECT period FROM assetDepreciations WHERE assetId=?').iterate(assetId)) {
       check(periodEnd(d.period)<=disposalDate,'A depreciation run is dated after this disposal date.')
     }
@@ -438,7 +447,7 @@ export function finance(db,cmd,journal) {
     if (diff<0) entries.push([accts.disposal,-diff,0])
     if (diff>0) entries.push([accts.disposal,0,diff])
     const disposalEventId=journal(db,{entityId,type:'assetDispose',reason:`Dispose ${asset.code}: ${reason}`,itemId:null,orderId:null,billId:null,
-      qty:0,amount:Math.max(asset.cost,proceeds),party:'',lot:'',project:text(cmd.project ?? '','project',false),
+      qty:0,amount:Math.max(asset.cost,asset.accumulated+proceeds),party:'',lot:'',project:text(cmd.project ?? '','project',false),
       department:asset.department,person:text(cmd.person ?? '','person',false)},entries,created,disposalDate)
     db.prepare("UPDATE fixedAssets SET status='disposed',disposalDate=?,disposalProceeds=?,disposalEventId=? WHERE id=?")
       .run(disposalDate,proceeds,disposalEventId,assetId)

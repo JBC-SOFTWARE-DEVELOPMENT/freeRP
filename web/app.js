@@ -1,4 +1,5 @@
 import { teamDesk } from './team.js'
+import { maintenanceDesk, serviceLabels } from './maintenance.js'
 import { lists } from './lists.js'
 import { sourcing } from './sourcing.js'
 import { bindUnits, conversion, entered, unitOptions } from './units.js'
@@ -16,12 +17,13 @@ const $ = selector => document.querySelector(selector)
 const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
 const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', manufacturing: 'Manufacturing', jobs: 'Jobs', contacts:'Contacts',
-  team:'Team', statements:'Statements', warehouse:'Warehouse', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
+  team:'Team', statements:'Statements', warehouse:'Warehouse', maintenance:'Maintenance', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
 const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...productionLabels, ...procurementLabels, ...jobLabels, ...warehouseLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
-  requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
+  ...serviceLabels,requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
 const paths = {
+  maintenance:'M4 4H20V21H4Z M9 2V6 M15 2V6 M4 9H20 M8 15L11 18L16 12',
   team:'M9 11a4 4 0 1 1 0-8 4 4 0 1 1 0 8 M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2 M16 4a4 4 0 0 1 0 7 M18 14a5 5 0 0 1 4 5v2',
   statements:'M3 21H21 M3 8L12 3L21 8H3 M5 11V18 M12 11V18 M19 11V18',
   warehouse:'M2 21V8L12 3L22 8V21H2 M6 21V11H18V21 M6 16H18 M12 16V21',
@@ -67,7 +69,8 @@ const order = id => orders.find(o => o.id === id)
 const company = id => data.entities.find(c => c.id === id)?.name
 const endpoint = () => '/api/v1/' + mode
 const headers = { 'X-freeRP': '1' }
-const modules = { purchasing:'Purchasing and supplier bills', sales:'Sales', manufacturing:'Manufacturing and work orders', jobs:'Jobs', warehouse:'Warehouse transfers and counts', finance:'Bookkeeping and period close' }
+const modules = { purchasing:'Purchasing and supplier bills', sales:'Sales', manufacturing:'Manufacturing and work orders', maintenance:'Equipment maintenance', jobs:'Jobs', warehouse:'Warehouse transfers and counts', finance:'Bookkeeping and period close' }
+let showService
 let enabled
 const available = key => !Object.hasOwn(modules,key) || enabled.includes(key)
 
@@ -125,22 +128,27 @@ function render() {
   directory = [...people.values()].sort((a,b) => a.name.localeCompare(b.name))
   lineNumbers = new Map(data.purchaseOrders.filter(scoped).flatMap(p =>
     p.lines.map((id,n) => [id,'PO-M' + String(p.id).padStart(4,'0') + ' / ' + (n+1)])))
-  enabled = data.moduleChanges.findLast(scoped)?.enabled ?? Object.keys(modules).filter(k => k !== 'manufacturing')
-  if (!available(page === 'bills' ? 'purchasing' : page)) {
+  enabled = data.moduleChanges.findLast(scoped)?.enabled ?? Object.keys(modules).filter(k => !['manufacturing','maintenance'].includes(k))
+  const plans=data.servicePlans.filter(scoped)
+  const today=new Date().toISOString().slice(0,10)
+  const due=plans.filter(p=>p.due && p.due<=today).length
+  const visible=key=>available(key==='bills'?'purchasing':key) || (key==='maintenance' && plans.length)
+  if (!visible(page)) {
     page = 'inventory'
     history.replaceState(null,'','#inventory')
   }
   const open = orders.filter(o => o.open).length
   const openWork = events.filter(e => e.type === 'workOrder' && ['Planned','In progress'].includes(workSummary(events.filter(c => c.sourceId === e.id)).status)).length
   const pending = data.tasks?.filter(t=>!t.outcome && t.entityId===entityId && t.assignee===actor.id).length
-  const nav = key => !available(key === 'bills' ? 'purchasing' : key) ? '' : `<a href="#${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key)}${pages[key]}
+  const nav = key => !visible(key) ? '' : `<a href="#${key}" ${page === key ? 'aria-current="page"' : ''}>${icon(key)}${pages[key]}
+    ${key==='maintenance' && available(key) && due?'<span>'+due+'</span>':''}
     ${key==='team' && pending ? '<span>'+pending+'</span>' : key === 'purchasing' && open ? '<span>' + open + '</span>' : key === 'manufacturing' && openWork ? '<span>' + openWork + '</span>' : ''}</a>`
   $('aside').innerHTML = `<div class="brand">${icon('logo')}freeRP</div>
     <div class="company">${icon('company')}<select aria-label="Company" id="company">
     ${data.entities.map(c => option(c.id,c.name,c.id === entityId)).join('')}
     ${option('new','+ New company')}${option('switch',mode === 'sample' ? 'Open my books' : 'Try sample data')}
     </select>${icon('down')}</div>
-    <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','manufacturing','jobs','contacts'].map(nav).join('')}
+    <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','manufacturing','maintenance','jobs','contacts'].map(nav).join('')}
     <h2>Finance</h2>${['bills','ledger','reports','statements'].map(nav).join('')}
     ${team?nav('team'):''}</nav>
     <footer>${entityId ? btn('setup',icon('company') + 'Company setup') : ''}
@@ -162,6 +170,8 @@ function render() {
     return
   }
   if (page === 'inventory') inventory()
+  else if (page==='maintenance') showService=maintenanceDesk({data,entityId,events,plans,enabled:available('maintenance'),today,
+    btn,esc,option,dialog,input,number,select,stats,sum,money,badge,list:pagesOf.render,saveCsv:rows=>{csv=rows}})
   else if (page==='team') $('#body').innerHTML=team.admin()
   else if (page === 'warehouse') {
     storing = warehouseDesk({data,entityId,items,bins,binName,binOptions,btn,badge,stats,number,input,select,sum,esc,money,table,list:pagesOf.render,dialog,option,search,match,sub,saveCsv:rows=>{csv=rows},pagesRender:pagesOf.render})
@@ -474,6 +484,9 @@ function trace(id) {
   const b = bills.find(b => b.id === e.billId)
   const entries = data.lines.filter(l => l.eventId === id)
   const categories=data.cashClasses.filter(c=>c.eventId===(e.type==='reverse'?e.sourceId:id))
+  const plan=data.servicePlans.find(p=>p.id===(e.type==='servicePlan'?e.id:e.sourceId))
+  const equipment=plan && data.fixedAssets.find(a=>a.id===plan.assetId)
+  const service=data.serviceLogs.find(l=>l.eventId===id)
   const refs = [e.qty && e.type!=='pay' && units(e.qty),o && po(o.id),b?.ref,e.party,
     e.lot && 'Lot ' + e.lot, e.project, e.department, e.person]
   const stock = i ? sum(events.filter(r => r.itemId === i.id && r.id < id), r => r.movement) : 0
@@ -487,6 +500,7 @@ function trace(id) {
   else if (e.type === 'order' && o.open) actions = btn('cancel','Cancel open units',id)
   else if (e.type === 'bill' && b.balance<b.cost*b.qty) note = 'Reverse the linked payment before reversing this bill.'
   else if (['bill','pay','issue','journal','opening'].includes(e.type)) actions = btn('reverse','Reverse entry',id)
+  else if (service && plan?.lastId===id) actions=btn('reverse','Reverse entry',id)
   else if (['sale','receive'].includes(e.type)) {
     const max = returnLimit(e)
     if (max) actions = btn('return',e.type === 'sale' ? 'Customer return' : 'Return to supplier',id)
@@ -512,6 +526,8 @@ function trace(id) {
       ${e.requestId?btn('team-review','Approval #'+e.requestId,e.requestId):''}
       ${request?btn('src-view','REQ-'+request.id,request.id):''}</p>
     ${e.reason ? '<p><b>Reason</b> ' + esc(e.reason) + '</p>' : ''}
+    ${equipment?'<p>'+esc(equipment.name)+' · '+btn('trace','Acquisition '+equipment.acquireEventId,equipment.acquireEventId)+'</p>':''}
+    ${service?'<p>Due '+service.due+' · '+service.downtime+' minutes down · Paid '+money(e.amount)+'</p>':''}
     ${workSched?.revisions.length ? '<h3>Schedule history</h3>' + table(['Recorded','Station','Start','Due','#Planned min','Signed in as','Reason'],
       workSched.revisions.map(p => [new Date(p.created).toLocaleString(), esc(data.workStations?.find(s => s.id === p.stationId)?.name ?? 'Unassigned'),
         esc(p.plannedStart), esc(p.due), p.plannedMinutes, esc(p.operator || 'Unverified'), esc(p.reason)])) : ''}
@@ -815,7 +831,7 @@ modal.onsubmit = async event => {
   else for (const [key,value] of fields) {
     if (['cost','price','freight','amount','taxRate','ending'].includes(key)) command[key] = Math.round(Number(value)*100)
     else if (key==='shipmentIds') command.shipmentIds=fields.getAll(key).map(Number)
-    else if (['binId','toBinId','statementId','assignee','taskId'].includes(key)) command[key] = Number(value)
+    else if (['binId','toBinId','statementId','assignee','taskId','assetId','intervalDays','downtime'].includes(key)) command[key] = Number(value)
     else if (key === 'serialized') command.serialized = value === 'yes'
     else if (['qty','min','target','pack','leadDays','terms','itemId','orderId','billId','eventId'].includes(key)) command[key] = Number(value)
     else command[key] = value
@@ -948,6 +964,7 @@ document.onclick = event => {
   else if (action === 'setup') setupCompany()
   else if (action === 'import') importCatalog({dialog,items,esc,table,btn})
   else if (action.startsWith('fin-')) books.open(action.slice(4),id)
+  else if (Object.hasOwn(serviceLabels,action)) showService(action,id)
   else if (action === 'receipt') receipt(id)
   else if (action === 'print-sale') window.print()
   else if (Object.hasOwn(salesLabels,action) || action==='paper' || action.startsWith('sales-')) selling.action(action,id)

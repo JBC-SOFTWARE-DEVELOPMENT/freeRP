@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.20.0 · Local team preview · [MIT license](LICENSE)**
+**0.21.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -162,13 +162,25 @@ You can cancel a planned, in-progress or completed work order as long as its fin
 4. Click **Job sheet** for a printable summary of budget vs. actual cost, gross margin, tasks, charges, issued parts, invoices and status log.
 5. Use **Bill job** on active or completed jobs to invoice unbilled T&M lines or fixed-price milestones into **Job receivables** and **Job revenue** (with optional **Sales tax payable** and Net due date), then record partial or full collections under **Job invoices & collections**. Closing a job enforces completed tasks, collected invoices and open posting periods.
 
+## Schedule equipment maintenance
+
+Use **Maintenance** for equipment your company owns. Use **Jobs** for work you bill to customers. Maintenance starts off. Only the owner can schedule and log visits.
+
+1. Open **Company setup**, tick **Equipment maintenance** and save. Use a practice company with bookkeeping on. In **Statements**, add an expense account named Machine service. Under **Fixed assets**, add a shop press acquired January 1, 2024 for $1,000 with Cash as the funding account.
+2. Choose **Maintenance → Schedule service**. Select the press and enter Check alignment. Set the plan date to January 5, 2024, first due date to February 1 and repeat interval to 30 days. Enter zero days for a one-time repair. A provider tag is a label. The signed-in owner is recorded separately.
+3. Choose **Log visit**. Enter January 30, 2024 as the actual service date, describe the work and record 45 minutes of downtime. The next check falls on February 29. Due counts use the UTC date when the page loads. Reminders stay in the app.
+4. Enter $65.25 paid from Cash against Machine service. The visit and payment post together. Check the operating payment in **Statements → Cash flow**. The original asset cost stays $1,000. Enter zero if you recorded the expense elsewhere. No money is sent.
+5. Open the visit's **Entry** to see the posting and asset purchase. To correct a visit, reverse the latest one with a reason in an open period. The schedule returns to the previous due date. **Stop** ends reminders for one plan. Disposing of the equipment ends all its reminders. A fully depreciated asset still in use can keep a schedule.
+
+**Export CSV** includes plans and visits. Turning the workflow off keeps existing history, export and corrections available. New visits and plans require reactivation. No automatic dispatch, inventory issues or external notifications are included.
+
 ## Correct a mistake
 
 Open an item's activity or select the entry number in a table. Cancel remaining units on an order, reverse a mistaken posting, or record a partial customer or supplier return. Review the amount, enter a reason and confirm. Open the original entry again to see the linked correction. A reversal retains all original records. No external payment or refund takes place.
 
 For a partially or fully paid supplier invoice reverse all payments first, then the bill. A receipt reversal reopens units for delivery. A supplier return closes those units. Both require enough unbilled quantity on the order and enough stock in the original bin and lot. FIFO also requires the original receipt layer. A reversal undoes recorded freight and requires the original cost. A return leaves freight paid and posts cost differences to variance. If part has already been returned, use a return for any remainder.
 
-Open **Company setup** to choose purchasing, warehouse controls, sales, manufacturing, jobs and bookkeeping. Turning a workflow off blocks new work and keeps history, reports and corrections. Re-enable it to finish outstanding orders.
+Open **Company setup** to choose purchasing, warehouse controls, sales, manufacturing, maintenance, jobs and bookkeeping. Turning a workflow off blocks new work and keeps history, reports and corrections. Re-enable it to finish outstanding orders.
 
 ## Try a purchase with staff
 
@@ -232,6 +244,9 @@ GET `/api/v1/books` for the current user's workspace. Only the owner can use `/a
 | reverse | entityId, eventId, reason |
 | return | entityId, eventId, qty, reason |
 | account | entityId, name, kind (bank, asset, liability, equity, income or expense) |
+| servicePlan | entityId, assetId, reason (task), due, intervalDays (0 for once, up to 3650), optional postingDate and person. Returns the plan entry ID |
+| serviceDone | entityId, eventId of plan, reason, postingDate, optional person, downtime in minutes and amount in cents. Positive amounts require expense and bank account names |
+| serviceStop | entityId, eventId of plan, reason and optional postingDate. Use reverse with the latest visit entry ID for a visit correction |
 | opening or journal | entityId, reason, lines (each with account and debit or credit in cents). A manual cash journal can include cashClass of operating, investing, financing or review |
 | classifyCash | entityId, eventId of an open manual cash journal, cashClass and reason. Owner only with bookkeeping enabled |
 | reconcile | entityId, account, through, ending in cents, eventIds, reason |
