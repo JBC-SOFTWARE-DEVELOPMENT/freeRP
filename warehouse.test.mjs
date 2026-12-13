@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { init, post, state } from './ledger.mjs'
+import { statements } from './web/statements.js'
 
 function setup(t, costing, serialized=false) {
   const db = new DatabaseSync(':memory:')
@@ -115,6 +116,8 @@ test('standard cost leaves freight in variance, reverses the whole posting and r
   reject({type:'count',itemId,qty:1})
   send({type:'reverse',eventId:receipt})
   expect(0,0)
+  assert.deepEqual(statements(read(),1,read().events.at(-1).postingDate.slice(0,4)).flows[0],
+    {key:'operating',inflow:42,outflow:42,net:0})
   assert.equal(read().lines.filter(l=>l.account==='Cash').reduce((sum,l)=>sum+l.debit-l.credit,0),0)
 })
 

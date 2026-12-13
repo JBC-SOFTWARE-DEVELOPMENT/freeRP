@@ -1,3 +1,12 @@
+export const cashLabels = {operating:'Operating',investing:'Investing',financing:'Financing',review:'Needs review'}
+
+export function journalShape(lines,isBank) {
+  const bank=lines.filter(isBank)
+  if (!bank.length) return 'none'
+  if (bank.length===lines.length) return 'transfer'
+  return bank.some(l=>l.debit) && bank.some(l=>l.credit) ? 'mixed' : 'simple'
+}
+
 export function periodDates(period) {
   const year = period.slice(0,4)
   const from = period.length===4 ? year+'-01-01' : period+'-01'
@@ -19,7 +28,8 @@ export function statements(data,entityId,period) {
   for (const b of plans.values()) accounts.get(b.account).budget+=b.amount
   const bills = new Map(data.bills.filter(scoped).map(b=>[b.id,b]))
   const invoices = new Map(data.sales.filter(s=>scoped(s) && s.type==='invoice').map(i=>[i.id,i]))
-  const balances = new Map(), cash = []
+  const balances = new Map(), cash = [], journals = new Map()
+  const categories = new Map(data.cashClasses.map(c=>[c.eventId,c.activity]))
   for (const line of data.lines) {
     const e = events.get(line.eventId)
     if (!e) continue
@@ -33,6 +43,10 @@ export function statements(data,entityId,period) {
       a.credit+=line.credit
       a.net+=delta
       a.entries.push({event:e,delta})
+      if (e.type==='journal' || (e.type==='reverse' && events.get(e.sourceId)?.type==='journal')) {
+        if (!journals.has(e.id)) journals.set(e.id,[])
+        journals.get(e.id).push(line)
+      }
       if (a.kind==='bank') cash.push({event:e,account:a.name,delta})
     }
     const payable = a.name==='Accounts payable'
@@ -44,6 +58,30 @@ export function statements(data,entityId,period) {
     const key = (payable?'Bill ':'Invoice ')+number
     if (!balances.has(key)) balances.set(key,{key,ref:doc.ref ?? '#'+number,party:e.party,due:doc.due,payable,entry:e.id,balance:0})
     balances.get(key).balance += payable ? -delta : delta
+  }
+  const flows=Object.keys(cashLabels).map(key=>({key,inflow:0,outflow:0,net:0}))
+  let openingEntries=0
+  for (const row of cash) {
+    const {event:e,delta}=row
+    const source=['reverse','return','undoCash'].includes(e.type)?events.get(e.sourceId):e
+    if (source.type==='opening') {
+      row.activity='opening'
+      openingEntries+=delta
+      continue
+    }
+    if (source.type==='journal') {
+      const shape=journalShape(journals.get(e.id),l=>accounts.get(l.account).kind==='bank')
+      if (shape==='transfer') {
+        row.activity='transfer'
+        continue
+      }
+      if (shape==='simple') row.journalId=source.id
+      row.activity=categories.get(row.journalId) ?? 'review'
+    } else row.activity=['sale','collect','refund','receive','pay'].includes(source.type)?'operating':'review'
+    const flow=flows.find(f=>f.key===row.activity)
+    if (delta>0) flow.inflow+=delta
+    else flow.outflow-=delta
+    flow.net+=delta
   }
   const trial = [...accounts.values()]
   const byKind = (kind,key)=>trial.reduce((n,a)=>a.kind===kind?n+a[key]:n,0)
@@ -62,7 +100,7 @@ export function statements(data,entityId,period) {
     buckets[bucket][d.payable?'payable':'receivable']+=d.balance
     if (days>=-30) forecast+=d.payable?-d.balance:d.balance
   }
-  return {from,through,trial,open,buckets,cash,forecast,ending,beginning:byKind('bank','opening'),
+  return {from,through,trial,open,buckets,cash,flows,openingEntries,forecast,ending,beginning:byKind('bank','opening'),
     assets,liabilities,equity,retained:profit('prior'),yearProfit:profit('balance')-profit('prior'),
     revenue:-byKind('income','net') || 0,expenses:byKind('expense','net'),profit:profit('net'),
     planned:byKind('income','budget')-byKind('expense','budget')}

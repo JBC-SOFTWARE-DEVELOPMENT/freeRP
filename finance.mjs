@@ -1,6 +1,7 @@
 import { check, text, integer } from './validation.mjs'
+import { journalShape, cashLabels } from './web/statements.js'
 
-export const financeTypes = ['account','journal','opening','budget','close','reopen','reconcile','undoReconcile']
+export const financeTypes = ['account','journal','classifyCash','opening','budget','close','reopen','reconcile','undoReconcile']
 
 const defaults = {
   bank:['Cash'],
@@ -61,13 +62,26 @@ export function financeState(db) {
     accounts:[...Object.entries(defaults).flatMap(([kind,names])=>names.map(name=>({name,kind,controlled:protectedAccounts.has(name)}))),
       ...db.prepare('SELECT * FROM accounts ORDER BY id').all()],
     periods:db.prepare('SELECT * FROM periods ORDER BY id').all(),
+    cashClasses:db.prepare('SELECT * FROM cashClasses ORDER BY id').all(),
     budgets:db.prepare('SELECT * FROM budgets ORDER BY id').all(),
     statements:db.prepare('SELECT * FROM statements ORDER BY id').all(),
     cleared:db.prepare('SELECT * FROM cleared ORDER BY statementId,eventId').all()
   }
 }
 
-export function verifyFinance(db) {
+function cashJournal(db,eventId) {
+  const lines=db.prepare(`SELECT l.*,l.account='Cash' OR a.kind='bank' AS bank FROM lines l
+    JOIN events e ON e.id=l.eventId LEFT JOIN accounts a ON a.entityId=e.entityId AND a.name=l.account COLLATE BINARY
+    WHERE l.eventId=?`).all(eventId)
+  return journalShape(lines,l=>l.bank)==='simple'
+}
+
+export function verifyFinance(db,version=11) {
+  if (version>=11) {
+    for (const e of db.prepare(`SELECT DISTINCT e.id,e.type FROM cashClasses c JOIN events e ON e.id=c.eventId`).iterate()) {
+      if (e.type!=='journal' || !cashJournal(db,e.id)) throw new Error('Cash flow category does not match a manual cash journal.')
+    }
+  }
   const invalidPosting = db.prepare(`SELECT e.id FROM events e WHERE e.postingDate>substr(e.created,1,10)
     OR (e.type IN ('opening','journal') AND NOT EXISTS(SELECT 1 FROM lines l WHERE l.eventId=e.id))
     OR NOT EXISTS(SELECT 1 FROM entities b WHERE b.id=e.entityId) LIMIT 1`).get()
@@ -178,6 +192,22 @@ export function finance(db,cmd,journal) {
   }
   if (type==='reconcile' || type==='undoReconcile') return reconcile(db,cmd,created)
   const reason = text(cmd.reason,'reason')
+  function classify(eventId) {
+    const activity=cmd.cashClass
+    check(typeof activity==='string' && Object.hasOwn(cashLabels,activity),'Choose a cash flow category.')
+    check(cashJournal(db,eventId),'Choose a journal with a cash receipt or payment. Record transfers separately.')
+    const previous=db.prepare('SELECT activity FROM cashClasses WHERE eventId=? ORDER BY id DESC LIMIT 1').get(eventId)
+    check((previous?.activity ?? 'review')!==activity,'Choose a different cash flow category.')
+    return db.prepare('INSERT INTO cashClasses(eventId,activity,reason,created) VALUES(?,?,?,?)')
+      .run(eventId,activity,reason,created).lastInsertRowid
+  }
+  if (type==='classifyCash') {
+    const source=db.prepare("SELECT id,postingDate FROM events WHERE entityId=? AND id=? AND type='journal'")
+      .get(entityId,integer(cmd.eventId,'journal entry'))
+    check(source,'Choose a manual journal in this company.')
+    check(source.postingDate>lock(db,entityId),'This period is closed. Reopen it before changing a cash flow category.')
+    return classify(source.id)
+  }
   if (type==='close' || type==='reopen') {
     const previous = lock(db,entityId)
     const through = type==='close' ? day(cmd.through) : ''
@@ -204,7 +234,9 @@ export function finance(db,cmd,journal) {
     amount += d
     return [name,d,c]
   })
-  return journal(db,{entityId,type,reason,itemId:null,orderId:null,billId:null,qty:0,amount,party:'',lot:'',
+  const eventId=journal(db,{entityId,type,reason,itemId:null,orderId:null,billId:null,qty:0,amount,party:'',lot:'',
     project:text(cmd.project ?? '','project',false),department:text(cmd.department ?? '','department',false),
     person:text(cmd.person ?? '','person',false)},entries,created)
+  if (cmd.cashClass!==undefined && cmd.cashClass!=='review') classify(eventId)
+  return eventId
 }

@@ -1,5 +1,15 @@
 # Local preview releases
 
+## 0.13.0 · Explain the change in cash
+
+[Cash flow](../README.md#explain-the-change-in-cash) now shows money in, money out and the change by activity. The report uses the posted cash and bank lines. A reversal contributes the opposite movement on its own date. Opening entries and transfers are shown separately. The owner can categorize a manual journal with a reason while its period is open. The entry shows the signed history. Older entries without a verified operator stay unverified.
+
+REA reviewed the public [NetSuite cash flow guide](https://docs.oracle.com/en/cloud/saas/netsuite-quickstart/help/article_2124710478.html), evidence `ev_6e91efae9dca66a130fe309a50425652ec532468f132c10d8740843c258db781`. The guide describes period selection, beginning cash, activity groups and links to supporting detail. [ERPNext reporting documentation](https://docs.frappe.io/erpnext/accounting-reports) also describes the three groups. These observations cover published documentation only. The [IAS 7 overview](https://www.ifrs.org/issued-standards/list-of-standards/ias-7-statement-of-cash-flows.html/) describes a direct method using gross receipts and payments. freeRP independently uses that approach for a management view of USD cash and bank accounts. It makes no claim of statutory compliance or coverage of cash equivalents.
+
+Back up both databases before updating. Schema 11 adds cash flow history. Existing manual cash journals start in review unless they are pure transfers. Journals combining a transfer with another purpose stay in review. Keep each purpose separate. A category change applies to the whole journal and its reversal. Reopening removes the company lock, so check the [recovery guide](recovery.md) before changing a closed period.
+
+Checks used fictional companies. Upgrading restored copies preserved previous records, including a 5,000-event sample with 13,100 journal lines. Chromium covered keyboard selection, mobile width, CSV, category history, close, recovery and the [practice month](pilot.md). Local tests include paid freight, refunds, tax, cross-company isolation, unsigned input, retries and damaged category links.
+
 ## 0.12.0 · Faster lists and keyboard access
 
 See the [capacity checks](capacity.md) for the 5,000-event exercise and repeatable steps. The owner reads the same records with fewer repeated stock calculations. Long lists have independent page controls. Search and CSV exports include matches beyond the visible page. Staff can find records within their existing permissions. Keyboard focus follows the mobile menu, inventory filters, page controls and statement selectors. Wide tables support horizontal keyboard scrolling.

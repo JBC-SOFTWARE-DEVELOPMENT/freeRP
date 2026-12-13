@@ -67,6 +67,26 @@ async function server(t) {
 
 const item={type:'item',name:'Coupling',sku:'C1',qty:1,min:2,target:5,pack:1,cost:500,price:800,supplier:'Depot'}
 
+test('owner cash labels keep signed reasons, respect module settings and never post another entry',async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const clerk=await staff('cashier','seller')
+  const {id:eventId}=await admin.send({type:'journal',entityId,operator:'Fake',cashClass:'operating',reason:'Deposit',
+    lines:[{account:'Cash',debit:500},{account:'Opening equity',credit:500}]})
+  const change={type:'classifyCash',entityId,eventId,cashClass:'financing',reason:'Owner contribution',operator:'Fake'}
+  await clerk.send(change,403)
+  const {etag,result}=await admin.call('books'),key=randomUUID()
+  const saved=await admin.send(change,201,etag,key)
+  assert.deepEqual(await admin.send(change,201,etag,key),saved)
+  await admin.send({type:'modules',entityId,enabled:[]})
+  await admin.send({...change,cashClass:'review'},400)
+  const after=await admin.read()
+  assert.deepEqual(after.cashClasses.map(c=>[c.eventId,c.operator,c.activity,c.reason]),[
+    [eventId,'admin','operating','Deposit'],[eventId,'admin','financing','Owner contribution']])
+  assert.deepEqual(after.events,result.events)
+  assert.deepEqual(after.lines,result.lines)
+  assert.equal((await clerk.read()).cashClasses,undefined)
+})
+
 test('cashier search keeps the original stock index when several rows share a SKU',()=>{
   const stock=['A','B','C'].map(serial=>({sku:'C1',name:'Part',available:1,binId:1,price:20,serial:'SN-'+serial}))
   const data={stock,bins:[{id:1,name:'Shelf',warehouse:'Main'}],tasks:[],assignments:[]}

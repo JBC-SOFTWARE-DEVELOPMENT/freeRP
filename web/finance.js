@@ -1,6 +1,7 @@
-import { statements } from './statements.js'
+import { statements, journalShape, cashLabels } from './statements.js'
 
 export const financeLabels = {account:'Account',opening:'Opening balance',journal:'Journal entry',budget:'Budget',
+  classifyCash:'Cash flow category',
   reconcile:'Bank reconciliation',undoReconcile:'Reconciliation correction',closePeriod:'Period close',reopen:'Reopening'}
 const kinds = {bank:'Cash or bank',asset:'Asset',liability:'Liability',equity:'Equity',income:'Income',expense:'Expense'}
 const reports = {profit:'Profit and loss',position:'Balance sheet',cash:'Cash flow',aging:'Who owes what',trial:'Trial balance',tax:'Sales tax',bank:'Bank statements'}
@@ -13,6 +14,7 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,table,list,
   const scoped = r=>r.entityId===entityId
   const history = data.periods.filter(scoped).reverse()
   const locked = history[0]?.through
+  const entries = new Map(events.map(e=>[e.id,e]))
   const bank = data.statements.filter(scoped).reverse()
   const active = bank.filter(r=>!r.undoId && !bank.some(s=>s.undoId===r.id))
   const trace = id=>btn('trace','Entry '+id,id,'entry')
@@ -49,11 +51,32 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,table,list,
         ['Difference','',r.assets-r.liabilities-r.equity])
       contents=grid(['Account','Type','#Closing balance'],rows)
     } else if (view==='cash') {
-      contents=grid(['Date','Account','Transaction','#Change'],r.cash.map(({account,event:e,delta})=>
-        [e.postingDate,account,labels[e.type]+' · '+(e.party || e.reason),delta]),r.cash.map(row=>trace(row.event.id)))+
-        grid(['Cash and bank accounts','#Amount'],[totals('Opening',r.beginning),totals('Change',r.ending-r.beginning),
+      const names={...cashLabels,opening:'Opening balance',transfer:'Internal transfer'}
+      const needsReview=r.cash.some(c=>c.activity==='review')
+      const change=sum(r.flows,f=>f.net)
+      function controls({event,journalId,activity}) {
+        let links=trace(event.id)
+        if (journalId && enabled && (!locked || entries.get(journalId).postingDate>locked)) {
+          links+=btn('fin-classifyCash',activity==='review'?'Categorize':'Change category',journalId,'','Journal entry '+journalId)
+        }
+        return links
+      }
+      contents='<h3>Where cash came from and where it went</h3>'+
+        (needsReview?'<p role="status">Some entries need review. Their amounts are included in the change. Categorize open journals below. Entries with cash moving both ways need separate review.</p>':'')+
+        grid(['Activity','#Money in','#Money out','#Net change'],r.flows.filter(f=>f.key!=='review'||needsReview)
+          .map(f=>[names[f.key],f.inflow,f.outflow,f.net]))+
+        '<p>Opening entries and transfers between your own accounts are separate from business activity.</p>'+
+        grid(['Cash and bank accounts','#Amount'],[totals('Opening',r.beginning),totals('Opening entries',r.openingEntries),totals('Change',change),
           totals('Closing',r.ending),totals('Estimated balance in 30 days',r.forecast)])+
-        '<p>The estimate applies all open invoices, credits and bills due by 30 days after this period, including overdue amounts. It assumes settlement in full and excludes new business.</p>'
+        '<p>The estimate applies all open invoices, credits and bills due by 30 days after this period, including overdue amounts. It assumes settlement in full and excludes new business.</p>'+
+        '<h3>Cash and bank entries</h3>'
+      csv.push(['Date','Entry','Linked entry','Account','Category','Transaction','Change'])
+      contents+=list('Cash flow entries',['Entry','Category','#Change','Account','Date','Transaction'],r.cash.map(row=>{
+        const {account,event:e,activity,delta}=row
+        const description=[labels[e.type],e.party || e.reason].filter(Boolean).join(' · ')
+        csv.push([e.postingDate,e.id,e.sourceId ?? '',account,names[activity],description,delta/100])
+        return [controls(row),names[activity],money(delta),esc(account),e.postingDate,esc(description)]
+      }),'No cash entries for this period.')
     } else if (view==='aging') {
       contents=grid(['Days overdue','#Customers owe','#We owe suppliers'],r.buckets.map(b=>[b.label,b.receivable,b.payable]))+
         '<h3>Open invoices and bills</h3>'+grid(['Record','Reference','Name','Due','Days overdue','#Balance'],
@@ -117,17 +140,28 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,table,list,
     }
     let title=financeLabels[type],fields='',hint='',button='Save'
     const reason=input('reason','Reason or reference')
+    const category=current=>select('cashClass','What was the money for?',[
+      ['review','Needs review'],['operating','Operating · day-to-day business'],
+      ['investing','Investing · long-term assets'],['financing','Financing · loans or owner funding']
+    ].map(([key,label])=>option(key,label,key===current)).join(''))
     const date=`<label>Posting date<input type="date" required name="postingDate" value="${today()}" max="${today()}"></label>`
     const through=`<label>Through<input type="date" name="through" required max="${today()}" value="${report.through>today()?today():report.through}"></label>`
     const line=()=>`<div class="journal-row">${select('account','Account',options(a=>!a.controlled && (type!=='opening'||!['income','expense'].includes(a.kind))))}
       ${number('debit','Debit ($)',0,0,0.01)}${number('credit','Credit ($)',0,0,0.01)}</div>`
     if (type==='account') {
       fields=input('name','Account name')+select('kind','Type',Object.entries(kinds).map(([k,v])=>option(k,v)).join(''))
+    } else if (type==='classifyCash') {
+      const source=entries.get(id)
+      const current=data.cashClasses.findLast(c=>c.eventId===id)?.activity ?? 'review'
+      hint='Entry '+id+' · '+source.postingDate+' · '+source.reason+'. This updates the report for the original and any reversal. The journal amounts stay the same.'
+      fields=`<input type="hidden" name="eventId" value="${id}">`+category(current)+reason
+      button='Save category'
     } else if (type==='opening' || type==='journal') {
       hint=type==='opening'?'For example, debit Cash and credit Opening equity. Enter inventory on the item itself.':
         'For example, debit Rent and credit Cash for rent paid. Stock and invoice accounts use their original documents.'
       fields=`<div class="fields">${date}${reason}${input('department','Department (optional)','',false)}${input('project','Project (optional)','',false)}</div>
         <div id="journal-lines">${line()}${line()}</div><button type="button" id="add-line">Add line</button>`
+      if (type==='journal') fields+='<div id="category">'+category('review')+'<small>Use a separate entry for each purpose.</small></div>'
       button='Post entry'
     } else if (type==='budget') {
       fields=`<label>Month<input type="month" required name="month" value="${month}"></label>`+
@@ -163,6 +197,12 @@ export function financeDesk({data,entityId,events,labels,enabled,btn,table,list,
         const rows=journalLines(form)
         const debit=sum(rows,l=>l.debit),credit=sum(rows,l=>l.credit)
         $('#preview').textContent='Debits '+money(debit)+' · Credits '+money(credit)+' · Difference '+money(debit-credit)
+        if (type==='journal') {
+          const shape=journalShape(rows,l=>accounts.some(a=>a.name===l.account && a.kind==='bank'))
+          $('#category').hidden=f.cashClass.disabled=shape!=='simple'
+          if (shape!=='simple') f.cashClass.value='review'
+          if (shape==='mixed') $('#preview').textContent+=' · Record transfers separately or this entry will need review.'
+        }
       }
       form.oninput()
     }

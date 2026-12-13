@@ -48,7 +48,7 @@ node recovery.mjs verify "$snapshot"
 node recovery.mjs restore "$snapshot" "$copy"
 ```
 
-Proceed only after both commands succeed. The verification checks SHA-256 file hashes, SQLite integrity, required tables, foreign keys and balanced journal entries. Depending on the schema version, verification also checks inventory valuation, reservations, customer balances, supplier payments, manual journals and bank reconciliation totals. Hashes help detect damaged copies. Only restore backups you trust. A JSON or CSV export cannot be restored with these commands.
+Proceed only after both commands succeed. The verification checks SHA-256 file hashes, SQLite integrity, required tables, foreign keys and balanced journal entries. Depending on the schema version, verification also checks inventory valuation, reservations, customer balances, supplier payments, manual journals, cash flow category links and bank reconciliation totals. Hashes help detect damaged copies. Only restore backups you trust. A JSON or CSV export cannot be restored with these commands.
 
 Restore refuses to overwrite an existing folder. If recovery is interrupted, keep the incomplete folder closed and retry with a new name. If a file is missing or validation fails, try another complete backup.
 

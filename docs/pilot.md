@@ -42,6 +42,7 @@ Under **Statements**, choose January 2025. In **Reconcile bank**, match the open
 | Where to look | Expected result |
 |---|---|
 | Profit and loss | $31 sales less $12 cost of goods sold gives $19 profit |
+| Cash flow | $20 collected less $17 paid gives $3 from operations. Add $1,000 in opening entries for $1,003 closing cash |
 | Who owes what | Customer owes $14.10. Supplier bills have $8 and $10 remaining |
 | Balance sheet | $1,003 cash, $14.10 receivables and $23 inventory give $1,040.10 assets |
 | Balance sheet | $18 payables, $3.10 tax, $1,000 opening equity and $19 earnings give $1,040.10 liabilities and equity |
@@ -53,7 +54,7 @@ Choose **Close period** through January 31, 2025. Back up through **Company setu
 
 ## Check the recovered copy
 
-Sign in to the restored copy and select **Practice shop** in the sample. Match all five rows above. Try recording the remaining $14.10 customer payment on January 31. The lock must refuse it. Record that payment and the remaining $18 of supplier payments on February 1. February should show $999.10 cash and no open invoices or bills. January must be unchanged. The original practice folder should still show $14.10 due.
+Sign in to the restored copy and select **Practice shop** in the sample. Match all six rows above. Try recording the remaining $14.10 customer payment on January 31. The lock must refuse it. Record that payment and the remaining $18 of supplier payments on February 1. February should show a $3.90 net cash outflow, $999.10 closing cash and no open invoices or bills. January must be unchanged. The original practice folder should still show $14.10 due.
 
 Developers can repeat the accounting and restore check with `node --test --test-name-pattern="pilot month" recovery.test.mjs`. This uses temporary databases and checks the original and restored copies independently.
 

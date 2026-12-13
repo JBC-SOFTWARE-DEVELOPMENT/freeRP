@@ -4,6 +4,7 @@ import { sourcing } from './sourcing.js'
 import { bindUnits, conversion, entered, unitOptions } from './units.js'
 import { auth, signIn, changeFields, touch } from './access.js'
 import { financeDesk, financeLabels, journalLines } from './finance.js'
+import { cashLabels } from './statements.js'
 import { salesDesk, salesLabels } from './sales.js'
 import { procurement } from './procurement.js'
 import { importCatalog, catalogCommand } from './import.js'
@@ -450,6 +451,7 @@ function trace(id) {
   const request=purchase && data.requisitions.find(r=>r.purchaseId===purchase.purchaseId)
   const b = bills.find(b => b.id === e.billId)
   const entries = data.lines.filter(l => l.eventId === id)
+  const categories=data.cashClasses.filter(c=>c.eventId===(e.type==='reverse'?e.sourceId:id))
   const refs = [e.qty && e.type!=='pay' && units(e.qty),o && po(o.id),b?.ref,e.party,
     e.lot && 'Lot ' + e.lot, e.project, e.department, e.person]
   const stock = i ? sum(events.filter(r => r.itemId === i.id && r.id < id), r => r.movement) : 0
@@ -479,6 +481,8 @@ function trace(id) {
       ${e.requestId?btn('team-review','Approval #'+e.requestId,e.requestId):''}
       ${request?btn('src-view','REQ-'+request.id,request.id):''}</p>
     ${e.reason ? '<p><b>Reason</b> ' + esc(e.reason) + '</p>' : ''}
+    ${categories.length?'<h3>Cash flow history</h3>'+table(['Recorded','Category','Signed in as','Reason'],
+      categories.map(c=>[new Date(c.created).toLocaleString(),cashLabels[c.activity],esc(c.operator || 'Unverified'),esc(c.reason)])):''}
     ${i ? stats([['Before',stock],['Change',e.movement],['After',stock+e.movement],['Value',money(e.amount)]]) : ''}
     ${o ? `<p>${po(o.id)} now · ${o.open} open · ${o.received} received · ${o.unbilled} unbilled · ${o.cancelled} cancelled · ${o.returned} returned</p>` : ''}
     ${note ? '<p>' + note + '</p>' : ''}<div class="actions">${actions}</div>

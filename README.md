@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.12.0 · Local team preview · [MIT license](LICENSE)**
+**0.13.0 · Local team preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -117,12 +117,27 @@ For a full example with expected results, [rehearse a month and recover a copy](
 Try a new sample company. Open **Statements** and choose a completed month. If bookkeeping controls are hidden, enable them in **Company setup**. A posting date starts at today in UTC. Enter the intended date on every test entry. The app records the actual entry time separately.
 
 1. Choose **Add account** and create Rent as an expense. Under **Opening balances**, debit Cash $1,000 and credit Opening equity $1,000. Enter a reason and post. Add opening stock through Inventory to preserve its quantities and costs.
-2. Choose **Journal entry**. Debit Rent $65 and credit Cash $65. Give the entry a reference. Choose **Set budget** and enter $70 for Rent. Profit and loss should show rent $5 under budget, with a $65 net loss. Choose **View** to inspect an account's entries.
+2. Choose **Journal entry**. Debit Rent $65 and credit Cash $65. Choose **Operating** and give the entry a reference. Choose **Set budget** and enter $70 for Rent. Profit and loss should show rent $5 under budget, with a $65 net loss. Choose **View** to inspect an account's entries.
 3. Choose **Reconcile bank**, select Cash, enter a $935 ending balance, and check the two entries on the statement. The difference must be zero. Unchecked entries remain available for a future statement. View the saved match in **Bank statements**. To correct a match, undo the latest statement first.
 4. Review **Trial balance**. Debits and credits are each $1,065. The balance sheet shows $935 in assets and $935 in equity. **Who owes what** groups open bills and invoices by days overdue at period end. **Cash flow** lists movements by account and estimates cash 30 days after period end assuming all amounts due are settled. It excludes new business.
 5. Back up. Choose **Close period** and enter the last day of the month with a reason. Another posting dated that month should fail. Closing December 31 locks the calendar year. The balance sheet carries prior earnings separately. Reopening removes the whole company lock and records a reason. After corrections, close through the intended date again.
 
 **Sales tax** shows tax on customer transactions and related adjustments. Enter a single percentage per sale or invoice, with at most two decimal places. A return restores the original tax proportionally. Cash and bank entries use the built-in Cash account for sales, collections, supplier payments and freight. To move money between accounts, use a journal entry. The prototype has no bank connection, tax lookup, filing service or jurisdiction-specific rules.
+
+### Explain the change in cash
+
+Open **Statements → Cash flow** and choose the month or full year. In the example above, $1,000 in opening entries less $65 in operating payments leaves $935. Opening is the balance carried from earlier dates. Transfers between your own cash and bank accounts appear in the detail and contribute zero to the change.
+
+| Category | Example |
+|---|---|
+| Operating | Day-to-day business, including sales, refunds, supplier payments and rent |
+| Investing | Buying or selling long-term equipment |
+| Financing | Borrowing, paying down principal or receiving owner contributions |
+| Needs review | Older manual journals and entries whose purpose is unclear |
+
+Before closing, open an **Entry** to check its amounts. For an open manual journal choose **Categorize** or **Change category** and explain the decision. It applies to the original and any reversal. The history stays with the entry. Closing locks this choice even if a reversal comes later. The CSV includes the summary, every cash line and linked entry numbers.
+
+Use one journal per purpose. Separate bank transfers from fees. A journal mixing money in and out with other accounts stays under **Needs review** even when its net is zero. Check these entries with a bookkeeper before relying on gross totals. This management report covers accounts marked Cash or bank. Confirm local reporting requirements separately.
 
 ## Correct a mistake
 
@@ -194,7 +209,8 @@ GET `/api/v1/books` for the current user's workspace. Only the owner can use `/a
 | reverse | entityId, eventId, reason |
 | return | entityId, eventId, qty, reason |
 | account | entityId, name, kind (bank, asset, liability, equity, income or expense) |
-| opening or journal | entityId, reason, lines (each with account and debit or credit in cents) |
+| opening or journal | entityId, reason, lines (each with account and debit or credit in cents). A manual cash journal can include cashClass of operating, investing, financing or review |
+| classifyCash | entityId, eventId of an open manual cash journal, cashClass and reason. Owner only with bookkeeping enabled |
 | reconcile | entityId, account, through, ending in cents, eventIds, reason |
 | undoReconcile | entityId, account, statementId, reason |
 | budget | entityId, account, month (YYYY-MM), amount in cents |

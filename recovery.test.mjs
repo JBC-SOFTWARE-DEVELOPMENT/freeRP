@@ -60,6 +60,8 @@ test('pilot month closes, restores open multi-line balances and settles in Febru
   send('reconcile',{through,account:'Cash',eventIds:cash,ending:100300})
   send('close',{through})
   const january=statements(state(db),entityId,'2025-01')
+  assert.equal(january.openingEntries,100000)
+  assert.deepEqual(january.flows[0],{key:'operating',inflow:2000,outflow:1700,net:300})
   assert.deepEqual([january.assets,january.liabilities,january.equity,january.profit],[104010,2110,101900,1900])
   assert.deepEqual(january.open.map(d=>d.balance),[800,1000,1410])
   assert.equal(january.trial.find(a=>a.name==='Inventory').balance,2300)
@@ -73,6 +75,7 @@ test('pilot month closes, restores open multi-line balances and settles in Febru
   for (const billId of bills) post(restored,{type:'pay',billId,entityId,postingDate})
   assert.deepEqual(statements(state(restored),entityId,'2025-01'),january)
   const february=statements(state(restored),entityId,'2025-02')
+  assert.deepEqual(february.flows[0],{key:'operating',inflow:1410,outflow:1800,net:-390})
   assert.deepEqual(february.open,[])
   assert.equal(february.ending,99910)
   assert.equal(doc(eventId)[0].balance,1410)
@@ -170,6 +173,21 @@ test('finance backups catch missing manual entries and incorrect reconciled cash
   await assert.rejects(backup(dir),/reconciliation/)
   db.exec('UPDATE statements SET ending=500; DELETE FROM lines')
   await assert.rejects(backup(dir),/incomplete journal/)
+})
+
+test('cash category history survives a restore and invalid classification links fail verification',async t=>{
+  const {dir,open}=workspace(t)
+  open('sample.sqlite')
+  const db=open('books.sqlite')
+  const entityId=post(db,{type:'entity',name:'Shop'})
+  const lines=[{account:'Cash',debit:300},{account:'Opening equity',credit:300}]
+  const id=post(db,{type:'opening',entityId,lines,reason:'Start'})
+  const eventId=post(db,{type:'journal',entityId,lines,reason:'Deposit',cashClass:'operating'})
+  post(db,{type:'classifyCash',entityId,eventId,cashClass:'financing',reason:'Contribution'})
+  const restored=open('books.sqlite',await restore(await backup(dir),join(dir,'copy')))
+  assert.deepEqual(state(restored),state(db))
+  db.prepare('UPDATE cashClasses SET eventId=?').run(id)
+  await assert.rejects(backup(dir),/Cash flow category/)
 })
 
 test('a broken journal cannot produce a verified snapshot', async t => {

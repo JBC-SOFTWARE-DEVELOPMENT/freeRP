@@ -183,6 +183,8 @@ test('partial shipping, collections, returns, overpayment refunds and cash corre
   send('undoCash',{eventId:refund,reason:'Wrong cash'})
   reject('undoCash',{eventId:refund,reason:'Repeat'})
   send('undoCash',{eventId:paid,reason:'Wrong cash'})
+  assert.deepEqual(statements(read(),1,row(eventId).postingDate.slice(0,4)).flows[0],
+    {key:'operating',inflow:1400,outflow:1400,net:0})
   assert.equal(row(eventId).balance,1000)
   send('credit',{eventId,qty:2,reason:'Rest returned'})
   reject('credit',{eventId,qty:1,reason:'Again'})

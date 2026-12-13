@@ -218,6 +218,8 @@ export function submit(db,actor,cmd,sample,headers) {
     if (headers['if-match']!==revision(db,actor)) deny('Records changed. Reload and check your entry before posting again.',409)
     const before=db.prepare('SELECT coalesce(max(id),0) AS id FROM events').get().id
     const result=execute(db,actor,cmd,sample)
+    if (cmd.type==='classifyCash') db.prepare('UPDATE cashClasses SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='journal') db.prepare('UPDATE cashClasses SET operator=? WHERE eventId=?').run(actor.login,result.id)
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId

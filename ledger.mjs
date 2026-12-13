@@ -12,7 +12,7 @@ import { initTeam } from './identity.mjs'
 import { initSourcing, sourcingState } from './sourcing.mjs'
 import { conversion, unitChoices } from './web/units.js'
 
-export const schemaVersion = 10
+export const schemaVersion = 11
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -117,6 +117,14 @@ export function init(db) {
         FROM salesFlow f JOIN salesDetails d ON d.eventId=f.id;
       UPDATE revision SET token=hex(randomblob(16));
       PRAGMA user_version=10`)
+    if (version < 11) db.exec(`CREATE TABLE cashClasses (
+      id INTEGER PRIMARY KEY, eventId INTEGER NOT NULL REFERENCES events,
+      activity TEXT NOT NULL CHECK(activity IN ('operating','investing','financing','review')),
+      reason TEXT NOT NULL, created TEXT NOT NULL, operator TEXT NOT NULL DEFAULT ''
+    ) STRICT;
+    CREATE INDEX cashHistory ON cashClasses(eventId);
+    UPDATE revision SET token=hex(randomblob(16));
+    PRAGMA user_version=11`)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -260,6 +268,7 @@ function correct(db, cmd, journal) {
 function record(db, cmd, quote, sameInvoice = false) {
   check(cmd && typeof cmd === 'object' && !Array.isArray(cmd), 'Expected a transaction.')
   const { type, entityId, person = '', department = '', project = '' } = cmd
+  check(cmd.cashClass===undefined || type==='journal' || type==='classifyCash','Only a manual cash journal needs a cash flow category.')
   if (type === 'entity') {
     return db.prepare('INSERT INTO entities(name) VALUES (?)').run(text(cmd.name, 'company')).lastInsertRowid
   }

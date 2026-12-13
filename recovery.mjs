@@ -32,7 +32,7 @@ function inspect(path, full) {
     }
     if (full && version >= 4) verifyStock(db)
     if (full && version >= 5) verifySales(db,version)
-    if (full && version >= 6) verifyFinance(db)
+    if (full && version >= 6) verifyFinance(db,version)
     if (full && version >= 7) verifyTeam(db)
     if (full && version >= 8) verifySourcing(db)
     if (full && version >= 9) {
