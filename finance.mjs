@@ -278,6 +278,11 @@ export function kindOf(db,id,name) {
     db.prepare("SELECT kind FROM accounts WHERE entityId=? AND name=? COLLATE BINARY AND productionRole='' AND jobRole='' AND assetRole=''").get(id,name)?.kind
 }
 
+export function accountKind(db,entityId,name) {
+  if (protectedAccounts.has(name)) return null
+  return kindOf(db,entityId,name) ?? null
+}
+
 function ensureAssetAccounts(db,entityId,created) {
   const existing=new Map(db.prepare("SELECT assetRole,name FROM accounts WHERE entityId=? AND assetRole<>''").all(entityId).map(r=>[r.assetRole,r.name]))
   const byName=db.prepare('SELECT assetRole FROM accounts WHERE entityId=? AND name=? COLLATE NOCASE')

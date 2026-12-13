@@ -16,7 +16,9 @@ import { initJobs, jobs, jobState, jobTypes, jobIssueContext, linkJobMaterial } 
 
 import { initMaintenance, maintenanceTypes, maintenance, maintenanceState, verifyMaintenance } from './maintenance.mjs'
 
-export const schemaVersion = 19
+import { initPayables, payablesTypes, payables, payablesState, isApOnHold } from './payables.mjs'
+
+export const schemaVersion = 20
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -137,6 +139,7 @@ export function init(db) {
     if (version<17) initSalesV2(db)
     if (version<18) initFinanceV2(db)
     if (version<19) initMaintenance(db)
+    if (version<20) initPayables(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -190,6 +193,7 @@ export function state(db) {
     ...sourcingState(db),
     ...warehouseState(db),
     ...salesState(db),
+    ...payablesState(db),
     sales,
     contacts: db.prepare('SELECT * FROM contacts ORDER BY id').all(),
     changes: db.prepare('SELECT * FROM changes ORDER BY id').all().map(r => ({...r,previous:JSON.parse(r.previous)})),
@@ -217,6 +221,8 @@ export function post(db, command) {
         : command.type === 'job' ? 'That job code already exists in this company.'
         : command.type === 'assetCreate' ? 'That asset code already exists in this company.'
         : command.type === 'recurringSave' ? 'That recurring template name already exists in this company.'
+        : command.type === 'apVoucher' ? 'That supplier invoice reference already exists.'
+        : command.type === 'apCredit' ? 'That credit memo reference already exists for this supplier.'
         : error.message.includes('items.barcode') ? 'That barcode already exists.' : 'This SKU already exists in that company.')
     throw error
   }
@@ -310,6 +316,7 @@ function record(db, cmd, quote, sameInvoice = false) {
   if (maintenanceTypes.includes(type)) return maintenance(db,cmd,journal)
   if (type==='close') verifyMaintenance(db)
   if (financeTypes.includes(type)) return finance(db,cmd,journal)
+  if (payablesTypes.includes(type)) return payables(db,cmd,journal)
   if (productionTypes.includes(type) || type==='cancelWork') return production(db,cmd,journal)
   if (jobTypes.includes(type)) return jobs(db,cmd,journal)
   if (salesTypes.includes(type)) return sales(db,cmd,journal)
@@ -421,6 +428,7 @@ function record(db, cmd, quote, sameInvoice = false) {
       check(bill, 'Unknown bill for this company.')
       check(!bill.voided, 'This bill was reversed.')
       check(!bill.paid, 'This bill was already paid.')
+      check(!isApOnHold(db, 'bill', billId), 'This supplier bill is on payment hold. Release the hold before paying.')
       orderId = bill.orderId
       qty = bill.qty
       amount = integer(cmd.amount ?? bill.balance,'payment in cents',1,bill.balance)

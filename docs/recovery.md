@@ -66,4 +66,6 @@ Select the same company and compare item counts, open orders, bills and ledger b
 
 For 0.21 and later, check **Maintenance** in companies with service history. Compare the next due dates, downtime, paid visits and reversals with the original. Verification checks links to the equipment, service sequence, due dates, payment lines and reversal amounts. It also compares disposal dates and proceeds with the asset journals.
 
+For 0.22 and later, check **Supplier bills** for non-PO expense vouchers, payment hold logs, vendor credit memos and batch payment runs (`apVouchers`, `apVoucherLines`, `apHolds`, `apCredits`, `paymentRuns`, `paymentRunLines`). Verification checks voucher line totals, hold sequences, credit/run journal links and total `Accounts payable` reconciliation across PO bills and expense vouchers.
+
 To keep using the restored data, stop the old server and set `FREERP_HOME` to the verified copy whenever you start freeRP. Keep the original folder until you have reconciled the records. Never start the server directly from a backup folder.

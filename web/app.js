@@ -7,6 +7,7 @@ import { auth, signIn, changeFields, touch } from './access.js'
 import { financeDesk, financeLabels, journalLines, financeCommand } from './finance.js'
 import { cashLabels } from './statements.js'
 import { salesDesk, salesLabels, salesCommand } from './sales.js'
+import { payablesDesk, payablesLabels, payablesCommand } from './payables.js'
 import { procurement, procurementLabels } from './procurement.js'
 import { jobsDesk, jobLabels, jobCommand } from './jobs.js'
 import { warehouseDesk, warehouseLabels, warehouseCommand } from './warehouse.js'
@@ -18,7 +19,7 @@ const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
 const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', manufacturing: 'Manufacturing', jobs: 'Jobs', contacts:'Contacts',
   team:'Team', statements:'Statements', warehouse:'Warehouse', maintenance:'Maintenance', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
-const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...productionLabels, ...procurementLabels, ...jobLabels, ...warehouseLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
+const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...payablesLabels, ...productionLabels, ...procurementLabels, ...jobLabels, ...warehouseLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
   ...serviceLabels,requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
@@ -61,7 +62,7 @@ const option = (value, label, selected) => `<option value="${esc(value)}" ${sele
 let mode = localStorage.getItem('mode') === 'books' ? 'books' : 'sample'
 let entityId = Number(localStorage.getItem('company-' + mode))
 let page = 'inventory', filter = 'All items', query = '', group = 'account', all = false
-let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, making, workingJobs, storing, lineNumbers, directory, requests
+let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, paying, making, workingJobs, storing, lineNumbers, directory, requests
 const pagesOf=lists(table)
 const itemIndex=new Map()
 const item = id => itemIndex.get(id)
@@ -189,6 +190,10 @@ function render() {
   else if (page === 'manufacturing') {
     making = makeDesk()
     making.render()
+  }
+  else if (page === 'bills') {
+    paying = payablesDesk({data,entityId,company,events,orders,bills,directory,accounts:data.accounts.filter(a=>!a.entityId||a.entityId===entityId),btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,money,number,input,select,dollars,sum,match,po,saveCsv:rows=>{csv=rows}})
+    paying.render()
   }
   else if (page === 'reports') reports()
   else transactions()
@@ -820,9 +825,10 @@ modal.onsubmit = async event => {
   const whForm=command.type.startsWith('wh-')
   const salesForm=command.type.startsWith('sales-')
   const finForm=command.type.startsWith('fin-')
-  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm || finForm) {
+  const apForm=command.type.startsWith('ap-')
+  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm || finForm || apForm) {
     try {
-      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : finForm ? financeCommand(form) : buying.command(form))
+      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : finForm ? financeCommand(form) : apForm ? payablesCommand(form) : buying.command(form))
     } catch (error) {
       form.querySelector('[role=alert]').textContent = error.message
       return
@@ -975,6 +981,7 @@ document.onclick = event => {
   })
   else if (action === 'mrp-requisition' || Object.hasOwn(productionLabels,action)) (making ?? makeDesk()).open(action,id)
   else if (action.startsWith('job-')) workingJobs.action(action,id)
+  else if (action.startsWith('ap-')) paying.action(action,id)
   else if (action.startsWith('proc-')) buying.action(action,id)
   else if (action === 'backup') saveBackup(control)
   else if (action === 'purchasing') { modal.close(); location.hash = action }
@@ -1011,6 +1018,7 @@ document.oninput = event => {
   else if (page === 'contacts') contactRows()
   else if (page === 'reports') reports()
   else if (page === 'manufacturing') making.rows(Boolean(query.trim()))
+  else if (page === 'bills') paying.rows()
   else transactionRows()
   announceResults()
 }

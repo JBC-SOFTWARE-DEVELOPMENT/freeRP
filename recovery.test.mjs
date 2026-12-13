@@ -528,7 +528,7 @@ test('upgrade a pre-maintenance register, restore a service payment and reject d
   const entityId=post(db,{type:'entity',name:'Practice'})
   const send=(type,fields)=>post(db,{type,entityId,postingDate:'2024-01-05',reason:'Inspection',...fields})
   const assetId=send('assetCreate',{name:'Van',code:'FA-V',cost:150000,lifeMonths:48})
-  for (const d of [db,open('sample.sqlite')]) d.exec('DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans; PRAGMA user_version=18')
+  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds; DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers; DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans; PRAGMA user_version=18`)
   await verify(await startupBackup(dir))
   init(db)
   send('modules',{enabled:['maintenance','finance']})
@@ -591,4 +591,63 @@ test('fixed assets, depreciation, recurring journals and pre-18 startupBackup ve
   const pre18Snap = await startupBackup(copy3)
   assert.ok(pre18Snap)
   await verify(pre18Snap)
+})
+
+test('accounts payable vouchers, holds, credits, payment runs and pre-20 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'ApRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('account', { kind: 'expense', name: 'Utilities' })
+  send('opening', { postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 100000 }, { account: 'Opening equity', credit: 100000 }] })
+  const itemId = send('item', { sku: 'AP-1', name: 'Bolt', supplier: 'Sup', qty: 0, min: 1, target: 4, pack: 1, cost: 500, price: 900 })
+  const orderId = send('order', { itemId, qty: 2 })
+  send('receive', { orderId, qty: 2 })
+  const billId = send('bill', { orderId, qty: 2, cost: 500, ref: 'REC-1' })
+  const v1 = send('apVoucher', { supplier: 'Power', ref: 'P-1', description: 'Elec', lines: [{ account: 'Utilities', amount: 600 }] })
+  send('apHold', { targetType: 'bill', targetId: billId, action: 'hold', code: 'qc', reason: 'Check' })
+  send('apHold', { targetType: 'bill', targetId: billId, action: 'release', reason: 'OK' })
+  send('apCredit', { targetType: 'voucher', targetId: v1, ref: 'CM-1', account: 'Utilities', amount: 100, reason: 'Adj' })
+  const runId = send('apPaymentRun', { bankAccount: 'Cash', items: [{ targetType: 'bill', targetId: billId }, { targetType: 'voucher', targetId: v1 }] })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'apcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: corrupted voucher paid balance
+  r1.prepare('UPDATE apVouchers SET paid=0 WHERE id=?').run(v1)
+  await assert.rejects(backup(copy1), /Accounts payable journal|paid balance/)
+
+  // Tamper 2: duplicate hold action in apHolds sequence
+  const copy2 = await restore(snap, join(dir, 'apcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare("INSERT INTO apHolds(entityId,targetType,targetId,action,code,reason,operator,created) VALUES(?,'bill',?,'release','','Tamper','',?)")
+    .run(entityId, billId, new Date().toISOString())
+  await assert.rejects(backup(copy2), /hold or release sequence/)
+
+  // Tamper 3: mismatched payment run total
+  const copy3 = await restore(snap, join(dir, 'apcopy3'))
+  const r3 = open('books.sqlite', copy3)
+  r3.prepare('UPDATE paymentRuns SET totalAmount=totalAmount+1 WHERE id=?').run(runId)
+  await assert.rejects(backup(copy3), /Payment run totals/)
+
+  // Tamper 4: pre-upgrade schema 19 database passes startupBackup before schema 20 migration
+  const copy4 = await restore(snap, join(dir, 'apcopy4'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy4)
+    d.exec(`
+      DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds;
+      DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers;
+      PRAGMA user_version = 19;
+    `)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type IN ('apVoucher','apVoucherPay','apVoucherVoid','apCredit'))").run()
+      d.prepare("DELETE FROM events WHERE type IN ('apVoucher','apVoucherPay','apVoucherVoid','apCredit')").run()
+    }
+  }
+  const pre20Snap = await startupBackup(copy4)
+  assert.ok(pre20Snap)
+  await verify(pre20Snap)
 })

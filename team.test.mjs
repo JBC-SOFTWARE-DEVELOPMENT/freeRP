@@ -539,3 +539,37 @@ test('fixed assets and recurring templates enforce owner-only access and stamp o
   assert.equal(d.recurringTemplates[0].operator,'admin')
   assert.equal(d.recurringRuns[0].operator,'admin')
 })
+
+test('accounts payable vouchers, holds, credits and payment runs enforce owner access and block held bills',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const bookkeeper=await staff('bk2','bookkeeper','A')
+  const {id:itemId}=await admin.send({...item,entityId,qty:0})
+  const {id:orderId}=await admin.send({type:'order',entityId,itemId,qty:2,department:'A'})
+  await admin.send({type:'receive',entityId,orderId,qty:2})
+  const {id:billId}=await admin.send({type:'bill',entityId,orderId,qty:2,cost:500,ref:'BK-1',department:'A'})
+
+  await admin.send({type:'apHold',entityId,targetType:'bill',targetId:billId,action:'hold',code:'dispute',reason:'Verify price'})
+  const ws=await bookkeeper.read()
+  assert.equal(ws.bills[0].onHold,1)
+  await bookkeeper.send({type:'pay',entityId,billId},400)
+
+  for (const denied of [
+    {type:'apVoucher',entityId,supplier:'Sup',ref:'V-1',description:'Test',lines:[{account:'Stock adjustments',amount:100}]},
+    {type:'apHold',entityId,targetType:'bill',targetId:billId,action:'release',reason:'No'},
+    {type:'apCredit',entityId,targetType:'bill',targetId:billId,ref:'CM-NO',account:'Purchase price variance',amount:100,reason:'No'},
+    {type:'apPaymentRun',entityId,bankAccount:'Cash',items:[{targetType:'bill',targetId:billId}]}
+  ]) await bookkeeper.send(denied,403)
+
+  await admin.send({type:'apHold',entityId,targetType:'bill',targetId:billId,action:'release',reason:'Cleared'})
+  const {id:vId}=await admin.send({type:'apVoucher',entityId,supplier:'Power',ref:'V-1',description:'Util',lines:[{account:'Stock adjustments',amount:400}]})
+  await bookkeeper.send({type:'apVoucherPay',entityId,voucherId:vId,amount:100},403)
+  await bookkeeper.send({type:'apVoucherVoid',entityId,voucherId:vId,reason:'No'},403)
+  await admin.send({type:'apCredit',entityId,targetType:'voucher',targetId:vId,ref:'CM-1',account:'Stock adjustments',amount:100,reason:'Rebate'})
+  await admin.send({type:'apPaymentRun',entityId,bankAccount:'Cash',items:[{targetType:'bill',targetId:billId},{targetType:'voucher',targetId:vId}]})
+
+  const d=await admin.read()
+  assert.equal(d.apVouchers[0].operator,'admin')
+  assert.deepEqual(d.apHolds.map(h=>h.operator),['admin','admin'])
+  assert.equal(d.apCredits[0].operator,'admin')
+  assert.equal(d.paymentRuns[0].operator,'admin')
+})

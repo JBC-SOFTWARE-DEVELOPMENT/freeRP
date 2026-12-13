@@ -67,7 +67,8 @@ export function workspace(db,actor,sample) {
       WHERE o.entityId=? AND (?='' OR e.department=?) AND ${role==='receiver'?'o.open':'o.unbilled'}>0 ORDER BY o.id`)
       .all(entityId,department,department)
   }
-  if (role==='bookkeeper') data.bills=db.prepare(`SELECT b.id,b.ref,b.due,b.balance,e.party AS supplier,e.department
+  if (role==='bookkeeper') data.bills=db.prepare(`SELECT b.id,b.ref,b.due,b.balance,e.party AS supplier,e.department,
+      EXISTS(SELECT 1 FROM apHolds h WHERE h.targetType='bill' AND h.targetId=b.id AND h.id=(SELECT max(id) FROM apHolds WHERE targetType='bill' AND targetId=b.id) AND h.action='hold') AS onHold
     FROM billBalances b JOIN events e ON e.billId=b.id AND e.type='bill'
     WHERE b.entityId=? AND (?='' OR e.department=?) AND b.balance>0 ORDER BY b.due`).all(entityId,department,department)
   if (role==='receiver' || role==='seller') data.bins=db.prepare('SELECT id,warehouse,name FROM bins WHERE entityId=?').all(entityId)
@@ -256,6 +257,10 @@ export function submit(db,actor,cmd,sample,headers) {
     if (cmd.type==='assetDepreciate') db.prepare('UPDATE assetDepreciations SET operator=? WHERE eventId>?').run(actor.login,before)
     if (cmd.type==='recurringSave') db.prepare('UPDATE recurringTemplates SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='recurringRun') db.prepare('UPDATE recurringRuns SET operator=? WHERE eventId=?').run(actor.login,result.id)
+    if (cmd.type==='apVoucher') db.prepare('UPDATE apVouchers SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='apHold') db.prepare('UPDATE apHolds SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='apCredit') db.prepare('UPDATE apCredits SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='apPaymentRun') db.prepare('UPDATE paymentRuns SET operator=? WHERE id=?').run(actor.login,result.id)
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId

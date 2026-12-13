@@ -5,12 +5,13 @@ import { productionTypes } from './production.mjs'
 import { jobTypes } from './jobs.mjs'
 import { warehouseTypes } from './warehouse.mjs'
 import { maintenanceTypes } from './maintenance.mjs'
+import { payablesTypes } from './payables.mjs'
 
 const workflows = {
   finance: financeTypes,
   manufacturing: productionTypes,
   maintenance: maintenanceTypes,
-  purchasing: ['order','receive','bill','pay','purchase','quote','match','revisePO','confirmPO','holdPO','blanket','releaseBlanket','requisition','withdraw','rfq','offer'],
+  purchasing: ['order','receive','bill','pay','purchase','quote','match','revisePO','confirmPO','holdPO','blanket','releaseBlanket','requisition','withdraw','rfq','offer',...payablesTypes],
   warehouse: warehouseTypes,
   sales: ['sale',...salesTypes],
   jobs: ['issue', ...jobTypes]
