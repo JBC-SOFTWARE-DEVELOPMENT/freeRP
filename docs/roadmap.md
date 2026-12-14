@@ -50,7 +50,7 @@ An owner can reorder, receive by lot, match a supplier bill, record installments
 
 ## Public open-source preview
 
-The local repository has an MIT license, source tags, contributor and security guides, release notes and a test workflow. Public distribution, a maintained reporting channel, project website, community documentation, external CI runs and name review remain open.
+The local repository has a GNU Affero General Public License v3.0 (`AGPL-3.0`, `Copyright (c) 2026 JBC Software Development LLC`), source tags, contributor and GitHub Private Vulnerability Reporting (`SECURITY.md`) guides, a static landing page in `/docs`, release notes and a test workflow. Public repository publication, external CI runs and final owner launch approval remain open.
 
 1. Confirm name and license, review source and sample data for private information and third-party rights, and create a clean versioned baseline.
 2. Add automated test runs, contributor guidance, a security reporting process, release notes, versioned upgrade instructions and a reproducible source archive.

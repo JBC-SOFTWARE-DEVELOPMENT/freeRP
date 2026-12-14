@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>freeRP · Local Open-Source ERP for Parts Distributors &amp; Service Shops</title>
+  <meta name="description" content="Zero-dependency local open-source ERP on Node.js and SQLite. Double-entry inventory, purchasing, sales, manufacturing, service, accounting, tax compliance, and BYO AI.">
+  <style>
+    :root { --bg:#fafaf9; --ink:#19191f; --muted:#525464; --line:#dcdee5; --violet:#4a29bd; --soft:#ede7ff; }
+    * { box-sizing:border-box }
+    body { margin:0; font:16px/1.55 "Segoe UI",system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--ink) }
+    .skip { position:absolute; left:-9999px; top:0; background:var(--violet); color:#fff; padding:10px 16px; border-radius:8px; font-weight:600 }
+    .skip:focus { left:16px; top:16px; z-index:10 }
+    header, main, footer { max-width:1040px; margin:0 auto; padding-inline:20px }
+    header { padding-block:28px 18px; border-bottom:1px solid var(--line); display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px }
+    .brand { display:flex; align-items:center; gap:10px; font-weight:750; font-size:28px; letter-spacing:-0.8px; color:#101014; text-decoration:none }
+    .brand svg { width:32px; height:32px; stroke:#4a29bd; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round }
+    nav { display:flex; gap:18px; flex-wrap:wrap }
+    nav a { color:var(--ink); text-decoration:none; font-weight:550 }
+    nav a:hover, nav a:focus-visible { color:var(--violet); text-decoration:underline }
+    :focus-visible { outline:3px solid #8563e5; outline-offset:2px }
+    .hero { padding-block:44px 28px }
+    .pill { display:inline-block; background:var(--soft); color:#301974; font-weight:650; font-size:14px; padding:4px 12px; border-radius:999px }
+    h1 { font-size:clamp(32px,4.5vw,52px); line-height:1.12; letter-spacing:-1.4px; margin:14px 0 16px }
+    .lead { font-size:19px; color:var(--muted); max-width:740px; margin:0 0 24px }
+    .actions { display:flex; gap:12px; flex-wrap:wrap }
+    .btn { display:inline-block; padding:11px 18px; border-radius:9px; font-weight:600; text-decoration:none; border:1px solid #c8cad4; background:#fff; color:var(--ink) }
+    .btn.primary { background:var(--violet); border-color:var(--violet); color:#fff }
+    .btn:hover { background:#f4f2fb }
+    .btn.primary:hover { background:#371a99 }
+    .notice { background:#fff7db; border:1px solid #e7d188; color:#4b3500; border-radius:10px; padding:14px 18px; margin-block:18px 28px }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:16px; margin-block:20px 36px }
+    .card { background:#fff; border:1px solid var(--line); border-radius:11px; padding:18px 20px }
+    .card h2 { margin:0 0 8px; font-size:18px }
+    .card p { margin:0; color:var(--muted); font-size:15px }
+    pre { background:#181822; color:#f4f4f8; border-radius:10px; padding:16px 18px; overflow:auto; font:14px/1.5 Consolas,monospace }
+    h2.section { font-size:24px; letter-spacing:-0.4px; margin:32px 0 12px }
+    ul.links { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px 24px; padding-left:20px }
+    ul.links a { color:var(--violet); font-weight:550 }
+    footer { padding-block:28px 44px; border-top:1px solid var(--line); color:var(--muted); font-size:14px; display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header>
+    <a class="brand" href="./index.html">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 8 12 2 22 8 12 14Z M6 12 2 15 12 21 22 15 18 12"/></svg>
+      freeRP
+    </a>
+    <nav aria-label="Documentation">
+      <a href="#quickstart">Quickstart</a>
+      <a href="#modules">Modules</a>
+      <a href="releases.md">Releases</a>
+      <a href="roadmap.md">Roadmap</a>
+      <a href="recovery.md">Backups</a>
+    </nav>
+  </header>
+
+  <main id="content">
+    <section class="hero">
+      <span class="pill">v0.29.0 Local Preview · Zero Dependencies · AGPL-3.0</span>
+      <h1>Local open-source ERP for parts distributors and service shops.</h1>
+      <p class="lead">
+        Track every item, lot, serial number, purchase order, job, tax return, and double-entry journal in a single local SQLite ledger. Unlimited users, zero external runtime dependencies, and optional Bring-Your-Own-AI productivity workflows.
+      </p>
+      <div class="actions">
+        <a class="btn primary" href="#quickstart">Run locally in 30 seconds</a>
+        <a class="btn" href="roadmap.md">View roadmap &amp; pilot criteria</a>
+        <a class="btn" href="releases.md">Read 0.29.0 release notes</a>
+      </div>
+      <div class="notice" role="note">
+        <strong>Local preview notice:</strong> Run on localhost with fictional/test records first. External pilot testing, independent bookkeeper validation, accessibility review, and local tax jurisdiction verification remain open before production deployment.
+      </div>
+    </section>
+
+    <section id="quickstart" aria-labelledby="qs-title">
+      <h2 class="section" id="qs-title">Quickstart (Node.js 24.2+)</h2>
+      <p>No npm install step, no build step, and no cloud account required.</p>
+      <pre><code>node server.mjs        # Opens http://127.0.0.1:4317/ (or use "Start freeRP.cmd" on Windows)
+node --test            # Run the full automated ledger, API, and migration suite (198 tests)</code></pre>
+    </section>
+
+    <section id="modules" aria-labelledby="mod-title">
+      <h2 class="section" id="mod-title">Integrated Modules (Schema 29)</h2>
+      <div class="grid">
+        <article class="card">
+          <h2>Supply Chain &amp; Warehouse</h2>
+          <p>Multi-bin locations and zones, quarantine holds, blind/standard cycle counts, FIFO/average/standard costing, serial &amp; lot traceability, blanket POs, RFQs, receiving, and 3-way matching.</p>
+        </article>
+        <article class="card">
+          <h2>Manufacturing, Quality &amp; Planning</h2>
+          <p>Multi-level BOMs, shop-floor work orders, WIP costing, capacity-constrained MPS &amp; MRP netting, ECR/ECO revision control, receiving/in-process QC inspection lots, and CAPA/NCR tracking.</p>
+        </article>
+        <article class="card">
+          <h2>Sales, Service &amp; Contracts</h2>
+          <p>CRM opportunities to Sales quotes, volume price lists, customer credit limits &amp; holds, split shipments, RMAs, T&amp;M/fixed job costing, installed equipment maintenance, and deferred-revenue service contracts.</p>
+        </article>
+        <article class="card">
+          <h2>Accounting, AP/AR &amp; Tax</h2>
+          <p>Double-entry Trial Balance, P&amp;L, Balance Sheet, Direct Cash Flow, bank reconciliation, Fixed Assets &amp; depreciation, Treasury 13-week liquidity forecast, Multi-Currency consolidation, AP payment runs, and Sales Tax/1099-NEC returns.</p>
+        </article>
+        <article class="card">
+          <h2>People &amp; Practice Payroll v2</h2>
+          <p>Staff shifts, leave allowances, payroll period locks, and all 6 2026 IRS Pub. 15-T W-4 tables with FLSA weighted multi-rate overtime, reviewed payroll registers, and printable practice pay stubs.</p>
+        </article>
+        <article class="card">
+          <h2>BYO AI Productivity Assistant</h2>
+          <p>Connect local Ollama or LM Studio with zero key, or bring your own OpenAI, Claude, or Gemini key stored strictly outside SQLite in local <code>ai-keys.json</code>. Transparent JSON preview excludes HR, payroll, users, and credentials.</p>
+        </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="docs-title">
+      <h2 class="section" id="docs-title">Documentation</h2>
+      <ul class="links">
+        <li><a href="releases.md">Local preview release notes</a></li>
+        <li><a href="roadmap.md">Build roadmap &amp; 1.0 criteria</a></li>
+        <li><a href="recovery.md">Backups, restore &amp; upgrades</a></li>
+        <li><a href="pilot.md">Rehearse a closed month</a></li>
+        <li><a href="payroll.md">Practice payroll &amp; tax data license</a></li>
+        <li><a href="evidence.md">Design research &amp; REA evidence</a></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <span>Copyright &copy; 2026 JBC Software Development LLC</span>
+    <span>Licensed under <a href="../LICENSE">GNU AGPL-3.0</a> · <a href="../SECURITY.md">Report a security issue</a></span>
+  </footer>
+</body>
+</html>
