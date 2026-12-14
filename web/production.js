@@ -131,9 +131,11 @@ export function materialPlan(workOrders, bomPartsByBom, stock, items) {
 
 export function mrpPlan({
   workOrders, boms = [], bomParts = [], stock = [], items = [], orders = [], purchaseOrders = [],
-  poConfirmations = [], today = new Date().toISOString().slice(0, 10)
+  poConfirmations = [], salesOrders = [], includeSafetyStock = false, planningParams = [],
+  today = new Date().toISOString().slice(0, 10)
 }) {
   const catalog = new Map(items.map(i => [i.id, i]))
+  const paramByItem = new Map(planningParams.map(p => [p.itemId, p]))
   const latestBomByItem = new Map()
   for (const b of boms) {
     const cur = latestBomByItem.get(b.itemId)
@@ -194,6 +196,9 @@ export function mrpPlan({
         action: bom ? 'make' : 'buy',
         bomId: bom?.id ?? null,
         needed: 0,
+        woQty: 0,
+        salesQty: 0,
+        safetyQty: 0,
         onHand: onHandMap.get(itemId) ?? 0,
         onOrder: onOrderMap.get(itemId) ?? 0,
         inProduction: inProdMap.get(itemId) ?? 0,
@@ -214,6 +219,9 @@ export function mrpPlan({
   function consume(itemId, qty, needDate, driver, visited) {
     const row = ensureRow(itemId)
     row.needed += qty
+    if (driver?.kind === 'so') row.salesQty += qty
+    else if (driver?.kind === 'safety') row.safetyQty += qty
+    else row.woQty += qty
     if (!row.earliestNeed || needDate < row.earliestNeed) row.earliestNeed = needDate
     row.drivers.push(driver)
 
@@ -244,26 +252,69 @@ export function mrpPlan({
     }
   }
 
-  const planned = workOrders
+  const plannedWos = workOrders
     .filter(w => !w.status || w.status === 'Planned')
-    .sort((a, b) => String(a.plannedStart ?? a.postingDate ?? a.due).localeCompare(String(b.plannedStart ?? b.postingDate ?? b.due)) ||
-      String(a.due).localeCompare(String(b.due)) || a.id - b.id)
+    .map(wo => ({
+      kind: 'wo',
+      needDate: String(wo.plannedStart ?? wo.postingDate ?? wo.due),
+      due: String(wo.due ?? ''),
+      id: wo.id ?? 0,
+      wo
+    }))
+  const openSales = (salesOrders ?? [])
+    .filter(so => so && (so.qty ?? 0) > 0 && catalog.has(so.itemId))
+    .map(so => ({
+      kind: 'so',
+      needDate: String(so.due || today),
+      due: String(so.due || today),
+      id: so.id ?? 0,
+      so
+    }))
 
-  for (const wo of planned) {
-    const bomId = wo.bomId ?? wo.sourceId
-    const needDate = wo.plannedStart ?? wo.postingDate ?? wo.due
-    const visited = new Set([wo.itemId])
-    for (const p of partsByBom.get(bomId) ?? []) {
-      consume(p.itemId, p.qty * wo.qty, needDate, { workOrderId: wo.id, due: wo.due, qty: p.qty * wo.qty }, visited)
+  const demandQueue = [...plannedWos, ...openSales].sort((a, b) =>
+    a.needDate.localeCompare(b.needDate) || a.due.localeCompare(b.due) || a.id - b.id
+  )
+
+  for (const d of demandQueue) {
+    if (d.kind === 'wo') {
+      const wo = d.wo
+      const bomId = wo.bomId ?? wo.sourceId
+      const visited = new Set([wo.itemId])
+      for (const p of partsByBom.get(bomId) ?? []) {
+        consume(p.itemId, p.qty * wo.qty, d.needDate, { kind: 'wo', workOrderId: wo.id, due: wo.due, qty: p.qty * wo.qty }, visited)
+      }
+    } else {
+      const so = d.so
+      consume(so.itemId, so.qty, d.needDate, { kind: 'so', salesId: so.id, due: so.due || today, qty: so.qty }, new Set())
+    }
+  }
+
+  if (includeSafetyStock) {
+    for (const it of items) {
+      const targetSafety = paramByItem.get(it.id)?.safetyStock ?? it.min ?? 0
+      if (targetSafety <= 0) continue
+      const remainingSupply = (supplyByItem.get(it.id) ?? []).reduce((s, x) => s + x.qty, 0)
+      if (remainingSupply < targetSafety) {
+        const gap = targetSafety - remainingSupply
+        consume(it.id, gap, today, { kind: 'safety', qty: gap }, new Set())
+      }
     }
   }
 
   const rows = [...rowsByItem.values()].map(r => {
     const item = catalog.get(r.itemId)
+    const param = paramByItem.get(r.itemId)
     const pack = Math.max(1, item?.pack ?? 1)
     const orderBy = shiftDay(r.earliestNeed, -r.leadDays)
     const urgent = r.short > 0 && orderBy < today
-    const suggestedQty = r.short > 0 ? (r.action === 'buy' ? Math.ceil(r.short / pack) * pack : r.short) : 0
+    let suggestedQty = 0
+    if (r.short > 0) {
+      if (param?.lotPolicy === 'fixed_lot' && param.fixedLotQty > 1) {
+        suggestedQty = Math.ceil(r.short / param.fixedLotQty) * param.fixedLotQty
+      } else {
+        suggestedQty = r.action === 'buy' ? Math.ceil(r.short / pack) * pack : r.short
+      }
+    }
     return { ...r, orderBy, urgent, suggestedQty }
   }).sort((a, b) =>
     Number(b.short > 0) - Number(a.short > 0) ||
@@ -715,8 +766,9 @@ export function productionDesk({
     }
 
     if (type === 'mrp-requisition') {
-      if (!mrp.buyShortages.length) return dialog('No purchase shortages', '<p>All purchased components are covered by unreserved stock or open purchase orders.</p>' + btn('close', 'Close'))
-      const earliestOrderBy = mrp.buyShortages.reduce((min, r) => (!min || r.orderBy < min ? r.orderBy : min), '')
+      const shortList = prefill?.buyShortages ?? mrp.buyShortages
+      if (!shortList.length) return dialog('No purchase shortages', '<p>All purchased components are covered by unreserved stock or open purchase orders.</p>' + btn('close', 'Close'))
+      const earliestOrderBy = shortList.reduce((min, r) => (!min || r.orderBy < min ? r.orderBy : min), '')
       const needed = earliestOrderBy < today ? today : earliestOrderBy
       dialog('Create requisition for MRP shortages', `<form data-type="mrp-requisition">
         <p>Submit an internal requisition for net-short purchased components. No purchase order is placed until reviewed.</p>
@@ -726,7 +778,7 @@ export function productionDesk({
           ${input('project', 'Project (optional)', '', false)}
           ${input('department', 'Department (optional)', '', false)}
         </div>
-        <div id="mrp-req-items">${mrp.buyShortages.map(r => {
+        <div id="mrp-req-items">${shortList.map(r => {
           const part = item(r.itemId)
           return `<div class="fields proc-line mrp-req-line" data-item-id="${part.id}">
             <label><input type="checkbox" checked> ${esc(part.sku + ' · ' + part.name)}<small>Short ${r.short} · Need by ${esc(r.earliestNeed)}</small></label>

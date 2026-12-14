@@ -30,7 +30,7 @@ import { productionDesk, productionLabels, productionCommand, workSummary, effec
 const $ = selector => document.querySelector(selector)
 const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
-const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', engineering: 'Engineering', planning: 'Planning', shipping: 'Shipping', manufacturing: 'Manufacturing', quality: 'Quality', maintenance: 'Maintenance', jobs: 'Jobs', contracts: 'Contracts', contacts:'Contacts',
+const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', engineering: 'Engineering', planning: 'Planning & MRP', shipping: 'Shipping', manufacturing: 'Manufacturing', quality: 'Quality', maintenance: 'Maintenance', jobs: 'Jobs', contracts: 'Contracts', contacts:'Contacts',
   crm:'CRM', assistant:'AI Assistant', team:'Team', people:'People', statements:'Statements', consolidation:'Consolidation', warehouse:'Warehouse', bills: 'Supplier bills', expenses: 'Expenses', receivables: 'Receivables', treasury: 'Treasury', tax: 'Tax & 1099', ledger: 'Ledger', reports: 'Reports' }
 const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...payablesLabels, ...groupLabels, ...contractLabels, ...engineeringLabels, ...expenseLabels, ...planningLabels, ...qualityLabels, ...receivablesLabels, ...shippingLabels, ...treasuryLabels, ...taxLabels, ...assistantLabels, ...productionLabels, ...procurementLabels, ...jobLabels, ...warehouseLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
   ...serviceLabels,...peopleLabels,...crmLabels,requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
@@ -273,7 +273,7 @@ function render() {
     expDesk.render()
   }
   else if (page === 'planning') {
-    pln = planningDesk({data,entityId,company,items,orders,events,btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,money,number,input,select,sum,match,saveCsv:rows=>{csv=rows},enabled:available('planning')})
+    pln = planningDesk({data,entityId,company,items,orders,events,btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,money,number,input,select,sum,match,sub,canOrder:available('purchasing'),saveCsv:rows=>{csv=rows},enabled:available('planning')})
     pln.render()
   }
   else if (page === 'receivables') {
@@ -1165,6 +1165,7 @@ document.onclick = event => {
   else if (action.startsWith('sc-')) contracting.action(action,id)
   else if (action.startsWith('ecm-')) plm.action(action,id)
   else if (action.startsWith('exp-')) expDesk.action(action,id)
+  else if (action === 'pln-requisition') (making ?? makeDesk()).open('mrp-requisition', 0, { buyShortages: pln.buyShortages() })
   else if (action.startsWith('pln-')) pln.action(action,id,control)
   else if (action.startsWith('qm-')) qc.action(action,id)
   else if (action.startsWith('ar-')) collecting.action(action,id,control.dataset.id)

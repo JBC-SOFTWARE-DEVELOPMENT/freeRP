@@ -515,3 +515,49 @@ test('multi-level BOM cycles, time-phased MRP, station capacity and rescheduling
   assert.throws(() => send('rescheduleWork', { eventId: wo2, stationId: s1, plannedStart: '2025-02-02', due: '2025-02-03', plannedMinutes: 100 }), /planned or in-progress/)
   verifyProduction(db)
 })
+
+test('mrpPlan explodes unbuilt salesOrders alongside workOrders and computes safety stock + fixed-lot sizing', () => {
+  const items = [
+    { id: 1, sku: 'ASM-1', name: 'Pump Assembly', unit: 'each', pack: 1, leadDays: 2, min: 0 },
+    { id: 2, sku: 'SEAL-1', name: 'Rubber Seal', unit: 'each', pack: 5, leadDays: 3, min: 2 },
+    { id: 3, sku: 'BOLT-1', name: 'Steel Bolt', unit: 'each', pack: 1, leadDays: 1, min: 0 }
+  ]
+  const boms = [{ id: 10, itemId: 1 }]
+  const bomParts = [
+    { bomId: 10, itemId: 2, qty: 2 },
+    { bomId: 10, itemId: 3, qty: 4 }
+  ]
+  const stock = [
+    { itemId: 1, qty: 1, reserved: 0, held: 0 },
+    { itemId: 2, qty: 3, reserved: 0, held: 0 },
+    { itemId: 3, qty: 2, reserved: 0, held: 0 }
+  ]
+  const workOrders = [
+    { id: 20, itemId: 1, bomId: 10, status: 'Planned', qty: 1, plannedStart: '2026-12-18', due: '2026-12-20' }
+  ]
+  const salesOrders = [
+    { id: 30, itemId: 1, qty: 3, due: '2026-12-19' }
+  ]
+  const planningParams = [
+    { itemId: 2, safetyStock: 6, lotPolicy: 'fixed_lot', fixedLotQty: 10 }
+  ]
+
+  const res = mrpPlan({
+    workOrders, boms, bomParts, stock, items,
+    salesOrders, includeSafetyStock: true, planningParams, today: '2026-12-14'
+  })
+
+  // ASM-1: quote qty 3 -> 1 on hand free -> 1 open Planned WO -> net short 1
+  const asmRow = res.rows.find(r => r.itemId === 1)
+  assert.equal(asmRow.salesQty, 3)
+  assert.equal(asmRow.short, 1)
+  assert.equal(asmRow.action, 'make')
+
+  // SEAL-1 needs: 2 (from WO-20) + 2 (from ASM-1 short=1 explosion) + 6 safetyStock = 10 total needed; free=3 -> short=7 -> fixed_lot(10) suggests 10
+  const sealRow = res.rows.find(r => r.itemId === 2)
+  assert.equal(sealRow.woQty, 2)
+  assert.equal(sealRow.salesQty, 2)
+  assert.equal(sealRow.safetyQty, 6)
+  assert.equal(sealRow.short, 7)
+  assert.equal(sealRow.suggestedQty, 10)
+})

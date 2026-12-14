@@ -1,3 +1,5 @@
+import { mrpPlan, workSummary, effectiveSchedule } from './production.js'
+
 export const planningLabels = {
   forecastCreate: 'Demand forecast plan',
   forecastGenerate: 'Statistical forecast run',
@@ -290,12 +292,17 @@ export function planningCommand(form) {
   throw new Error('Unsupported planning form.')
 }
 
+let chosenIncludeSafety = true
+let chosenShortagesOnly = false
+
 export function planningDesk({
   data, entityId, company, items, orders, events, btn, badge, stats, table, list, search, esc, option, dialog,
-  money, number, input, select, sum, match, saveCsv, enabled = true
+  money, number, input, select, sum, match, sub = null, canOrder = false, saveCsv, enabled = true
 }) {
   const scoped = r => r.entityId === entityId
-  const item = id => items.find(i => i.id === id)
+  const catalog = new Map(items.map(i => [i.id, i]))
+  const item = id => catalog.get(id)
+  const subCell = sub || ((n, d) => `<b>${esc(n)}</b><small>${esc(d)}</small>`)
   const today = new Date().toISOString().slice(0, 10)
   const nextMonthDate = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)), 1)).toISOString().slice(0, 7)
 
@@ -303,6 +310,41 @@ export function planningDesk({
   const forecastLines = data.forecastLines ?? []
   const plannedOrders = (data.plannedOrders ?? []).filter(scoped).reverse()
   const stock = (data.stock ?? []).filter(s => item(s.itemId)?.entityId === entityId)
+  const planningParams = (data.planningParams ?? []).filter(scoped)
+  const purchaseOrders = (data.purchaseOrders ?? []).filter(scoped)
+
+  const boms = events.filter(e => e.type === 'bom')
+  const dueByWork = new Map((data.workDates ?? []).map(d => [d.workId, d.due]))
+  const childrenBySource = new Map()
+  for (const e of [...events].reverse()) {
+    if (!e.sourceId) continue
+    if (!childrenBySource.has(e.sourceId)) childrenBySource.set(e.sourceId, [])
+    childrenBySource.get(e.sourceId).push(e)
+  }
+  const workOrders = events.filter(e => e.type === 'workOrder').map(w => {
+    const summary = workSummary(childrenBySource.get(w.id) ?? [])
+    const sched = effectiveSchedule(w, dueByWork.get(w.id), data.workPlans ?? [])
+    return { ...w, status: summary.status, plannedStart: sched.plannedStart, due: sched.due }
+  })
+  const openSalesOrders = (data.sales ?? [])
+    .filter(s => scoped(s) && s.type === 'estimate' && (s.remaining ?? 0) > 0 && (s.qty ?? 0) > 0)
+    .map(s => ({ id: s.id, itemId: s.itemId, qty: s.qty, due: s.due || today }))
+
+  const computeMrp = () => mrpPlan({
+    workOrders,
+    boms,
+    bomParts: data.bomParts ?? [],
+    stock,
+    items,
+    orders,
+    purchaseOrders,
+    poConfirmations: data.poConfirmations ?? [],
+    salesOrders: openSalesOrders,
+    planningParams,
+    includeSafetyStock: chosenIncludeSafety,
+    today
+  })
+  let mrp = computeMrp()
 
   let selectedPlanId = plans.find(p => p.status === 'active')?.id ?? plans[0]?.id ?? null
   let selectedItemId = items[0]?.id ?? null
@@ -382,9 +424,9 @@ export function planningDesk({
       plannedReceiptsByPeriod: planRecMap,
       consumptionMode: plan?.consumptionMode ?? 'period'
     })
-    container.innerHTML = `<p class="empty">Item <b>${esc(it.sku)} · ${esc(it.name)}</b> · On hand: <b>${onHand}</b> · Safety stock: <b>${it.min}</b> · Lead time: <b>${it.leadDays}d</b> · Min POH: <b>${grid.summary.minProjectedOnHand}</b></p>` +
+    container.innerHTML = `<p>Item <b>${esc(it.sku)} · ${esc(it.name)}</b> · On hand: <b>${onHand}</b> · Safety stock: <b>${it.min}</b> · Lead time: <b>${it.leadDays}d</b> · Min POH: <b>${grid.summary.minProjectedOnHand}</b></p>` +
       table(
-        ['Period', '#Forecast', '#Actual Sales', '#Unconsumed Fcst', '#Gross Req', '#Sched Receipts', '#MPS Planned', '#Projected OH', '#Shortage', '#ATP', ''],
+        ['Period', '#Fcst', '#Sales', '#Open Fcst', '#Gross', '#Sched', '#Planned', '#Proj OH', '#Short', '#ATP', ''],
         grid.rows.map(r => [
           r.period, r.forecast, r.actualDemand, r.unconsumed, r.grossReq, r.scheduledReceipts, r.plannedReceipts,
           r.projectedOnHand,
@@ -393,6 +435,52 @@ export function planningDesk({
           enabled && plan ? btn('pln-override', 'Override', `${plan.id}:${it.id}:${r.period}`, '', r.period) : ''
         ])
       )
+  }
+
+  function mrpRowsHtml() {
+    const el = document.querySelector('#pln-mrp-results')
+    if (!el) return
+    const visible = mrp.rows.filter(r => {
+      if (chosenShortagesOnly && r.short <= 0 && r.lateQty <= 0) return false
+      const part = item(r.itemId)
+      return match(part?.sku ?? '', part?.name ?? '', r.action, r.earliestNeed, r.orderBy)
+    })
+    const rowsData = visible.map(r => {
+      const part = item(r.itemId)
+      const incoming = r.onOrder + r.inProduction
+      const driverParts = []
+      if (r.woQty) driverParts.push(`WO ${r.woQty}`)
+      if (r.salesQty) driverParts.push(`Quote ${r.salesQty}`)
+      if (r.safetyQty) driverParts.push(`Safety ${r.safetyQty}`)
+      const timing = r.urgent
+        ? badge((r.action === 'make' ? 'Start now · ' : 'Order now · ') + r.orderBy, 'orange')
+        : r.lateQty
+          ? badge('Arrives late · ' + r.lateDate, 'orange')
+          : esc(r.orderBy)
+      const acts = []
+      if (r.action === 'make' && r.short > 0 && r.bomId) {
+        const clampStart = r.orderBy < today ? today : r.orderBy
+        const clampDue = r.earliestNeed < today ? today : r.earliestNeed
+        acts.push(`<button type="button" data-do="prod-sub" data-id="${r.bomId}" data-qty="${r.suggestedQty}" data-start="${clampStart}" data-due="${clampDue}" data-name="${esc(part.sku)}" aria-description="${esc(part.sku + ' · ' + part.name)}">Plan WO</button>`)
+      } else if (canOrder && r.short > 0) {
+        acts.push(btn('order', 'Order', part.id, '', part.sku + ' · ' + part.name))
+      }
+      acts.push(btn('pln-focus-mps', 'MPS', part.id, '', part.sku))
+      return [
+        btn('detail', subCell(part.name, part.sku), part.id, 'link'),
+        badge(r.action === 'make' ? 'Make' : 'Buy', r.action === 'make' ? 'blue' : 'green'),
+        esc(driverParts.join(' · ') || '—'),
+        `${r.needed} ${esc(part.unit)}`,
+        incoming ? subCell(String(r.onHand), `+${incoming} incoming`) : r.onHand,
+        r.short ? badge(r.short + ' short', 'orange') : '0',
+        `${timing}<small>Need ${esc(r.earliestNeed)}</small>`,
+        acts.join('')
+      ]
+    })
+    el.innerHTML = list('MRP action board',
+      ['Item', 'Action', 'Drivers', '#Needed', '#Available', '#Short', 'Order / Start by', ''],
+      rowsData,
+      'No open work-order, customer quote, or safety-stock requirements right now.')
   }
 
   function planRowsHtml() {
@@ -421,6 +509,7 @@ export function planningDesk({
       'No demand forecast plans created yet.')
     saveCsv([
       ['Record', 'Number', 'Item', 'KindOrMethod', 'PeriodOrDue', 'Qty', 'Status'],
+      ...mrp.rows.map(r => ['MRP', r.action, item(r.itemId)?.sku ?? '', `WO:${r.woQty}/SO:${r.salesQty}/Safety:${r.safetyQty}`, r.orderBy, r.short, r.urgent ? 'Urgent' : 'Open']),
       ...filtered.map(p => ['ForecastPlan', p.planCode, p.name, p.method, p.startMonth, sum(forecastLines.filter(l => l.planId === p.id), l => l.effectiveQty), p.status]),
       ...plannedOrders.map(o => ['PlannedOrder', o.planNo, item(o.itemId)?.sku ?? '', o.orderKind, o.dueDate, o.qty, o.status])
     ])
@@ -458,54 +547,65 @@ export function planningDesk({
   }
 
   function render() {
-    const shortageItems = items.reduce((cnt, it) => {
-      const onHand = sum(stock.filter(s => s.itemId === it.id), s => s.qty)
-      const fcMap = {}
-      const plan = plans.find(p => p.id === selectedPlanId)
-      if (plan) for (const l of forecastLines) if (l.planId === plan.id && l.itemId === it.id) fcMap[l.period] = l.effectiveQty
-      const planRec = {}
-      for (const po of openPlanned) if (po.itemId === it.id) planRec[po.period] = (planRec[po.period] ?? 0) + po.qty
-      const periods = plan ? monthSeq(plan.startMonth, plan.horizonMonths) : monthSeq(nextMonthDate, 6)
-      const g = buildMpsGrid({ periods, onHand, safetyStock: it.min ?? 0, forecastByPeriod: fcMap, actualDemandByPeriod: actualDemandMap(it.id), scheduledReceiptsByPeriod: scheduledReceiptsMap(it.id), plannedReceiptsByPeriod: planRec, consumptionMode: plan?.consumptionMode ?? 'period' })
-      return cnt + (g.summary.shortagePeriods > 0 ? 1 : 0)
-    }, 0)
+    mrp = computeMrp()
+    const mrpShortCount = mrp.rows.filter(r => r.short > 0).length
+    const urgentLateCount = mrp.rows.filter(r => r.urgent || r.lateQty > 0).length
+    const reqBtn = canOrder && mrp.buyShortages.length
+      ? btn('pln-requisition', 'Create requisition for shortages', '', 'primary')
+      : ''
 
     document.querySelector('#body').innerHTML =
       stats([
-        ['Active demand plans', activePlanCount],
-        ['Forecast horizon units', totalForecastUnits],
+        ['MRP shortages', (mrpShortCount ? '<i class="amber"></i>' : '') + mrpShortCount],
+        ['Urgent / late', (urgentLateCount ? '<i class="amber"></i>' : '') + urgentLateCount],
         ['Open planned orders', openPlanned.length],
-        ['Items with projected shortage', (shortageItems ? '<i class="amber"></i>' : '') + shortageItems]
+        ['Active demand plans', activePlanCount + `<small>${totalForecastUnits} units</small>`]
       ]) +
       `<section>
         <div class="bar">
-          <div>
-            <h2>Master Production Schedule (MPS) &amp; Projected Available Balance</h2>
-            <p class="empty">${enabled ? 'Statistical demand planning, forecast consumption, net requirements &amp; ATP' : 'Planning writes disabled in Company setup'}</p>
+          <h2>Unified MRP action board</h2>
+          <div class="actions">
+            ${reqBtn}
+            ${enabled ? btn('pln-new-order', 'New planned order') : ''}
+            ${search('SKU, item, plans or planned orders')}
           </div>
+        </div>
+        <p>Live multi-level netting across work orders, open quotes, open POs, and safety stock. No batch run required.</p>
+        <div class="actions" style="margin-bottom:12px">
+          <label><input type="checkbox" id="pln-toggle-safety" ${chosenIncludeSafety ? 'checked' : ''}> Include safety stock</label>
+          <label><input type="checkbox" id="pln-toggle-short" ${chosenShortagesOnly ? 'checked' : ''}> Shortages &amp; late only</label>
+        </div>
+        <div id="pln-mrp-results"></div>
+      </section>
+      <section id="pln-mps-section">
+        <div class="bar">
+          <h2>Master Production Schedule (MPS) &amp; Projected Available Balance</h2>
           <div class="actions">
             ${plans.length ? `<label>Plan<select id="pln-plan-select">${plans.map(p => option(p.id, `${p.planCode} · ${p.name} (${p.status})`, p.id === selectedPlanId)).join('')}</select></label>` : ''}
             ${items.length ? `<label>Item<select id="pln-item-select">${items.map(i => option(i.id, `${i.sku} · ${i.name}`, i.id === selectedItemId)).join('')}</select></label>` : ''}
-            ${enabled ? btn('pln-new-order', 'New planned order', '', 'primary') : ''}
           </div>
         </div>
+        <p>${enabled ? 'Statistical demand planning, forecast consumption, net requirements, and ATP.' : 'Planning writes disabled in Company setup.'}</p>
         <div id="pln-mps-grid"></div>
+      </section>
+      <section>
+        <div class="bar"><h2>MPS Planned Purchase &amp; Work Orders</h2></div>
+        <div id="pln-order-list"></div>
       </section>
       <section>
         <div class="bar">
           <h2>Demand Forecast Plans</h2>
           <div class="actions">
-            ${search('plans, items or planned orders')}
             ${enabled ? btn('pln-new-plan', 'New forecast plan', '', 'primary') : ''}
           </div>
         </div>
         <div id="pln-plan-list"></div>
-      </section>
-      <section>
-        <div class="bar"><h2>MPS Planned Purchase &amp; Work Orders</h2></div>
-        <div id="pln-order-list"></div>
       </section>`
 
+    const sToggle = document.querySelector('#pln-toggle-safety')
+    if (sToggle) sToggle.onchange = () => { chosenIncludeSafety = sToggle.checked; render() }
+    const shToggle = document.querySelector('#pln-toggle-short')
+    if (shToggle) shToggle.onchange = () => { chosenShortagesOnly = shToggle.checked; mrpRowsHtml() }
     const pSel = document.querySelector('#pln-plan-select')
     if (pSel) pSel.onchange = () => { selectedPlanId = +pSel.value; mpsGridHtml() }
     const iSel = document.querySelector('#pln-item-select')
@@ -514,6 +614,7 @@ export function planningDesk({
   }
 
   function rows() {
+    mrpRowsHtml()
     mpsGridHtml()
     planRowsHtml()
     orderRowsHtml()
@@ -553,6 +654,14 @@ export function planningDesk({
   }
 
   function action(type, id, control) {
+    if (type === 'pln-focus-mps') {
+      selectedItemId = id
+      const iSel = document.querySelector('#pln-item-select')
+      if (iSel) iSel.value = String(id)
+      mpsGridHtml()
+      document.querySelector('#pln-mps-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
     if (!enabled && type !== 'pln-paper') {
       return dialog('Module disabled', '<p>Enable the Demand Planning module in Company setup first.</p>' + btn('close', 'Close'))
     }
@@ -681,5 +790,5 @@ export function planningDesk({
     }
   }
 
-  return { render, rows, action }
+  return { render, rows, action, buyShortages: () => mrp.buyShortages }
 }
