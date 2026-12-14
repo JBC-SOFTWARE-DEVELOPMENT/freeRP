@@ -115,7 +115,7 @@ export function payablesCommand(form) {
 
 export function payablesDesk({
   data, entityId, company, events, orders, bills, directory, accounts, btn, badge, stats, table, list, search, esc, option, dialog,
-  money, number, input, select, dollars, sum, match, po, saveCsv
+  money, number, input, select, dollars, sum, match, po, saveCsv, download = null, headers = null, mode = 'books', actor = null
 }) {
   const scoped = r => r.entityId === entityId
   const order = id => orders.find(o => o.id === id)
@@ -171,7 +171,7 @@ export function payablesDesk({
     r.count,
     money(r.totalAmount),
     esc(r.ref || '—'),
-    btn('ap-run-paper', 'Remittance', r.id, '', r.runCode)
+    btn('ap-run-paper', 'Remittance', r.id, '', r.runCode) + (actor?.role === 'owner' ? btn('ap-run-nacha', 'Export .ach', r.id, '', r.runCode) : '')
   ])
 
   function rows() {
@@ -362,6 +362,104 @@ export function payablesDesk({
         <div class="actions">${btn('close', 'Cancel')}<button class="primary">Apply credit memo</button></div></form>`)
       document.querySelector('dialog form [name=amount]').max = (row.balance / 100).toFixed(2)
       document.querySelector('dialog form [name=ref]').focus()
+      return
+    }
+
+    if (type === 'ap-run-nacha') {
+      const run = entityRuns.find(r => r.id === id)
+      const rLines = runLinesAll.filter(l => l.runId === id)
+      const uniqueSuppliers = [...new Set(rLines.map(l => l.supplier))]
+      dialog(`Export NACHA .ach · ${esc(run.runCode)}`, `<form id="ap-nacha-form">
+        <p>${esc(run.runCode)} · ${run.postingDate} · ${rLines.length} lines · <b>${money(run.totalAmount)}</b>. Nothing is transmitted automatically; upload the downloaded .ach file to your bank.</p>
+        <p id="ap-orig-status" role="status">Checking saved ACH originator…</p>
+        <div class="fields">
+          <label>Effective entry date<input type="date" name="effectiveDate" required value="${esc(run.postingDate)}"></label>
+          ${select('secCode', 'SEC class code', option('CCD', 'CCD · Corporate vendor payments', true) + option('PPD', 'PPD · Individual / contractor payments'))}
+        </div>
+        <details id="ap-orig-box">
+          <summary>Originator bank details (saved locally outside SQLite)</summary>
+          <div class="fields">
+            <label>Company name (max 16)<input name="origName" maxlength="16" value="${esc((company(entityId) ?? '').slice(0, 16))}"></label>
+            <label>Company / IRS ID (max 10)<input name="origCompanyId" maxlength="10" placeholder="123456789"></label>
+            <label>Origin bank name<input name="origBank" maxlength="23" value="${esc(run.bankAccount.slice(0, 23))}"></label>
+            <label>Originator 9-digit ABA routing<input name="origRouting" maxlength="9" inputmode="numeric" pattern="[0-9]{9}"></label>
+            <label>Originator account number<input name="origAccount" maxlength="17" inputmode="numeric" pattern="[0-9]{4,17}"></label>
+          </div>
+        </details>
+        <fieldset><legend>Receiving supplier bank details</legend>
+          ${uniqueSuppliers.map((sup, idx) => `<div class="fields proc-line">
+            <label>${esc(sup)} · Routing (9 digits)<input name="recRouting_${idx}" required maxlength="9" inputmode="numeric" pattern="[0-9]{9}"></label>
+            <label>Account number<input name="recAccount_${idx}" required maxlength="17" inputmode="numeric" pattern="[0-9]{4,17}"></label>
+            ${select(`recType_${idx}`, 'Type', option('checking', 'Checking', true) + option('savings', 'Savings'))}
+          </div>`).join('')}
+        </fieldset>
+        <p role="alert"></p><div class="actions">${btn('close', 'Cancel')}<button class="primary">Download .ach file</button></div>
+      </form>`)
+      const form = document.querySelector('#ap-nacha-form'), alertEl = form.querySelector('[role=alert]'), origStatus = form.querySelector('#ap-orig-status')
+      let origConfigured = false
+      fetch('/api/v1/rails/status', { headers }).then(r => r.json()).then(st => {
+        origConfigured = Boolean(st?.achOriginator?.configured)
+        origStatus.textContent = origConfigured
+          ? `Originator configured: ${st.achOriginator.companyName} (routing ••••${st.achOriginator.routingLast4}, acct ••••${st.achOriginator.accountLast4}).`
+          : 'Enter your company originator routing & account below to save locally.'
+        if (!origConfigured) form.querySelector('#ap-orig-box').open = true
+      }).catch(() => { origStatus.textContent = 'Enter originator details below if not saved yet.' })
+      form.onsubmit = async ev => {
+        ev.preventDefault()
+        alertEl.textContent = ''
+        const f = form.elements
+        const submitBtn = form.querySelector('.primary')
+        submitBtn.disabled = true
+        try {
+          const origRouting = f.origRouting.value.trim()
+          const origAccount = f.origAccount.value.trim()
+          if (origRouting || origAccount || !origConfigured) {
+            const cfgRes = await fetch('/api/v1/rails/config', {
+              method: 'POST',
+              headers: { ...headers, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                achOriginator: {
+                  companyName: f.origName.value.trim(),
+                  companyId: f.origCompanyId.value.trim(),
+                  bankName: f.origBank.value.trim(),
+                  routingNumber: origRouting,
+                  accountNumber: origAccount,
+                  accountType: 'checking'
+                }
+              })
+            })
+            const cfgOut = await cfgRes.json()
+            if (!cfgRes.ok) throw new Error(cfgOut)
+            origConfigured = Boolean(cfgOut?.achOriginator?.configured)
+          }
+          const recipients = {}
+          uniqueSuppliers.forEach((sup, idx) => {
+            recipients[sup] = {
+              routingNumber: f[`recRouting_${idx}`].value.trim(),
+              accountNumber: f[`recAccount_${idx}`].value.trim(),
+              accountType: f[`recType_${idx}`].value
+            }
+          })
+          const res = await fetch('/api/v1/rails/nacha', {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              mode, entityId, runId: run.id,
+              effectiveDate: f.effectiveDate.value,
+              secCode: f.secCode.value,
+              recipients
+            })
+          })
+          const out = await res.json()
+          if (!res.ok) throw new Error(out)
+          download?.(out.filename, out.content, 'text/plain;charset=utf-8')
+          document.querySelector('dialog').close()
+        } catch (err) {
+          alertEl.textContent = err.message
+        } finally {
+          submitBtn.disabled = false
+        }
+      }
       return
     }
 

@@ -85,7 +85,14 @@ function password(s) {
   return s
 }
 
-export function identity(db,dir) {
+function isSecureRequest(req, trustProxy) {
+  if (req.socket?.encrypted) return true
+  if (!trustProxy) return false
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase()
+  return proto === 'https'
+}
+
+export function identity(db, dir, { trustProxy = false } = {}) {
   const path=join(dir,'setup-code.txt')
   const unclaimed=()=>!db.prepare("SELECT 1 FROM users WHERE role='owner'").get()
   if (unclaimed() && !existsSync(path)) writeFileSync(path,token(),{flag:'wx',mode:0o600})
@@ -126,7 +133,8 @@ export function identity(db,dir) {
     sessions.delete(key(req))
     for (const [k,s] of sessions) if (s.idle<=time || s.expires<=time) sessions.delete(k)
     sessions.set(id,{userId,nonce:token(),expires:time+8*3600000,idle:time+30*60000})
-    res.setHeader('Set-Cookie',sessionName(req)+'='+id+'; Path=/api/v1; HttpOnly; SameSite=Strict')
+    const secure = isSecureRequest(req, trustProxy) ? '; Secure' : ''
+    res.setHeader('Set-Cookie',sessionName(req)+'='+id+'; Path=/api/v1; HttpOnly; SameSite=Strict'+secure)
     return {signedIn:true}
   }
   function change(actor,action,target,write) {
@@ -155,7 +163,8 @@ export function identity(db,dir) {
     const {type}=cmd
     if (type==='logout') {
       sessions.delete(key(req))
-      res.setHeader('Set-Cookie',sessionName(req)+'=; Path=/api/v1; HttpOnly; SameSite=Strict; Max-Age=0')
+      const secure = isSecureRequest(req, trustProxy) ? '; Secure' : ''
+      res.setHeader('Set-Cookie',sessionName(req)+'=; Path=/api/v1; HttpOnly; SameSite=Strict; Max-Age=0'+secure)
       return {signedIn:false}
     }
     if (type==='login') {

@@ -166,7 +166,7 @@ export function taxCommand(form) {
 let chosen1099Year
 export function taxDesk({
   data, entityId, company, events, directory, accounts, btn, badge, stats, table, list, search, esc, option, dialog,
-  money, number, input, select, sum, match, sub, saveCsv, enabled = true
+  money, number, input, select, sum, match, sub, saveCsv, downloadCsv = null, enabled = true
 }) {
   const scoped = r => r.entityId === entityId
   const today = new Date().toISOString().slice(0, 10)
@@ -206,7 +206,7 @@ export function taxDesk({
     ])
 
     const retTable = visibleReturns.map(r => {
-      const acts = [btn('tax-return-paper', 'Worksheet', r.id, '', r.returnCode)]
+      const acts = [btn('tax-return-paper', 'Worksheet', r.id, '', r.returnCode), btn('tax-return-csv', 'Filing CSV', r.id, '', r.returnCode)]
       if (enabled && r.status === 'draft') acts.push(btn('tax-return-file', 'File', r.id, 'primary', r.returnCode))
       if (enabled && r.status === 'filed') acts.push(btn('tax-return-remit', 'Remit', r.id, 'primary', r.returnCode))
       if (r.status === 'draft' || r.status === 'filed') acts.push(btn('tax-return-void', 'Void', r.id, '', r.returnCode))
@@ -284,7 +284,7 @@ export function taxDesk({
       <div id="tax-certs-results"></div></section>
       <section><div class="bar"><h2>1099-NEC / 1099-MISC vendor compliance</h2>
       <label>Tax year<input id="tax-1099-year" type="number" min="2020" max="2099" value="${esc(selectedYear)}"></label>
-      <div class="actions">${enabled ? btn('tax-vendor-new', 'Configure 1099 vendor') : ''}${btn('tax-1099-paper', '1099 Summary')}</div></div>
+      <div class="actions">${enabled ? btn('tax-vendor-new', 'Configure 1099 vendor') : ''}${btn('tax-1099-iris-csv', 'Download IRIS 1099 CSV')}${btn('tax-1099-paper', '1099 Summary')}</div></div>
       <div id="tax-1099-results"></div></section>`
     const yrEl = document.querySelector('#tax-1099-year')
     if (yrEl) {
@@ -463,6 +463,40 @@ export function taxDesk({
         ])}
         ${r.remitDate ? `<p>Remitted ${r.remitDate}${r.bankAccount ? ' from ' + esc(r.bankAccount) : ''}</p>` : ''}
       </article><div class="actions">${btn('close', 'Close')}${btn('print-sale', 'Print or save PDF', '', 'primary')}</div>`)
+      return
+    }
+
+    if (type === 'tax-return-csv') {
+      const r = returns.find(x => x.id === id)
+      if (!r || !downloadCsv) return
+      downloadCsv(`tax-return-${r.returnCode}.csv`, [
+        ['ReturnCode', 'Entity', 'Jurisdiction', 'PeriodStart', 'PeriodEnd', 'GrossSales', 'ExemptSales', 'TaxableSales', 'TaxCollected', 'Adjustments', 'NetTaxDue', 'Status', 'FilingRef'],
+        [
+          r.returnCode, company(entityId) ?? '', r.jurisdiction, r.periodStart, r.periodEnd,
+          (r.grossSales / 100).toFixed(2), (r.exemptSales / 100).toFixed(2), (r.taxableSales / 100).toFixed(2),
+          (r.taxCollected / 100).toFixed(2), (r.adjustmentAmount / 100).toFixed(2), (r.netDue / 100).toFixed(2),
+          r.status, r.filingRef || ''
+        ]
+      ])
+      return
+    }
+
+    if (type === 'tax-1099-iris-csv') {
+      if (!downloadCsv) return
+      downloadCsv(`iris-1099-${selectedYear}.csv`, [
+        ['TaxYear', 'FormType', 'PayerName', 'PayerTIN', 'RecipientName', 'RecipientTINLast4', 'Box1NonemployeeComp', 'ThresholdMet', 'Status'],
+        ...rows1099.map(r => [
+          selectedYear,
+          r.formType.replaceAll('_', '-').toUpperCase(),
+          company(entityId) ?? '',
+          '',
+          r.supplier,
+          r.tinLast4 || '',
+          (r.totalPaid / 100).toFixed(2),
+          r.reportable ? 'Yes' : 'No',
+          r.formType === 'exempt' ? 'Exempt' : r.reportable ? 'Reportable' : 'Below threshold'
+        ])
+      ])
       return
     }
 

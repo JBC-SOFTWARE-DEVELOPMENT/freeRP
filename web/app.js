@@ -257,7 +257,7 @@ function render() {
     qc.render()
   }
   else if (page === 'bills') {
-    paying = payablesDesk({data,entityId,company,events,orders,bills,directory,accounts:data.accounts.filter(a=>!a.entityId||a.entityId===entityId),btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,money,number,input,select,dollars,sum,match,po,saveCsv:rows=>{csv=rows}})
+    paying = payablesDesk({data,entityId,company,events,orders,bills,directory,accounts:data.accounts.filter(a=>!a.entityId||a.entityId===entityId),btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,money,number,input,select,dollars,sum,match,po,saveCsv:rows=>{csv=rows},download,headers,mode,actor})
     paying.render()
   }
   else if (page === 'contracts') {
@@ -277,7 +277,7 @@ function render() {
     pln.render()
   }
   else if (page === 'receivables') {
-    collecting = receivablesDesk({enabled:available('sales'),data,entityId,company,events,directory,accounts:data.accounts.filter(a=>!a.entityId||a.entityId===entityId),btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,money,number,input,select,dollars,sum,match,saveCsv:rows=>{csv=rows}})
+    collecting = receivablesDesk({enabled:available('sales'),data,entityId,company,events,directory,accounts:data.accounts.filter(a=>!a.entityId||a.entityId===entityId),btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,money,number,input,select,dollars,sum,match,saveCsv:rows=>{csv=rows},headers,mode,actor})
     collecting.render()
   }
   else if (page === 'shipping') {
@@ -289,7 +289,7 @@ function render() {
     treas.render()
   }
   else if (page === 'tax') {
-    taxView = taxDesk({data,entityId,company,events,directory,accounts:data.accounts.filter(a=>!a.entityId||a.entityId===entityId),btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,money,number,input,select,sum,match,sub,saveCsv:rows=>{csv=rows},enabled:available('tax')})
+    taxView = taxDesk({data,entityId,company,events,directory,accounts:data.accounts.filter(a=>!a.entityId||a.entityId===entityId),btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,money,number,input,select,sum,match,sub,saveCsv:rows=>{csv=rows},downloadCsv,enabled:available('tax')})
     taxView.render()
   }
   else if (page === 'assistant') {
@@ -920,6 +920,7 @@ async function saveBackup(control) {
 modal.onsubmit = async event => {
   event.preventDefault()
   const form = event.target
+  if (!form.dataset.type) return
   const command = { entityId, type:form.dataset.type }
   const fields = new FormData(form)
   const sourcingForm=command.type.startsWith('src-')

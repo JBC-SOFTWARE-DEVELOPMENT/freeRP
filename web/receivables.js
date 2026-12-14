@@ -148,7 +148,7 @@ const dunningText = {
 export function receivablesDesk({
   enabled,
   data, entityId, company, events, directory, accounts, btn, badge, stats, table, list, search, esc, option, dialog,
-  money, number, input, select, dollars, sum, match, saveCsv
+  money, number, input, select, dollars, sum, match, saveCsv, headers = null, mode = 'books', actor = null
 }) {
   const scoped = r => r.entityId === entityId
   const today = new Date().toISOString().slice(0, 10)
@@ -231,6 +231,7 @@ export function receivablesDesk({
         act.push(btn(inDispute ? 'ar-resolve' : 'ar-dispute', inDispute ? 'Resolve' : 'Dispute', enc, '', r.ref))
         act.push(btn('ar-credit', 'Credit', enc, '', r.ref))
         act.push(btn('ar-writeoff', 'Write-off', enc, '', r.ref))
+        if (actor?.role === 'owner') act.push(btn('ar-pay-link', 'Pay link', enc, '', r.ref))
         if (r.targetType === 'arInvoice' && r.paidAmount === 0) act.push(btn('ar-void', 'Void', r.targetId, '', r.ref))
       }
       act.push(btn('ar-statement', 'Statement', encodeURIComponent(r.customer), '', r.customer))
@@ -266,7 +267,7 @@ export function receivablesDesk({
         money(aging.current), money(aging.d1_30), money(aging.d31_60), money(aging.d61_90), money(aging.d90plus)
       ]])}</section>
       <section><div class="bar"><h2>Customer invoices &amp; disputes</h2>
-        <div class="actions">${enabled?'':'Sales is off. Statements and receipts remain available.'}</div>
+        <div class="actions">${actor?.role === 'owner' ? btn('ar-rails-setup', 'BYO Stripe / Square') : ''}${enabled ? '' : 'Sales is off. Statements and receipts remain available.'}</div>
         ${search('invoices, customers or accounts')}</div>
       <div id="results"></div></section>
       <section><div class="bar"><h2>Batch receipts</h2><div class="actions">${enabled?btn('ar-receipt', 'New batch receipt'):''}</div></div>
@@ -299,6 +300,103 @@ export function receivablesDesk({
   }
 
   function action(type, id, rawId) {
+    if (type === 'ar-rails-setup' && actor?.role === 'owner') {
+      dialog('BYO Stripe / Square payment links', `<form id="ar-rails-form">
+        <p>Keys save to <code>rails-keys.json</code> outside SQLite and backups. Payment links go directly to Stripe or Square so freeRP never touches card numbers.</p>
+        <p id="ar-rails-status" role="status">Checking saved keys…</p>
+        <div class="fields">
+          <label>Stripe secret key (blank to leave unchanged; clear below to remove)<input name="stripeApiKey" type="password" autocomplete="off" placeholder="sk_live_... or sk_test_..."></label>
+          <label><input type="checkbox" name="clearStripe"> Clear saved Stripe key</label>
+          <label>Square access token<input name="squareAccessToken" type="password" autocomplete="off" placeholder="EAAA..."></label>
+          <label>Square location ID<input name="squareLocationId" maxlength="64" placeholder="L..."></label>
+          <label><input type="checkbox" name="clearSquare"> Clear saved Square token</label>
+        </div>
+        <p role="alert"></p><div class="actions">${btn('close', 'Cancel')}<button class="primary">Save keys</button></div>
+      </form>`)
+      const form = document.querySelector('#ar-rails-form'), statusEl = form.querySelector('#ar-rails-status'), alertEl = form.querySelector('[role=alert]')
+      fetch('/api/v1/rails/status', { headers }).then(r => r.json()).then(st => {
+        statusEl.textContent = `Stripe: ${st.stripe?.hasKey ? 'saved (••••' + st.stripe.keyHint + ')' : 'not configured'} · Square: ${st.square?.hasKey ? 'saved (••••' + st.square.keyHint + ')' : 'not configured'}`
+        if (st.square?.locationId) form.elements.squareLocationId.value = st.square.locationId
+      }).catch(() => { statusEl.textContent = 'Enter credentials below.' })
+      form.onsubmit = async ev => {
+        ev.preventDefault()
+        alertEl.textContent = ''
+        const f = form.elements, payload = {}
+        if (f.clearStripe.checked) payload.stripeApiKey = ''
+        else if (f.stripeApiKey.value.trim()) payload.stripeApiKey = f.stripeApiKey.value.trim()
+        if (f.clearSquare.checked) payload.squareAccessToken = ''
+        else if (f.squareAccessToken.value.trim()) payload.squareAccessToken = f.squareAccessToken.value.trim()
+        if (f.squareLocationId.value.trim() && !f.clearSquare.checked) payload.squareLocationId = f.squareLocationId.value.trim()
+        const submitBtn = form.querySelector('.primary')
+        submitBtn.disabled = true
+        try {
+          const res = await fetch('/api/v1/rails/config', {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          })
+          const out = await res.json()
+          if (!res.ok) throw new Error(out)
+          document.querySelector('dialog').close()
+        } catch (err) {
+          alertEl.textContent = err.message
+        } finally {
+          submitBtn.disabled = false
+        }
+      }
+      return
+    }
+
+    if (type === 'ar-pay-link' && actor?.role === 'owner') {
+      const { targetType, targetId } = decodeRef(rawId)
+      const doc = allDocs.find(d => d.targetType === targetType && d.targetId === targetId)
+      if (!doc) return
+      dialog(`Create payment link · ${esc(doc.ref)}`, `<form id="ar-link-form">
+        <p>${esc(doc.customer)} · Open balance <b>${money(doc.balance)}</b></p>
+        <div class="fields">
+          ${select('provider', 'Provider', option('stripe', 'Stripe Checkout', true) + option('square', 'Square Payment Link'))}
+          ${dollars('amount', 'Amount ($)', (doc.balance / 100).toFixed(2))}
+          ${input('reference', 'Reference', doc.ref)}
+          ${input('description', 'Description', `${company(entityId) ?? 'Invoice'} · ${doc.ref}`)}
+          <label>Stripe success URL (optional)<input name="successUrl" placeholder="https://jbcdevelopment.dev/paid"></label>
+          <label>Stripe cancel URL (optional)<input name="cancelUrl" placeholder="https://jbcdevelopment.dev/cancelled"></label>
+        </div>
+        <div id="ar-link-result"></div>
+        <p role="alert"></p><div class="actions">${btn('close', 'Close')}<button class="primary">Generate link</button></div>
+      </form>`)
+      const form = document.querySelector('#ar-link-form'), alertEl = form.querySelector('[role=alert]'), resBox = form.querySelector('#ar-link-result')
+      form.onsubmit = async ev => {
+        ev.preventDefault()
+        alertEl.textContent = ''
+        resBox.replaceChildren()
+        const f = form.elements, submitBtn = form.querySelector('.primary')
+        submitBtn.disabled = true
+        try {
+          const res = await fetch('/api/v1/rails/payment-link', {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              provider: f.provider.value,
+              amountCents: Math.round(Number(f.amount.value || 0) * 100),
+              currency: 'USD',
+              reference: f.reference.value.trim(),
+              description: f.description.value.trim(),
+              successUrl: f.successUrl.value.trim(),
+              cancelUrl: f.cancelUrl.value.trim()
+            })
+          })
+          const out = await res.json()
+          if (!res.ok) throw new Error(out)
+          resBox.innerHTML = `<p><b>Hosted URL (${esc(out.provider)}):</b> <a href="${esc(out.url)}" target="_blank" rel="noopener noreferrer">${esc(out.url)}</a></p>`
+        } catch (err) {
+          alertEl.textContent = err.message
+        } finally {
+          submitBtn.disabled = false
+        }
+      }
+      return
+    }
+
     if (!enabled && !['ar-statement','ar-receipt-print','ar-dunning-print'].includes(type)) return
     const bankOpts = accounts.filter(a => a.kind === 'bank').map(a => option(a.name, a.name)).join('')
     const revAccts = accounts.filter(a => !a.controlled && ['income', 'liability'].includes(a.kind) && a.name !== 'Sales tax payable')

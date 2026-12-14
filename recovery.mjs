@@ -124,6 +124,9 @@ export async function restore(folder, dest) {
   writeFileSync(marker, '', { flag: 'wx' })
   for (const name of files) {
     const path = join(dest, name)
+    for (const suffix of ['-wal', '-shm']) {
+      try { unlinkSync(path + suffix) } catch {}
+    }
     copyFileSync(join(folder, name), path, constants.COPYFILE_EXCL)
     if (await hash(path) !== manifest.sha256[name]) throw new Error('Restored file does not match backup.')
     inspect(path, true)
