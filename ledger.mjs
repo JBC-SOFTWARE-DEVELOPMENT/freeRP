@@ -18,8 +18,46 @@ import { initMaintenance, maintenanceTypes, maintenance, maintenanceState, verif
 
 import { initPayables, payablesTypes, payables, payablesState, isApOnHold } from './payables.mjs'
 import { initPeople } from './people.mjs'
+import { initGroup, verifyGroup, groupTypes, group, groupState } from './group.mjs'
+import { initContracts, verifyContracts, contractTypes, contracts, contractState } from './contracts.mjs'
+import { initEngineering, verifyEngineering, engineeringTypes, engineering, engineeringState } from './engineering.mjs'
+import { initExpenses, verifyExpenses, expenseTypes, expenses, expensesState } from './expenses.mjs'
+import { initPlanning, verifyPlanning, planningTypes, planning, planningState } from './planning.mjs'
+import { initQuality, verifyQuality, qualityTypes, quality, qualityState } from './quality.mjs'
+import { initReceivables, verifyReceivables, receivablesTypes, receivables, receivablesState } from './receivables.mjs'
+import { initShipping, verifyShipping, shippingTypes, shipping, shippingState } from './shipping.mjs'
+import { initTreasury, verifyTreasury, treasuryTypes, treasury, treasuryState } from './treasury.mjs'
 
-export const schemaVersion = 21
+import { initCrm, verifyCrm, crmState } from './crm.mjs'
+export const schemaVersion = 23
+
+// Each isolated v22 branch shipped exactly one of these layouts.
+const extensions=[
+  [initGroup,verifyGroup,'entityCurrencies,fxRates,consolGroups,consolMembers,consolMaps,icEliminations,icEliminationLines'],
+  [initContracts,verifyContracts,'installedUnits,serviceContracts,contractUnits,contractBills,warrantyClaims'],
+  [initCrm,verifyCrm,'crmHistory'],
+  [initEngineering,verifyEngineering,'itemRevisions,engDocuments,ecrs,ecos,ecoBomChanges,ecoApprovals,ecoDocuments'],
+  [initExpenses,verifyExpenses,'expensePolicies,cardTransactions,expenseReports,expenseLines,cardSettlements'],
+  [initPlanning,verifyPlanning,'forecastPlans,forecastLines,planningParams,plannedOrders'],
+  [initQuality,verifyQuality,'qmPlans,qmSpecs,qmLots,qmResults,qmNcrs'],
+  [initReceivables,verifyReceivables,'arInvoices,arInvoiceLines,arDisputes,arAdjustments,arReceiptBatches,arReceiptLines,arDunningRuns,arDunningNotices'],
+  [initShipping,verifyShipping,'shipments,shipmentLines,handlingUnits,handlingUnitItems,landedCosts,landedCostLines,freightSettlements'],
+  [initTreasury,verifyTreasury,'bankTransfers,debtFacilities,debtSchedules,cashForecastItems']
+]
+
+export function inspectExtensions(db,version) {
+  const tables=new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(r=>r.name))
+  const present=extensions.filter(([,,names])=>{
+    const keys=names.split(',')
+    const count=keys.filter(name=>tables.has(name)).length
+    if (count && count!==keys.length) throw Error('Incomplete module tables. Restore a verified backup.')
+    return count
+  })
+  if (present.length!==(version===22?1:extensions.length))
+    throw Error('Unrecognized development database. Keep the original and check the branch with its author.')
+  for (const [,verify] of present) verify(db,version)
+  return present
+}
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -142,6 +180,16 @@ export function init(db) {
     if (version<19) initMaintenance(db)
     if (version<20) initPayables(db)
     if (version<21) initPeople(db)
+    if (version<23) {
+      const existing=version===22?inspectExtensions(db,version):[]
+      const collision=db.prepare(`SELECT name FROM accounts WHERE name COLLATE NOCASE IN (
+        'Employee reimbursements payable','Corporate card payable','Freight & duty clearing',
+        'Debt & loans payable','Travel & expenses','Interest expense') LIMIT 1`).get()
+      if (collision) throw Error('A custom account uses the new built-in name "'+collision.name+
+        '". Upgrade stopped. Keep the original and review account mapping on a copy.')
+      for (const extension of extensions) if (!existing.includes(extension)) extension[0](db)
+      db.exec('PRAGMA user_version=23')
+    }
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -196,6 +244,16 @@ export function state(db) {
     ...warehouseState(db),
     ...salesState(db),
     ...payablesState(db),
+    ...groupState(db),
+    ...contractState(db),
+    ...crmState(db),
+    ...engineeringState(db),
+    ...expensesState(db),
+    ...planningState(db),
+    ...qualityState(db),
+    ...receivablesState(db),
+    ...shippingState(db),
+    ...treasuryState(db),
     sales,
     contacts: db.prepare('SELECT * FROM contacts ORDER BY id').all(),
     changes: db.prepare('SELECT * FROM changes ORDER BY id').all().map(r => ({...r,previous:JSON.parse(r.previous)})),
@@ -225,6 +283,30 @@ export function post(db, command) {
         : command.type === 'recurringSave' ? 'That recurring template name already exists in this company.'
         : command.type === 'apVoucher' ? 'That supplier invoice reference already exists.'
         : command.type === 'apCredit' ? 'That credit memo reference already exists for this supplier.'
+        : command.type === 'consolGroup' ? 'That consolidation group code already exists.'
+        : command.type === 'icElimination' ? 'That elimination reference already exists.'
+        : command.type === 'installedUnit' ? 'That installed unit code already exists.'
+        : command.type === 'serviceContract' ? 'That service contract code already exists.'
+        : command.type === 'contractBill' ? 'That contract bill reference already exists.'
+        : command.type === 'warrantyClaim' ? 'That warranty claim code already exists.'
+        : command.type === 'ecrCreate' ? 'That ECR number already exists in this company.'
+        : command.type === 'ecoCreate' ? 'That ECO number already exists in this company.'
+        : command.type === 'docSave' ? 'That document number and revision already exist in this company.'
+        : command.type === 'expenseSubmit' ? 'That expense report number already exists in this company.'
+        : command.type === 'cardImport' ? 'That corporate card reference already exists in this company.'
+        : command.type === 'forecastCreate' ? 'That forecast plan code already exists in this company.'
+        : command.type === 'planOrderCreate' ? 'That planned order number already exists in this company.'
+        : command.type === 'qmPlan' ? 'That inspection plan code already exists in this company.'
+        : command.type === 'qmLot' ? 'That inspection lot code already exists in this company.'
+        : command.type === 'qmNcr' ? 'That NCR code already exists in this company.'
+        : command.type === 'arInvoice' ? 'That customer invoice reference already exists.'
+        : ['arCredit','arWriteOff'].includes(command.type) ? 'That adjustment reference already exists for this customer.'
+        : command.type === 'shipmentCreate' ? 'That shipment number already exists in this company.'
+        : command.type === 'shipmentPack' ? 'Each handling unit code on a shipment must be unique.'
+        : command.type === 'landedCost' ? (error.message.includes('voucherNo') ? 'That landed cost voucher number already exists.' : 'That freight or customs reference already exists for this carrier.')
+        : command.type === 'freightSettle' ? 'That invoice reference already exists for this supplier.'
+        : command.type === 'treasuryTransfer' ? 'That transfer number already exists in this company.'
+        : command.type === 'debtCreate' ? 'That debt facility number already exists in this company.'
         : error.message.includes('items.barcode') ? 'That barcode already exists.' : 'This SKU already exists in that company.')
     throw error
   }
@@ -319,6 +401,15 @@ function record(db, cmd, quote, sameInvoice = false) {
   if (type==='close') verifyMaintenance(db)
   if (financeTypes.includes(type)) return finance(db,cmd,journal)
   if (payablesTypes.includes(type)) return payables(db,cmd,journal)
+  if (groupTypes.includes(type)) return group(db,cmd)
+  if (contractTypes.includes(type)) return contracts(db,cmd,journal)
+  if (engineeringTypes.includes(type)) return engineering(db,cmd,journal)
+  if (expenseTypes.includes(type)) return expenses(db,cmd,journal)
+  if (planningTypes.includes(type)) return planning(db,cmd,journal,record)
+  if (qualityTypes.includes(type)) return quality(db,cmd,journal)
+  if (receivablesTypes.includes(type)) return receivables(db,cmd,journal)
+  if (shippingTypes.includes(type)) return shipping(db,cmd,journal)
+  if (treasuryTypes.includes(type)) return treasury(db,cmd,journal)
   if (productionTypes.includes(type) || type==='cancelWork') return production(db,cmd,journal)
   if (jobTypes.includes(type)) return jobs(db,cmd,journal)
   if (salesTypes.includes(type)) return sales(db,cmd,journal)

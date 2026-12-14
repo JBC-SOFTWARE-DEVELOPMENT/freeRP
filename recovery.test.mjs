@@ -1,3 +1,16 @@
+const dropExtensions=`DROP TABLE icEliminationLines; DROP TABLE icEliminations; DROP TABLE consolMaps; DROP TABLE consolMembers; DROP TABLE consolGroups;
+    DROP TABLE fxRates; DROP TABLE entityCurrencies;
+    DROP TABLE warrantyClaims; DROP TABLE contractBills; DROP TABLE contractUnits; DROP TABLE serviceContracts; DROP TABLE installedUnits;
+    DROP INDEX contractRole; ALTER TABLE accounts DROP COLUMN contractRole;
+    DROP TABLE crmHistory; DROP TABLE ecoDocuments; DROP TABLE ecoApprovals; DROP TABLE ecoBomChanges; DROP TABLE ecos; DROP TABLE ecrs; DROP TABLE engDocuments; DROP TABLE itemRevisions;
+    DROP TABLE cardSettlements; DROP TABLE expenseLines; DROP TABLE expenseReports; DROP TABLE cardTransactions; DROP TABLE expensePolicies;
+    DROP TABLE plannedOrders; DROP TABLE planningParams; DROP TABLE forecastLines; DROP TABLE forecastPlans;
+    DROP TABLE qmNcrs; DROP TABLE qmResults; DROP TABLE qmLots; DROP TABLE qmSpecs; DROP TABLE qmPlans;
+    DROP TABLE arDunningNotices; DROP TABLE arDunningRuns; DROP TABLE arReceiptLines; DROP TABLE arReceiptBatches;
+    DROP TABLE arAdjustments; DROP TABLE arDisputes; DROP TABLE arInvoiceLines; DROP INDEX arInvoiceRef; DROP TABLE arInvoices;
+    DROP TABLE freightSettlements; DROP TABLE landedCostLines; DROP TABLE landedCosts; DROP TABLE handlingUnitItems; DROP TABLE handlingUnits; DROP TABLE shipmentLines; DROP TABLE shipments;
+    DROP TABLE cashForecastItems; DROP TABLE debtSchedules; DROP TABLE debtFacilities; DROP TABLE bankTransfers;`
+
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -528,7 +541,8 @@ test('upgrade a pre-maintenance register, restore a service payment and reject d
   const entityId=post(db,{type:'entity',name:'Practice'})
   const send=(type,fields)=>post(db,{type,entityId,postingDate:'2024-01-05',reason:'Inspection',...fields})
   const assetId=send('assetCreate',{name:'Van',code:'FA-V',cost:150000,lifeMonths:48})
-  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
+  for (const d of [db,open('sample.sqlite')]) d.exec(`${dropExtensions}
+    DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
     DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds; DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers; DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans; PRAGMA user_version=18`)
   await verify(await startupBackup(dir))
   init(db)
@@ -578,6 +592,8 @@ test('fixed assets, depreciation, recurring journals and pre-18 startupBackup ve
   for (const file of ['books.sqlite', 'sample.sqlite']) {
     const d = open(file, copy3)
     d.exec(`
+      ${dropExtensions}
+      DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
       DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans;
       DROP TABLE recurringRuns; DROP TABLE recurringTemplates; DROP TABLE assetDepreciations; DROP TABLE fixedAssets;
       DROP INDEX assetRole; ALTER TABLE accounts DROP COLUMN assetRole;
@@ -639,6 +655,7 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   for (const file of ['books.sqlite', 'sample.sqlite']) {
     const d = open(file, copy4)
     d.exec(`
+      ${dropExtensions}
       DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
       DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds;
       DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers;
@@ -652,4 +669,537 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   const pre20Snap = await startupBackup(copy4)
   assert.ok(pre20Snap)
   await verify(pre20Snap)
+})
+
+test('group consolidation FX rates, groups, mappings, eliminations and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'ParentCo' })
+  const subId = post(db, { type: 'entity', name: 'SubCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('modules', { enabled: ['finance', 'consolidation'] })
+  send('entityCurrency', { targetEntityId: entityId, currency: 'USD' })
+  send('entityCurrency', { targetEntityId: subId, currency: 'EUR' })
+  send('fxRate', { fromCurrency: 'EUR', toCurrency: 'USD', effectiveDate: '2026-01-31', closingRate: 1100000 })
+  const groupId = send('consolGroup', {
+    name: 'Global', reportingCurrency: 'USD',
+    members: [{ memberEntityId: entityId, ownershipPct: 100, method: 'full' }, { memberEntityId: subId, ownershipPct: 80, method: 'full' }]
+  })
+  send('consolMap', { groupId, memberEntityId: subId, sourceAccount: 'Local Sales', groupAccount: 'Sales' })
+  const elimId = send('icElimination', {
+    groupId, period: '2026-01', category: 'ic_sales_cogs', description: 'IC elim',
+    lines: [{ account: 'Sales', kind: 'income', debit: 1000, credit: 0 }, { account: 'Cost of goods sold', kind: 'expense', debit: 0, credit: 1000 }]
+  })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'gccopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: unbalanced elimination
+  r1.prepare('UPDATE icEliminationLines SET debit=2000 WHERE eliminationId=? AND debit>0').run(elimId)
+  await assert.rejects(backup(copy1), /does not balance/)
+
+  // Tamper 2: invalid currency length
+  const copy2 = await restore(snap, join(dir, 'gccopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare('UPDATE consolGroups SET notes=? WHERE id=?').run('Tamper', groupId)
+  r2.prepare('DELETE FROM consolMembers WHERE groupId=? AND memberEntityId=?').run(groupId, subId)
+  await assert.rejects(backup(copy2), /non-member/)
+
+  // Tamper 3: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy3 = await restore(snap, join(dir, 'gccopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE icEliminationLines; DROP TABLE icEliminations; DROP TABLE consolMaps; DROP TABLE consolMembers; DROP TABLE consolGroups;
+      DROP TABLE fxRates; DROP TABLE entityCurrencies;
+      PRAGMA user_version = 21;
+    `)
+  }
+  const pre22Snap = await startupBackup(copy3)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
+})
+
+test('service contracts, billing, deferred revenue, warranty claims and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'ContractsRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('modules', { enabled: ['finance', 'contracts'] })
+  send('opening', { postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 100000 }, { account: 'Opening equity', credit: 100000 }] })
+  const uId = send('installedUnit', { customer: 'Acme', model: 'Chiller-9', installDate: '2026-01-01', warrantyEnd: '2026-02-28' })
+  const scId = send('serviceContract', {
+    customer: 'Acme', title: 'Gold Care', kind: 'service', startDate: '2026-01-01', endDate: '2026-12-31',
+    frequency: 'quarterly', periodAmount: 30000, deferRevenue: true, units: [{ unitId: uId }]
+  })
+  const billId = send('contractBill', { contractId: scId, postingDate: '2026-01-05' })
+  send('contractCollect', { billId, bankAccount: 'Cash', amount: 15000, postingDate: '2026-01-10' })
+  send('contractRecognize', { billId, amount: 10000, postingDate: '2026-01-31', reason: 'Jan earned' })
+  const wId = send('warrantyClaim', { unitId: uId, claimDate: '2026-03-05', issue: 'Compressor noise' })
+  send('warrantyClaimUpdate', { claimId: wId, status: 'completed', resolution: 'Swapped relay', costAmount: 4500, fundingAccount: 'Cash', postingDate: '2026-03-06' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'sccopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: corrupted contract bill paid balance
+  r1.prepare('UPDATE contractBills SET paid=0 WHERE id=?').run(billId)
+  await assert.rejects(backup(copy1), /collection or revenue recognition/)
+
+  // Tamper 2: invalid contractRole account kind
+  const copy2 = await restore(snap, join(dir, 'sccopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare("UPDATE accounts SET kind='expense' WHERE entityId=? AND contractRole='receivable'").run(entityId)
+  await assert.rejects(backup(copy2), /Contract account roles/)
+
+  // Tamper 3: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy3 = await restore(snap, join(dir, 'sccopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE warrantyClaims; DROP TABLE contractBills; DROP TABLE contractUnits; DROP TABLE serviceContracts; DROP TABLE installedUnits;
+      DROP INDEX contractRole; ALTER TABLE accounts DROP COLUMN contractRole;
+      PRAGMA user_version = 21;
+    `)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type IN ('contractBill','contractCollect','contractRecognize','warrantyCost'))").run()
+      d.prepare("DELETE FROM events WHERE type IN ('contractBill','contractCollect','contractRecognize','warrantyCost')").run()
+      d.prepare("DELETE FROM accounts WHERE name IN ('Contract receivables','Deferred contract revenue','Contract service revenue','Warranty expense')").run()
+    }
+  }
+  const pre22Snap = await startupBackup(copy3)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
+})
+
+test('engineering change orders, item revisions, documents and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'EcmRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('modules', { enabled: ['purchasing', 'sales', 'warehouse', 'finance', 'manufacturing', 'engineering'] })
+  const assy = send('item', { sku: 'ASM-1', name: 'Drive', supplier: 'Int', qty: 0, min: 1, target: 5, pack: 1, cost: 1000, price: 2500, postingDate: '2026-01-05' })
+  const p1 = send('item', { sku: 'P-1', name: 'Gear', supplier: 'Sup', qty: 5, min: 1, target: 10, pack: 1, cost: 300, price: 600, postingDate: '2026-01-05' })
+  const p2 = send('item', { sku: 'P-2', name: 'Steel Gear', supplier: 'Sup', qty: 5, min: 1, target: 10, pack: 1, cost: 450, price: 900, postingDate: '2026-01-05' })
+  send('bom', { itemId: assy, postingDate: '2026-01-10', reason: 'Rev A', lines: [{ itemId: p1, qty: 1 }] })
+  const docId = send('docSave', { docNo: 'D-1', revision: 'B', docType: 'drawing', title: 'Gear Drawing', itemId: assy, status: 'in_review' })
+  const ecrId = send('ecrCreate', { title: 'Gear upgrade', itemId: assy, description: 'Use steel gear' })
+  const ecoId = send('ecoCreate', {
+    ecrId, title: 'Cut over gear', parentItemId: assy, toRevision: 'B', effectiveDate: '2026-02-01',
+    reason: 'Durability', approvers: ['Engineering'], redlines: [{ action: 'replace', componentItemId: p1, replaceWithItemId: p2, newQty: 1 }],
+    documentIds: [docId]
+  })
+  send('ecoApprove', { ecoId, stepOrder: 1, decision: 'approved' })
+  send('ecoImplement', { ecoId, postingDate: '2026-02-01' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'ecmcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: mark approval back to pending on an implemented ECO
+  r1.prepare("UPDATE ecoApprovals SET decision='pending' WHERE ecoId=?").run(ecoId)
+  await assert.rejects(backup(copy1), /missing required sign-offs/)
+
+  // Tamper 2: create a second concurrently released revision on same item
+  const copy2 = await restore(snap, join(dir, 'ecmcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare(`INSERT INTO itemRevisions(entityId,itemId,revision,status,effectiveDate,bomEventId,ecoId,notes,operator,created)
+    VALUES(?,?,'C','released','2026-03-01',null,null,'Dup','',?)`).run(entityId, assy, new Date().toISOString())
+  await assert.rejects(backup(copy2), /multiple concurrently released revisions/)
+
+  // Tamper 3: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy3 = await restore(snap, join(dir, 'ecmcopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE ecoDocuments; DROP TABLE ecoApprovals; DROP TABLE ecoBomChanges;
+      DROP TABLE ecos; DROP TABLE ecrs; DROP TABLE engDocuments; DROP TABLE itemRevisions;
+      PRAGMA user_version = 21;
+    `)
+  }
+  const pre22Snap = await startupBackup(copy3)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
+})
+
+test('expense reports, corporate cards, reimbursements and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'ExpRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('opening', { postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 100000 }, { account: 'Opening equity', credit: 100000 }] })
+  const cId = send('cardImport', { cardholder: 'Pat', last4: '1111', txDate: '2026-02-01', merchant: 'Hotel', category: 'lodging', amount: 15000 })
+  const rId = send('expenseSubmit', {
+    employee: 'Pat', title: 'Summit', reportDate: '2026-02-02',
+    lines: [
+      { category: 'meals', txDate: '2026-02-01', merchant: 'Cafe', paymentSource: 'personal', amount: 3000 },
+      { category: 'lodging', txDate: '2026-02-01', merchant: 'Hotel', paymentSource: 'corporate_card', cardTxId: cId, amount: 15000 }
+    ]
+  })
+  send('expenseReview', { reportId: rId, status: 'approved', reviewNotes: 'OK' })
+  send('expensePost', { reportId: rId, postingDate: '2026-02-03' })
+  send('expenseReimburse', { reportId: rId, bankAccount: 'Cash', amount: 3000, postingDate: '2026-02-04' })
+  send('cardSettle', { bankAccount: 'Cash', statementRef: 'CARD-02', amount: 15000, postingDate: '2026-02-05' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'expcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: corrupted reimbursedAmount breaks Employee reimbursements payable GL parity
+  r1.prepare('UPDATE expenseReports SET reimbursedAmount=0 WHERE id=?').run(rId)
+  await assert.rejects(backup(copy1), /reimbursed status|Employee reimbursements payable/)
+
+  // Tamper 2: erase card settlement row breaks Corporate card payable GL parity
+  const copy2 = await restore(snap, join(dir, 'expcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare('DELETE FROM cardSettlements').run()
+  await assert.rejects(backup(copy2), /Corporate card payable/)
+
+  // Tamper 3: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy3 = await restore(snap, join(dir, 'expcopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE cardSettlements; DROP TABLE expenseLines; DROP TABLE expenseReports;
+      DROP TABLE cardTransactions; DROP TABLE expensePolicies;
+      PRAGMA user_version = 21;
+    `)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type IN ('expensePost','expenseReimburse','cardSettle'))").run()
+      d.prepare("DELETE FROM events WHERE type IN ('expensePost','expenseReimburse','cardSettle')").run()
+    }
+  }
+  const pre22Snap = await startupBackup(copy3)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
+})
+
+test('demand forecast plans, MPS planned orders and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'PlnRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('modules', { enabled: ['purchasing', 'sales', 'warehouse', 'finance', 'manufacturing', 'planning'] })
+  const partId = send('item', { sku: 'PL-P1', name: 'Bolt', supplier: 'Sup', qty: 10, min: 1, target: 20, pack: 1, cost: 100, price: 200, postingDate: '2026-08-01' })
+  const assyId = send('item', { sku: 'PL-A1', name: 'Kit', supplier: 'Int', qty: 10, min: 2, target: 15, pack: 1, cost: 300, price: 700, postingDate: '2026-08-01' })
+  send('bom', { itemId: assyId, postingDate: '2026-08-05', reason: 'Kit BOM', lines: [{ itemId: partId, qty: 2 }] })
+  send('sale', { itemId: assyId, qty: 5, party: 'Cust', postingDate: '2026-10-05' })
+
+  const planId = send('forecastCreate', { name: 'Q1 Forecast', method: 'moving_avg', startMonth: '2027-01', horizonMonths: 3 })
+  send('forecastGenerate', { planId, itemIds: [assyId] })
+  send('forecastPublish', { planId, status: 'active' })
+  const plOrderId = send('planOrderCreate', { planId, itemId: assyId, orderKind: 'work', qty: 8, dueDate: '2027-01-15' })
+  send('planOrderFirm', { plannedOrderId: plOrderId })
+  send('planOrderConvert', { plannedOrderId: plOrderId, postingDate: '2026-12-10' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'plncopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: mismatched effectiveQty on forecastLines
+  r1.prepare('UPDATE forecastLines SET effectiveQty=999 WHERE planId=?').run(planId)
+  await assert.rejects(backup(copy1), /effective quantity does not match/)
+
+  // Tamper 2: erase targetWorkEventId on converted planned order
+  const copy2 = await restore(snap, join(dir, 'plncopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare('UPDATE plannedOrders SET targetWorkEventId=NULL WHERE id=?').run(plOrderId)
+  await assert.rejects(backup(copy2), /valid work order link/)
+
+  // Tamper 3: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy3 = await restore(snap, join(dir, 'plncopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE plannedOrders; DROP TABLE planningParams; DROP TABLE forecastLines; DROP TABLE forecastPlans;
+      PRAGMA user_version = 21;
+    `)
+  }
+  const pre22Snap = await startupBackup(copy3)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
+})
+
+test('quality plans, lots, results, holds, scrap, NCRs and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'QmRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('modules', { enabled: ['purchasing', 'warehouse', 'finance', 'quality'] })
+  const itemId = send('item', { sku: 'QM-1', name: 'Valve', supplier: 'ValveCo', qty: 8, min: 2, target: 8, pack: 1, cost: 700, price: 1200 })
+  const binId = state(db).bins[0].id
+  const planId = send('qmPlan', {
+    name: 'Valve inspection', itemId, triggerType: 'receiving',
+    specs: [{ name: 'Pressure', kind: 'numeric', minVal: 9000, maxVal: 11000, unit: 'bar', required: true }]
+  })
+  const specId = state(db).qmSpecs.find(s => s.planId === planId).id
+  const l1 = send('qmLot', { planId, itemId, sourceType: 'stock', binId, stockLot: '', qty: 2 })
+  send('qmResult', { lotId: l1, results: [{ specId, measuredVal: 8000 }] })
+  send('qmDecide', { lotId: l1, decision: 'quarantine', reason: 'Low pressure' })
+  const ncrId = send('qmNcr', { lotId: l1, severity: 'major', summary: 'Seal leak' })
+  send('qmNcrUpdate', { ncrId, status: 'closed', rootCause: 'Damaged O-ring', correctiveAction: 'Replace supplier batch' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'qmcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: invalid passed flag on numeric test result
+  r1.prepare('UPDATE qmResults SET passed=1 WHERE lotId=?').run(l1)
+  await assert.rejects(backup(copy1), /does not match limits/)
+
+  // Tamper 2: closed NCR missing root cause
+  const copy2 = await restore(snap, join(dir, 'qmcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare("UPDATE qmNcrs SET rootCause='' WHERE id=?").run(ncrId)
+  await assert.rejects(backup(copy2), /missing root cause/)
+
+  // Tamper 3: broken hold link on quarantined lot
+  const copy3 = await restore(snap, join(dir, 'qmcopy3'))
+  const r3 = open('books.sqlite', copy3)
+  r3.prepare('UPDATE qmLots SET qty=5 WHERE id=?').run(l1)
+  await assert.rejects(backup(copy3), /hold link is inconsistent/)
+
+  // Tamper 4: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy4 = await restore(snap, join(dir, 'qmcopy4'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy4)
+    d.exec(`
+      DROP TABLE qmNcrs; DROP TABLE qmResults; DROP TABLE qmLots; DROP TABLE qmSpecs; DROP TABLE qmPlans;
+      PRAGMA user_version = 21;
+    `)
+    if (file === 'books.sqlite') d.exec('DELETE FROM stockHolds')
+  }
+  const pre22Snap = await startupBackup(copy4)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
+})
+
+test('accounts receivable direct invoices, disputes, credits, write-offs, batch receipts, dunning and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'ArRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('account', { kind: 'expense', name: 'Bad debt' })
+  send('opening', { postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 100000 }, { account: 'Opening equity', credit: 100000 }] })
+  const i1 = send('arInvoice', { customer: 'Delta Corp', ref: 'INV-10', description: 'Advisory', postingDate: '2026-01-05', terms: 10, lines: [{ account: 'Sales', amount: 5000 }] })
+  const i2 = send('arInvoice', { customer: 'Delta Corp', ref: 'INV-11', description: 'Retainer', postingDate: '2026-01-05', terms: 10, lines: [{ account: 'Sales', amount: 4000 }] })
+  send('arDispute', { targetType: 'arInvoice', targetId: i1, action: 'open', code: 'pricing', reason: 'Check rate' })
+  send('arDunningRun', { asOfDate: '2026-02-01', graceDays: 0 })
+  send('arDispute', { targetType: 'arInvoice', targetId: i1, action: 'resolve', reason: 'OK' })
+  send('arWriteOff', { targetType: 'arInvoice', targetId: i1, ref: 'WO-1', account: 'Bad debt', amount: 1000, postingDate: '2026-02-02', reason: 'Allowance' })
+  const batchId = send('arReceiptBatch', { bankAccount: 'Cash', postingDate: '2026-02-03', items: [{ targetType: 'arInvoice', targetId: i2 }] })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'arcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: corrupt invoice paid balance
+  r1.prepare('UPDATE arInvoices SET paid=0 WHERE id=?').run(i2)
+  await assert.rejects(backup(copy1), /Receivables|receivables|paid balance/i)
+
+  // Tamper 2: invalid dispute sequence
+  const copy2 = await restore(snap, join(dir, 'arcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare("INSERT INTO arDisputes(entityId,targetType,targetId,action,code,reason,operator,created) VALUES(?,'arInvoice',?,'resolve','','Tamper','',?)")
+    .run(entityId, i1, new Date().toISOString())
+  await assert.rejects(backup(copy2), /dispute log has an invalid/)
+
+  // Tamper 3: corrupt receipt batch total
+  const copy3 = await restore(snap, join(dir, 'arcopy3'))
+  const r3 = open('books.sqlite', copy3)
+  r3.prepare('UPDATE arReceiptBatches SET totalAmount=totalAmount+1 WHERE id=?').run(batchId)
+  await assert.rejects(backup(copy3), /Receipt batch totals/)
+
+  // Tamper 4: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy4 = await restore(snap, join(dir, 'arcopy4'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy4)
+    d.exec(`
+      DROP TABLE arDunningNotices; DROP TABLE arDunningRuns; DROP TABLE arReceiptLines; DROP TABLE arReceiptBatches;
+      DROP TABLE arAdjustments; DROP TABLE arDisputes; DROP TABLE arInvoiceLines; DROP INDEX arInvoiceRef; DROP TABLE arInvoices;
+      PRAGMA user_version = 21;
+    `)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type IN ('arInvoice','arInvoiceVoid','arCredit','arWriteOff','arReceipt'))").run()
+      d.prepare("DELETE FROM events WHERE type IN ('arInvoice','arInvoiceVoid','arCredit','arWriteOff','arReceipt')").run()
+    }
+  }
+  const pre22Snap = await startupBackup(copy4)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
+})
+
+test('transportation shipments, handling units, landed costs and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'TmRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('opening', { postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 200000 }, { account: 'Opening equity', credit: 200000 }] })
+  const itemId = send('item', { sku: 'TM-1', name: 'Pump', supplier: 'Sup', qty: 0, min: 1, target: 10, pack: 1, cost: 1000, price: 2000, costing: 'average', postingDate: '2026-01-05' })
+  const ord = send('order', { itemId, qty: 10, postingDate: '2026-01-10' })
+  const rec = send('receive', { orderId: ord, qty: 10, postingDate: '2026-02-01' })
+  const binId = db.prepare('SELECT id FROM bins WHERE entityId=? LIMIT 1').get(entityId).id
+  const est = send('estimate', { party: 'Metro', itemId, qty: 4, price: 2000, postingDate: '2026-02-01' })
+  const res = send('reserve', { eventId: est, postingDate: '2026-02-01', lines: [{ eventId: est, qty: 4, binId }] })
+  const shpEv = send('ship', { eventId: res, postingDate: '2026-02-02', lines: [{ eventId: res, qty: 4 }] })
+  const shpId = send('shipmentCreate', { carrier: 'FastCo', plannedShipDate: '2026-02-02', shipEventIds: [shpEv] })
+  const slId = db.prepare('SELECT id FROM shipmentLines WHERE shipmentId=?').get(shpId).id
+  send('shipmentPack', { shipmentId: shpId, packages: [{ huCode: 'HU-1', packagingType: 'pallet', tareWeight: 10, grossWeight: 60, items: [{ shipmentLineId: slId, qty: 4 }] }] })
+  send('shipmentDispatch', { shipmentId: shpId, carrier: 'FastCo', tracking: 'T1', dispatchedDate: '2026-02-02' })
+  send('shipmentDeliver', { shipmentId: shpId, deliveredDate: '2026-02-03', podSigner: 'A. Buyer' })
+  const lcId = send('landedCost', { carrier: 'PortCo', ref: 'LC-9', costType: 'freight', basis: 'equal', totalAmount: 1000, postingDate: '2026-02-03', lines: [{ receiptEventId: rec }] })
+  send('freightSettle', { landedCostId: lcId, mode: 'bank', bankAccount: 'Cash', amount: 1000, postingDate: '2026-02-04' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'tmcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: corrupt shipment packageCount
+  r1.prepare('UPDATE shipments SET packageCount=9 WHERE id=?').run(shpId)
+  await assert.rejects(backup(copy1), /package count or gross weight/)
+
+  // Tamper 2: corrupt landed cost settled balance
+  const copy2 = await restore(snap, join(dir, 'tmcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare('UPDATE landedCosts SET settled=0 WHERE id=?').run(lcId)
+  await assert.rejects(backup(copy2), /clearing settlement balance|Freight & duty clearing/)
+
+  // Tamper 3: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy3 = await restore(snap, join(dir, 'tmcopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE freightSettlements; DROP TABLE landedCostLines; DROP TABLE landedCosts;
+      DROP TABLE handlingUnitItems; DROP TABLE handlingUnits; DROP TABLE shipmentLines; DROP TABLE shipments;
+      PRAGMA user_version = 21;
+    `)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM moves WHERE eventId IN (SELECT id FROM events WHERE type='landedCost')").run()
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type IN ('landedCost','freightSettle'))").run()
+      d.prepare("DELETE FROM events WHERE type IN ('landedCost','freightSettle')").run()
+    }
+  }
+  const pre22Snap = await startupBackup(copy3)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
+})
+
+test('treasury transfers, debt amortization, forecast memos and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'TrRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('account', { kind: 'bank', name: 'Payroll Bank' })
+  send('opening', { postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 200000 }, { account: 'Opening equity', credit: 200000 }] })
+  send('treasuryTransfer', { fromBank: 'Cash', toBank: 'Payroll Bank', amount: 50000, transferDate: '2026-01-02' })
+  const facId = send('debtCreate', { lender: 'Metro', facilityType: 'term_loan', bankAccount: 'Cash', principal: 100000, annualRateBps: 600, termMonths: 6, startDate: '2026-01-05' })
+  send('debtPayment', { facilityId: facId, postingDate: '2026-02-05' })
+  send('forecastItemSave', { direction: 'inflow', expectedDate: '2026-04-01', category: 'Grant', description: 'Local grant', amount: 25000 })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'trcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: corrupted debt remainingPrincipal breaks GL parity
+  r1.prepare('UPDATE debtFacilities SET remainingPrincipal=0 WHERE id=?').run(facId)
+  await assert.rejects(backup(copy1), /principal balance|Debt & loans payable/)
+
+  // Tamper 2: deleted debt schedule row breaks term count invariant
+  const copy2 = await restore(snap, join(dir, 'trcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare('DELETE FROM debtSchedules WHERE facilityId=? AND installmentNo=6').run(facId)
+  await assert.rejects(backup(copy2), /term count/)
+
+  // Tamper 3: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy3 = await restore(snap, join(dir, 'trcopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE cashForecastItems; DROP TABLE debtSchedules; DROP TABLE debtFacilities; DROP TABLE bankTransfers;
+      PRAGMA user_version = 21;
+    `)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type IN ('treasuryTransfer','debtDraw','debtPayment'))").run()
+      d.prepare("DELETE FROM events WHERE type IN ('treasuryTransfer','debtDraw','debtPayment')").run()
+    }
+  }
+  const pre22Snap = await startupBackup(copy3)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
+})
+
+import {initGroup} from './group.mjs'
+import {initContracts} from './contracts.mjs'
+import {initCrm} from './crm.mjs'
+import {initEngineering} from './engineering.mjs'
+import {initExpenses} from './expenses.mjs'
+import {initPlanning} from './planning.mjs'
+import {initQuality} from './quality.mjs'
+import {initReceivables} from './receivables.mjs'
+import {initShipping} from './shipping.mjs'
+import {initTreasury} from './treasury.mjs'
+
+for (const install of [initGroup,initContracts,initCrm,initEngineering,initExpenses,initPlanning,
+  initQuality,initReceivables,initShipping,initTreasury]) {
+  test('backup, upgrade and restore isolated v22 '+install.name,async t=>{
+    const {dir,open}=workspace(t)
+    const db=open('books.sqlite')
+    const entityId=post(db,{type:'entity',name:'Legacy'})
+    post(db,{type:'item',entityId,name:'Nut',sku:'N',supplier:'Shop',qty:3,min:1,target:8,pack:1,cost:50,price:90})
+    const original=state(db)
+    for (const d of [db,open('sample.sqlite')]) {
+      d.exec(dropExtensions+' PRAGMA user_version=21')
+      install(d)
+      assert.equal(d.prepare('PRAGMA user_version').get().user_version,22)
+    }
+    const snapshot=await startupBackup(dir)
+    await verify(snapshot)
+    const restored=await restore(snapshot,join(dir,'legacy'))
+    const books=open('books.sqlite',restored)
+    open('sample.sqlite',restored)
+    init(books)
+    assert.equal(books.prepare('PRAGMA user_version').get().user_version,23)
+    assert.deepEqual(state(books),original)
+    await verify(await backup(restored))
+  })
+}
+
+test('a legacy custom account cannot silently become a control account',t=>{
+  const db=workspace(t).open('books.sqlite')
+  const entityId=post(db,{type:'entity',name:'Independent'})
+  post(db,{entityId,type:'account',name:'Existing',kind:'bank'})
+  db.exec(dropExtensions+" UPDATE accounts SET name='Corporate card payable' WHERE name='Existing'; PRAGMA user_version=21")
+  assert.throws(()=>init(db),/custom account/)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version,21)
+  assert.equal(db.prepare("SELECT kind FROM accounts WHERE name='Corporate card payable'").get().kind,'bank')
+})
+
+test('refuse a partial branch without modifying its remaining tables',t=>{
+  const db=workspace(t).open('books.sqlite')
+  db.exec(dropExtensions)
+  initGroup(db)
+  db.exec('DROP TABLE icEliminationLines')
+  assert.throws(()=>init(db),/Incomplete module/)
+  assert.equal(db.prepare('PRAGMA user_version').get().user_version,22)
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='consolGroups'").get())
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='crmHistory'").get(),undefined)
 })

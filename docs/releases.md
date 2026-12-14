@@ -1,5 +1,11 @@
 # Local preview releases
 
+## 0.25.0 · Combined local preview
+
+The [ten modules](integration.md) share schema 23. Follow the [upgrade instructions](recovery.md#upgrade-to-the-integrated-preview) before opening earlier data. The [CRM practice exercise](../README.md#try-crm-and-customer-support) uses a separate folder. Check the owner, original opportunity, quote lines, resolution and activity links after restore.
+
+REA observed quotation creation and loss reasons in the public [ERPNext Opportunity guide](https://docs.frappe.io/erpnext/opportunity) (ev_6069d5f81c843d7eedbb585d1ef6d7ef6c8c052383cf840ec826ef2c388a87fa) and resolution tracking in the [Issue guide](https://docs.frappe.io/erpnext/issue) (ev_0f2abdaedfc685bf016f80ef4e0600025e1f1d975bda905f1c28aad544509625). These observations cover public documentation only. Probabilities, UTC calendar deadlines, approval boundaries and the local change history are freeRP design choices.
+
 ## 0.24.0 · Payroll time review
 
 [Prepare payroll time](../README.md#prepare-payroll-time) combines approved minutes and calendar leave by employee over an inclusive date range. The owner can inspect source entries and resolve exceptions. The inbox supplies the owner’s books revision so the download checks for changes before creating the file locally. This release retains schema 21. Recheck a restored period against the original approved totals and source IDs.

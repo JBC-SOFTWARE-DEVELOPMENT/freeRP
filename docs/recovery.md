@@ -71,3 +71,10 @@ For 0.22 and later, check **Supplier bills** for non-PO expense vouchers, paymen
 From 0.23 onward, compare the employee list, open shifts, pending leave and approved monthly minutes in the recovered books. Verify using a fictional staff sign-in that only its own profile and entries are visible. Verification checks the employee and company links, attendance intervals, overlaps and review history. Backups contain private staff records even when People is off.
 
 To keep using the restored data, stop the old server and set `FREERP_HOME` to the verified copy whenever you start freeRP. Keep the original folder until you have reconciled the records. Never start the server directly from a backup folder.
+
+## Upgrade to the integrated preview
+
+1. Stop the older server. Keep its application and original data folder. Use the older application to back up and verify both databases. Restore into a **new folder** using the integrated launcher. Reopen the restored copy first. Use fictional records during preview testing.
+2. The combined application upgrades schema 21 or earlier and recognizes each of the ten separate schema 22 development layouts. It verifies the existing module and adds the missing ones within each database transaction. The resulting version is 23. The books and sample files upgrade separately. Keep the paired backup if either step fails.
+3. A partial or ambiguous layout or a custom account matching a newly reserved name requires review. Leave the original untouched. Do not change the version number or drop tables manually. The upgrade keeps each folder independent. It does not combine company data from multiple folders.
+4. Compare signed history, stock, open balances, account totals and the original module's records. Back up and restore the upgraded copy again. Reopen earlier backups with their matching version when rolling back. An older release cannot read version 23.

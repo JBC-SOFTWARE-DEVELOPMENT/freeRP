@@ -87,11 +87,13 @@ export function isSalesOrderOnHold(db, documentId) {
 export function customerExposure(db, entityId, customer) {
   const ar = Math.max(0, db.prepare(`SELECT coalesce(sum(balance),0) AS v FROM salesFlow
     WHERE entityId=? AND party=? COLLATE NOCASE AND type='invoice'`).get(entityId, customer).v)
+  const directAr = Math.max(0, db.prepare(`SELECT coalesce(sum(amount-paid),0) AS v FROM arInvoices
+    WHERE entityId=? AND customer=? COLLATE NOCASE AND status='open'`).get(entityId, customer).v)
   const shipped = db.prepare(`SELECT coalesce(sum(amount),0) AS v FROM salesFlow
     WHERE entityId=? AND party=? COLLATE NOCASE AND type='ship' AND remaining>0`).get(entityId, customer).v
   const reserved = db.prepare(`SELECT coalesce(sum(remaining*price),0) AS v FROM salesFlow
     WHERE entityId=? AND party=? COLLATE NOCASE AND type='reserve' AND remaining>0`).get(entityId, customer).v
-  return ar + shipped + reserved
+  return ar + directAr + shipped + reserved
 }
 
 export function initSales(db) {
@@ -136,7 +138,8 @@ export function verifySales(db,version=10) {
     if (broken || allocation || omitted) throw new Error('Incomplete sales document, stock allocation or receivables record.')
   }
   const mismatch = db.prepare(`SELECT b.id FROM entities b WHERE
-    coalesce((SELECT sum(balance) FROM salesFlow WHERE entityId=b.id),0) <>
+    coalesce((SELECT sum(balance) FROM salesFlow WHERE entityId=b.id),0)
+      ${version >= 22 && db.prepare("SELECT 1 FROM sqlite_schema WHERE name='arInvoices'").get() ? "+ coalesce((SELECT sum(amount-paid) FROM arInvoices WHERE entityId=b.id AND status<>'voided'),0)" : ''} <>
     coalesce((SELECT sum(l.debit-l.credit) FROM lines l JOIN events e ON e.id=l.eventId
       WHERE e.entityId=b.id AND l.account='Accounts receivable'),0) LIMIT 1`).get()
   if (mismatch) throw new Error('Customer balances do not match the receivables journal.')
@@ -216,7 +219,7 @@ function invoiceTotals(db,rows,date) {
   let balance=0,net=0
   for (const r of rows) {
     check(r.type==='invoice','Choose an invoice.')
-    const history=db.prepare(`SELECT coalesce(sum(CASE WHEN type='credit' THEN amount ELSE 0 END),0) AS credited,
+    const history=db.prepare(`SELECT coalesce(sum(CASE WHEN type IN ('credit','arCredit','arWriteOff') THEN amount ELSE 0 END),0) AS credited,
       max(postingDate) AS latest FROM events WHERE sourceId=? OR sourceId IN
       (SELECT id FROM events WHERE sourceId=? AND type IN ('collect','refund'))`).get(r.id,r.id)
     check(!history.latest || date>=history.latest,'A later payment or return is already recorded on this invoice.')
@@ -366,6 +369,10 @@ export function sales(db,cmd,journal) {
   }
   const first=sources[0]
   if (type==='ship') check(!isSalesOrderOnHold(db,first.documentId),'This sales order is on hold. Release the hold before shipping.')
+  if (type==='unship' && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shipmentLines'").get()) {
+    for (const r of sources) check(!db.prepare("SELECT 1 FROM shipmentLines l JOIN shipments s ON s.id=l.shipmentId WHERE l.shipEventId=? AND s.status<>'cancelled'").get(r.id),
+      'Cancel the transport shipment before unshipping this dispatch.')
+  }
   for (const r of sources) {
     check(parents[type].includes(r.type),'Choose a matching sales record in this company.')
     check(['party','terms','department','project'].every(k=>r[k]===first[k]),

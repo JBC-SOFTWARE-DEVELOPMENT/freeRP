@@ -1,3 +1,4 @@
+import { saveCrm } from './crm.mjs'
 import { createHash } from 'node:crypto'
 import { check, integer, text } from './validation.mjs'
 import { userList, deny } from './identity.mjs'
@@ -173,7 +174,7 @@ function decide(db,actor,cmd) {
 
 function execute(db,actor,cmd,sample) {
   const {type,entityId}=cmd
-  if (sample && type==='modules' && Array.isArray(cmd.enabled) && cmd.enabled.includes('people')) deny('Use a practice books workspace for People.')
+  if (sample && type==='modules' && Array.isArray(cmd.enabled) && cmd.enabled.some(k=>['people','crm'].includes(k))) deny('Use a practice books workspace for People or CRM.')
   if (peopleTypes.includes(type)) {
     if (sample) deny()
     return {id:peopleCommand(db,actor,cmd)}
@@ -208,6 +209,11 @@ function execute(db,actor,cmd,sample) {
   }
   if (sourcingTypes.includes(type)) return {id:source(db,actor,cmd)}
   const allowedCommand=permitted(db,actor,cmd)
+  if (type.startsWith('crm')) {
+    if (sample || actor.role!=='owner') deny()
+    check(isEnabled(db,integer(entityId,'company'),'crm'),'Enable CRM in Company setup first.')
+    return {id:saveCrm(db,actor.login,cmd,quote=>post(db,quote))}
+  }
   const safe=type==='purchase' && cmd.offerId!=null ? selectOffer(db,actor,cmd) : allowedCommand
   if (['purchase','order','pay'].includes(type)) {
     const rules=rule(db,integer(entityId,'company'))
@@ -269,6 +275,64 @@ export function submit(db,actor,cmd,sample,headers) {
     if (cmd.type==='apHold') db.prepare('UPDATE apHolds SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='apCredit') db.prepare('UPDATE apCredits SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='apPaymentRun') db.prepare('UPDATE paymentRuns SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='entityCurrency') db.prepare('UPDATE entityCurrencies SET operator=? WHERE entityId=?').run(actor.login,result.id)
+    if (cmd.type==='fxRate') db.prepare('UPDATE fxRates SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='consolGroup') db.prepare('UPDATE consolGroups SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='consolMap' && !cmd.delete) db.prepare('UPDATE consolMaps SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='icElimination' || cmd.type==='icEliminationVoid') db.prepare('UPDATE icEliminations SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='installedUnit') db.prepare('UPDATE installedUnits SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='serviceContract' || cmd.type==='contractStatus') db.prepare('UPDATE serviceContracts SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='contractBill') db.prepare('UPDATE contractBills SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='warrantyClaim' || cmd.type==='warrantyClaimUpdate') db.prepare('UPDATE warrantyClaims SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (['ecrCreate','ecrReview'].includes(cmd.type)) db.prepare('UPDATE ecrs SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (['ecoCreate','ecoCancel'].includes(cmd.type)) db.prepare('UPDATE ecos SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='ecoApprove') {
+      db.prepare("UPDATE ecoApprovals SET operator=? WHERE ecoId=? AND decidedAt<>'' AND operator=''").run(actor.login,result.id)
+    }
+    if (cmd.type==='ecoImplement') {
+      db.prepare('UPDATE ecos SET operator=? WHERE id=?').run(actor.login,result.id)
+      db.prepare('UPDATE itemRevisions SET operator=? WHERE ecoId=?').run(actor.login,result.id)
+    }
+    if (['docSave','docStatus'].includes(cmd.type)) db.prepare('UPDATE engDocuments SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='expensePolicy') db.prepare('UPDATE expensePolicies SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='cardImport') db.prepare('UPDATE cardTransactions SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (['expenseSubmit','expenseReview','expensePost','expenseReimburse'].includes(cmd.type)) {
+      db.prepare('UPDATE expenseReports SET operator=? WHERE id=?').run(actor.login,result.id)
+    }
+    if (cmd.type==='cardSettle') db.prepare('UPDATE cardSettlements SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (['forecastCreate','forecastGenerate','forecastOverride','forecastPublish'].includes(cmd.type)) {
+      db.prepare('UPDATE forecastPlans SET operator=? WHERE id=?').run(actor.login,result.id)
+    }
+    if (['planOrderCreate','planOrderFirm','planOrderConvert','planOrderCancel'].includes(cmd.type)) {
+      db.prepare('UPDATE plannedOrders SET operator=? WHERE id=?').run(actor.login,result.id)
+    }
+    if (cmd.type==='qmPlan') db.prepare('UPDATE qmPlans SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='qmLot') db.prepare('UPDATE qmLots SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='qmResult') db.prepare('UPDATE qmResults SET operator=? WHERE lotId=?').run(actor.login,result.id)
+    if (cmd.type==='qmDecide') {
+      db.prepare('UPDATE qmLots SET operator=? WHERE id=?').run(actor.login,result.id)
+      const qmHold=db.prepare('SELECT holdId FROM qmLots WHERE id=?').get(result.id)?.holdId
+      if (qmHold!=null) db.prepare('UPDATE stockHolds SET operator=? WHERE id=?').run(actor.login,qmHold)
+    }
+    if (cmd.type==='qmNcr' || cmd.type==='qmNcrUpdate') db.prepare('UPDATE qmNcrs SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='arInvoice') db.prepare('UPDATE arInvoices SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='arDispute') db.prepare('UPDATE arDisputes SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='arCredit' || cmd.type==='arWriteOff') db.prepare('UPDATE arAdjustments SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='arReceiptBatch') db.prepare('UPDATE arReceiptBatches SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='arDunningRun') db.prepare('UPDATE arDunningRuns SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (['shipmentCreate','shipmentPack','shipmentDispatch','shipmentDeliver','shipmentCancel'].includes(cmd.type)) {
+      db.prepare('UPDATE shipments SET operator=? WHERE id=?').run(actor.login,result.id)
+    }
+    if (cmd.type==='shipmentPack') db.prepare('UPDATE handlingUnits SET operator=? WHERE shipmentId=?').run(actor.login,result.id)
+    if (cmd.type==='landedCost') db.prepare('UPDATE landedCosts SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='freightSettle') {
+      db.prepare('UPDATE freightSettlements SET operator=? WHERE id=?').run(actor.login,result.id)
+      db.prepare('UPDATE apVouchers SET operator=? WHERE id IN (SELECT voucherId FROM freightSettlements WHERE id=? AND voucherId IS NOT NULL)')
+        .run(actor.login,result.id)
+    }
+    if (cmd.type==='treasuryTransfer') db.prepare('UPDATE bankTransfers SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (['debtCreate','debtPayment'].includes(cmd.type)) db.prepare('UPDATE debtFacilities SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='forecastItemSave') db.prepare('UPDATE cashForecastItems SET operator=? WHERE id=?').run(actor.login,result.id)
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId

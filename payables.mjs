@@ -253,6 +253,9 @@ export function payables(db, cmd, journal) {
     const v = db.prepare('SELECT * FROM apVouchers WHERE id=? AND entityId=?').get(voucherId, entityId)
     check(v, 'Unknown supplier voucher for this company.')
     check(v.status === 'open' && v.paid === 0, 'Only unpaid, uncredited vouchers can be voided.')
+    check(!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='freightSettlements'").get() ||
+      !db.prepare('SELECT 1 FROM freightSettlements WHERE voucherId=?').get(voucherId),
+      'Cannot void a carrier invoice linked to a landed cost settlement.')
     const reason = text(cmd.reason, 'void reason')
     const vLines = db.prepare('SELECT * FROM apVoucherLines WHERE voucherId=? ORDER BY id').all(voucherId)
     const postDate = day(cmd.postingDate ?? created.slice(0, 10))

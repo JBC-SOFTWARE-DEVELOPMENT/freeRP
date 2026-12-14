@@ -28,6 +28,7 @@ export function statements(data,entityId,period) {
   for (const b of plans.values()) accounts.get(b.account).budget+=b.amount
   const bills = new Map(data.bills.filter(scoped).map(b=>[b.id,b]))
   const vouchers = new Map((data.apVouchers ?? []).filter(scoped).map(v=>[v.eventId,v]))
+  const arInvs = new Map((data.arInvoices ?? []).filter(scoped).map(i=>[i.eventId,i]))
   const invoices = new Map(data.sales.filter(s=>scoped(s) && s.type==='invoice').map(i=>[i.id,i]))
   const balances = new Map(), cash = [], journals = new Map()
   const categories = new Map(data.cashClasses.map(c=>[c.eventId,c.activity]))
@@ -59,6 +60,15 @@ export function statements(data,entityId,period) {
       balances.get(key).balance+=-delta
       continue
     }
+    if (!payable) {
+      const arInv=arInvs.get(e.type==='arInvoice'?e.id:e.sourceId)
+      if (arInv) {
+        const key='AR Invoice '+arInv.id
+        if (!balances.has(key)) balances.set(key,{key,ref:arInv.ref,party:arInv.customer,due:arInv.due,payable:false,entry:arInv.eventId,balance:0})
+        balances.get(key).balance+=delta
+        continue
+      }
+    }
     const source = e.type==='undoCash'?events.get(e.sourceId):e
     const id = payable ? e.billId : source.type==='invoice' ? source.id : source.sourceId
     const doc = payable ? bills.get(id) : invoices.get(id)
@@ -77,6 +87,10 @@ export function statements(data,entityId,period) {
       openingEntries+=delta
       continue
     }
+    if (source.type==='treasuryTransfer') {
+      row.activity='transfer'
+      continue
+    }
     if (source.type==='journal') {
       const shape=journalShape(journals.get(e.id),l=>accounts.get(l.account).kind==='bank')
       if (shape==='transfer') {
@@ -85,7 +99,7 @@ export function statements(data,entityId,period) {
       }
       if (shape==='simple') row.journalId=source.id
       row.activity=categories.get(row.journalId) ?? 'review'
-    } else row.activity=['assetCreate','assetDispose'].includes(source.type)?'investing':['sale','collect','refund','receive','pay','apVoucherPay','jobPay','jobCost','serviceDone'].includes(source.type)?'operating':'review'
+    } else row.activity=['assetCreate','assetDispose'].includes(source.type)?'investing':['debtDraw','debtPayment'].includes(source.type)?'financing':['sale','collect','arReceipt','refund','receive','pay','apVoucherPay','expenseReimburse','cardSettle','freightSettle','jobPay','jobCost','serviceDone','contractCollect','warrantyCost'].includes(source.type)?'operating':'review'
     const flow=flows.find(f=>f.key===row.activity)
     if (delta>0) flow.inflow+=delta
     else flow.outflow-=delta

@@ -7,10 +7,10 @@ export const financeTypes = ['account','journal','classifyCash','opening','budge
 const defaults = {
   bank:['Cash'],
   asset:['Accounts receivable','Inventory','Shipped not invoiced'],
-  liability:['Accounts payable','Received not billed','Sales tax payable'],
+  liability:['Accounts payable','Received not billed','Sales tax payable','Employee reimbursements payable','Corporate card payable','Freight & duty clearing','Debt & loans payable'],
   equity:['Opening equity'],
   income:['Sales'],
-  expense:['Cost of goods sold','Job costs','Purchase price variance','Stock adjustments']
+  expense:['Cost of goods sold','Job costs','Purchase price variance','Stock adjustments','Travel & expenses','Interest expense']
 }
 const assetRoles = {
   cost: { label: 'Fixed assets', kind: 'asset' },
@@ -18,7 +18,7 @@ const assetRoles = {
   expense: { label: 'Depreciation expense', kind: 'expense' },
   disposal: { label: 'Gain or loss on asset disposal', kind: 'expense' }
 }
-const protectedAccounts = new Set(['Accounts payable','Accounts receivable','Inventory','Shipped not invoiced','Received not billed'])
+const protectedAccounts = new Set(['Accounts payable','Accounts receivable','Inventory','Shipped not invoiced','Received not billed','Employee reimbursements payable','Corporate card payable','Freight & duty clearing','Debt & loans payable'])
 
 export function initFinanceV2(db) {
   db.exec(`
@@ -140,8 +140,8 @@ export function initFinance(db) {
 export function financeState(db) {
   return {
     accounts:[...Object.entries(defaults).flatMap(([kind,names])=>names.map(name=>({name,kind,controlled:protectedAccounts.has(name)}))),
-      ...db.prepare('SELECT * FROM accounts ORDER BY id').all().map(({productionRole,jobRole,assetRole,...a})=>
-        (productionRole||jobRole||assetRole)?{...a,...(productionRole?{productionRole}:{}),...(jobRole?{jobRole}:{}),...(assetRole?{assetRole}:{}),controlled:true}:a)],
+      ...db.prepare('SELECT * FROM accounts ORDER BY id').all().map(({productionRole,jobRole,assetRole,contractRole,...a})=>
+        (productionRole||jobRole||assetRole||contractRole)?{...a,...(productionRole?{productionRole}:{}),...(jobRole?{jobRole}:{}),...(assetRole?{assetRole}:{}),...(contractRole?{contractRole}:{}),controlled:true}:a)],
     periods:db.prepare('SELECT * FROM periods ORDER BY id').all(),
     cashClasses:db.prepare('SELECT * FROM cashClasses ORDER BY id').all(),
     budgets:db.prepare('SELECT * FROM budgets ORDER BY id').all(),
@@ -275,7 +275,7 @@ export function returnedTax(source,qty,prior) {
 
 export function kindOf(db,id,name) {
   return Object.keys(defaults).find(k=>defaults[k].includes(name)) ??
-    db.prepare("SELECT kind FROM accounts WHERE entityId=? AND name=? COLLATE BINARY AND productionRole='' AND jobRole='' AND assetRole=''").get(id,name)?.kind
+    db.prepare("SELECT kind FROM accounts WHERE entityId=? AND name=? COLLATE BINARY AND productionRole='' AND jobRole='' AND assetRole='' AND contractRole=''").get(id,name)?.kind
 }
 
 export function accountKind(db,entityId,name) {

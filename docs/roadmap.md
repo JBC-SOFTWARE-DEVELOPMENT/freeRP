@@ -4,11 +4,15 @@ Proposed sequence for a parts distributor or service shop, starting from 0.1.0. 
 
 ## Current progress
 
-See [local releases](releases.md) for the workflows tested with fictional records through 0.24. The [start menu](recovery.md#use-the-start-menu) opens a practice workspace or a separate restored copy. The [practice month](pilot.md) covers cash flow, closing, recovery and settlement in the next period. The [maintenance exercise](../README.md#schedule-equipment-maintenance) connects an equipment visit to an expense and its reversal. [Local capacity checks](capacity.md) cover one fictional company.
+See [local releases](releases.md) for the workflows tested with fictional records through 0.25. The [start menu](recovery.md#use-the-start-menu) opens a practice workspace or a separate restored copy. The [practice month](pilot.md) covers cash flow, closing, recovery and settlement in the next period. The [maintenance exercise](../README.md#schedule-equipment-maintenance) connects an equipment visit to an expense and its reversal. [Local capacity checks](capacity.md) cover one fictional company.
 
 Testing by a new operator on a separate machine, assistive technology review, actual pilot volumes, scanner and checkout hardware, independent bookkeeper review, local tax and reporting rules and a real parallel month remain open. All releases must meet the [six project principles](../AGENTS.md).
 
 An owner can reorder, receive by lot, match a supplier bill, record installments, sell for cash and issue materials to a job. Staff can share selected duties on the same trusted computer. Journal entries and stock history share the same transaction. Reports group by company, project, department, person tag or signed-in user. The sample database is separate. See [verified scope](evidence.md) and [workflow research](strengths.md).
+
+## Integrated modules
+
+[Practice CRM and support](../README.md#try-crm-and-customer-support) covers pipeline weighting, conversion to an existing Sales quote workflow, customer follow-ups and resolution deadlines. Verify a $35 opportunity at 25%, move it to 50%, convert once, resolve a linked case activity and check that disabling CRM preserves history. [All ten modules](integration.md) now share schema 23.
 
 ## First release track
 
@@ -37,6 +41,7 @@ An owner can reorder, receive by lot, match a supplier bill, record installments
 | 0.22 · Complete accounts payable & supplier bills | Supplier bills workbench combining PO-matched bills and multi-line non-PO expense vouchers (`apVoucher`, `apVoucherVoid`), invoice payment holds (`apHold`) gating single/batch payments, vendor credit memos (`apCredit`), and batch payment proposals & runs (`apPaymentRun`) with printable `.proc-paper` remittance registers. | Create non-PO expense bills `UTIL-1` and `UTIL-2`, apply credit memo `CM-1`, hold `UTIL-2`, run **Payment run** confirming `UTIL-2` excluded as a held exception, post `RUN-0001` and reconcile Balance Sheet AP to `$0.00`. |
 | 0.23 · People | Optional staff profiles, attendance, timesheets, leave, owner review and monthly approved records. | [Enter a shift and request leave](../README.md#track-time-and-leave) across two months. Approve both and check the monthly exports. Verify that a second employee cannot see the first person’s records. |
 | 0.24 · Payroll time preparation | Review approved time by pay period, open source entries and resolve exceptions before a private CSV download. | [Prepare payroll time](../README.md#prepare-payroll-time) across two months. Check 480 minutes and two leave days. A pending shift blocks export and a concurrent change requires a refresh. |
+| 0.25 · Combined preview | Ten extension workflows, one company and an upgrade path for each isolated development database. | Run the [integration checks](integration.md) and compare current and restored records. |
 | 1.0 · Pilot exit | Validate upgrades, restore drills, installation, accessibility, performance at the pilot's data volume, operator training and support instructions. Resolve discrepancies found during a parallel month with the existing system. | A new operator can install, import, run the agreed workflows, close the month and restore on another machine. The pilot owner and bookkeeper accept the results. |
 
 ## Public open-source preview
@@ -49,8 +54,8 @@ The local repository has an MIT license, source tags, contributor and security g
 
 ## Later modules, driven by pilot demand
 
-- **Procurement planning** — supplier portals, sourcing automation and better demand forecasting. Multi-supplier awards, fractional orders and landed-cost comparisons remain open. Quotes, price comparisons, on-time metrics and a 30-day estimate are available locally.
+- **Procurement planning** — supplier portals, sourcing automation and pilot validation of statistical forecasts. Multi-supplier awards, fractional orders and landed-cost comparisons remain open. Quotes, price comparisons, on-time metrics and a 30-day estimate are available locally.
 - **Manufacturing and service** — field dispatch, technician scheduling, maintenance parts and meter-based reminders remain open. The local preview covers production planning, job orders, service costs, depreciation and calendar-based maintenance.
-- **Group accounting** — currencies, exchange rates, account mapping, intercompany eliminations and parallel books. Move these forward if a pilot requires consolidated financial statements.
+- **Group accounting** — validate the current currency, mapping and elimination workflow with representative books. Parallel books remain open.
 - **Extensions** — Excel synchronization, QuickBooks and e-commerce connectors, external API integration, custom fields, forms, saved reports, dashboards, approval rules and industry templates. Add compatibility tests before offering extensions.
 - **People and automation** — shift calendars, leave balances, missing shifts, payroll period locks and jurisdiction-specific payroll calculations remain open. Explore opt-in assistance for forecasting, anomaly review and document extraction. Evaluate payroll by jurisdiction and any AI assistance separately. Preserve a human decision and the source transaction for financial actions.

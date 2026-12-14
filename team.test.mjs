@@ -654,3 +654,401 @@ test('accounts payable vouchers, holds, credits and payment runs enforce owner a
   assert.equal(d.apCredits[0].operator,'admin')
   assert.equal(d.paymentRuns[0].operator,'admin')
 })
+
+test('group consolidation enforces owner-only access and stamps operator across FX, groups, mappings and eliminations',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const bookkeeper=await staff('bk3','bookkeeper','A')
+  const {id:subId}=await admin.send({type:'entity',name:'Euro Unit'})
+  await admin.send({type:'modules',entityId,enabled:['finance','consolidation']})
+
+  await bookkeeper.send({type:'entityCurrency',entityId,currency:'USD'},403)
+  await admin.send({type:'entityCurrency',entityId,targetEntityId:entityId,currency:'USD'})
+  await admin.send({type:'entityCurrency',entityId,targetEntityId:subId,currency:'EUR'})
+
+  await bookkeeper.send({type:'fxRate',entityId,fromCurrency:'EUR',toCurrency:'USD',effectiveDate:'2026-01-31',closingRate:1100000},403)
+  await admin.send({type:'fxRate',entityId,fromCurrency:'EUR',toCurrency:'USD',effectiveDate:'2026-01-31',closingRate:1100000})
+
+  const members=[{memberEntityId:entityId,ownershipPct:100,method:'full'},{memberEntityId:subId,ownershipPct:80,method:'full'}]
+  await bookkeeper.send({type:'consolGroup',entityId,name:'Blocked',reportingCurrency:'USD',members},403)
+  const {id:groupId}=await admin.send({type:'consolGroup',entityId,name:'Euro Group',reportingCurrency:'USD',members})
+
+  await bookkeeper.send({type:'consolMap',entityId,groupId,memberEntityId:subId,sourceAccount:'Sales',groupAccount:'Group Sales'},403)
+  await admin.send({type:'consolMap',entityId,groupId,memberEntityId:subId,sourceAccount:'Sales',groupAccount:'Group Sales'})
+
+  const lines=[{account:'Sales',kind:'income',debit:100,credit:0},{account:'Cost of goods sold',kind:'expense',debit:0,credit:100}]
+  await bookkeeper.send({type:'icElimination',entityId,groupId,period:'2026-01',category:'ic_sales_cogs',description:'No',lines},403)
+  await admin.send({type:'icElimination',entityId,groupId,period:'2026-01',category:'ic_sales_cogs',description:'Elim',lines})
+
+  const d=await admin.read()
+  assert.equal(d.entityCurrencies[0].operator,'admin')
+  assert.equal(d.fxRates[0].operator,'admin')
+  assert.equal(d.consolGroups[0].operator,'admin')
+  assert.equal(d.consolMaps[0].operator,'admin')
+  assert.equal(d.icEliminations[0].operator,'admin')
+})
+
+test('service contracts, installed base and warranty claims enforce owner-only access and stamp operator',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const seller=await staff('sell3','seller','A')
+  await admin.send({type:'opening',entityId,postingDate:'2026-01-01',reason:'Seed',lines:[{account:'Cash',debit:50000},{account:'Opening equity',credit:50000}]})
+  await admin.send({type:'modules',entityId,enabled:['finance','contracts']})
+
+  await seller.send({type:'installedUnit',entityId,customer:'Acme',model:'Pump-1',installDate:'2026-01-01'},403)
+  const {id:unitId}=await admin.send({type:'installedUnit',entityId,customer:'Acme',model:'Pump-1',installDate:'2026-01-01',warrantyEnd:'2026-02-01'})
+
+  await seller.send({type:'serviceContract',entityId,customer:'Acme',title:'No',startDate:'2026-01-01',endDate:'2026-12-31',frequency:'monthly',periodAmount:1000},403)
+  const {id:contractId}=await admin.send({type:'serviceContract',entityId,customer:'Acme',title:'Care',startDate:'2026-01-01',endDate:'2026-12-31',frequency:'monthly',periodAmount:5000,deferRevenue:true,units:[{unitId}]})
+
+  await seller.send({type:'contractBill',entityId,contractId},403)
+  const {id:billId}=await admin.send({type:'contractBill',entityId,contractId,postingDate:'2026-01-05'})
+  await seller.send({type:'contractCollect',entityId,billId},403)
+  await admin.send({type:'contractCollect',entityId,billId,postingDate:'2026-01-06'})
+  await seller.send({type:'contractRecognize',entityId,billId,amount:5000,reason:'Jan'},403)
+  await admin.send({type:'contractRecognize',entityId,billId,amount:5000,postingDate:'2026-01-31',reason:'Jan'})
+
+  await seller.send({type:'warrantyClaim',entityId,unitId,issue:'No'},403)
+  const {id:claimId}=await admin.send({type:'warrantyClaim',entityId,unitId,claimDate:'2026-03-01',issue:'Vibration'})
+  await seller.send({type:'warrantyClaimUpdate',entityId,claimId,status:'completed',resolution:'No'},403)
+  await admin.send({type:'warrantyClaimUpdate',entityId,claimId,status:'completed',resolution:'Replaced mount',costAmount:1200,fundingAccount:'Cash',postingDate:'2026-03-02'})
+
+  const d=await admin.read()
+  assert.equal(d.installedUnits[0].operator,'admin')
+  assert.equal(d.serviceContracts[0].operator,'admin')
+  assert.equal(d.contractBills[0].operator,'admin')
+  assert.equal(d.warrantyClaims[0].operator,'admin')
+})
+
+test('CRM owner conversion creates one scoped Sales document and restores verified history',async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const seller=await staff('rep','seller')
+  const {id:other}=await admin.send({type:'entity',name:'Other'})
+  await admin.send({...item,entityId})
+  const itemId=(await admin.read()).items[0].id
+  const setup={entityId,type:'modules',enabled:['crm','sales']}
+  const opp={entityId,type:'crmOppCreate',title:'Service kit',customer:'Delta',ownerRep:'Lee',
+    stage:'proposal',probability:50,source:'partner',expectedClose:'2025-03-01',
+    lines:[{itemId,qty:3,unitPrice:605},{itemId,qty:1,unitPrice:401}]}
+  await admin.send(opp,400)
+  await admin.send({...setup,entityId:other})
+  await admin.send({...opp,entityId:other},400)
+  await admin.send({...setup,enabled:['crm']})
+  await seller.send(opp,403)
+  await admin.send({...opp,probability:101},400)
+  const {id:opportunityId}=await admin.send(opp)
+  const convert={entityId,type:'crmOppConvert',opportunityId,postingDate:new Date().toISOString().slice(0,10),terms:30}
+  await admin.send(convert,400)
+  await admin.send(setup)
+  await admin.send({...convert,entityId:other},400)
+  const key=randomUUID(),{etag}=await admin.call('books')
+  const result=await admin.send(convert,201,etag,key)
+  assert.deepEqual(await admin.send(convert,201,etag,key),result)
+  await admin.send(convert,400)
+  const close={entityId,type:'crmOppStage',opportunityId,stage:'lost'}
+  await admin.send(close,400)
+  await admin.send({...close,lossReason:'Deferred'})
+  const ticket={entityId,type:'crmCaseCreate',customer:'Delta',subject:'Damage',description:'Split box',
+    category:'delivery',severity:'high',ownerRep:'Jo'}
+  const {id:caseId}=await admin.send(ticket)
+  const contact={entityId,type:'crmActivityCreate',kind:'call',subject:'Check delivery',ownerRep:'Lee',
+    customer:'Delta',caseId,opportunityId,dueDate:'2025-02-03'}
+  await admin.send({...contact,customer:'Other'},400)
+  const {id:activityId}=await admin.send(contact)
+  const finish={entityId,type:'crmActivityComplete',activityId,outcome:'Received'}
+  await admin.send(finish)
+  await admin.send(finish,400)
+  const update={entityId,type:'crmCaseUpdate',caseId,status:'resolved',severity:'high',ownerRep:'Jo'}
+  await admin.send(update,400)
+  await admin.send({...update,resolution:'Replaced'})
+  await admin.send({...setup,enabled:[]})
+  await admin.send(ticket,400)
+  const data=await admin.read()
+  assert.equal(data.crmCases[0].status,'resolved')
+  assert.equal(data.crmActivities[0].outcome,'Received')
+  assert.equal(data.crmHistory.length,7)
+  assert.ok(data.crmHistory.every(e=>e.operator==='admin'))
+  assert.equal(data.crmOpportunities[0].estimatedValue,2216)
+  assert.equal(data.crmOpportunities[0].probability,0)
+  assert.equal(data.events.filter(e=>e.type==='estimate').length,2)
+  assert.equal((await seller.read()).crmHistory,undefined)
+  const {result:{folder}}=await admin.call('backup',{},201)
+  const copy=await restore(folder,join(folder,'..','restored'))
+  const db=new DatabaseSync(join(copy,'books.sqlite'))
+  try {
+    db.exec("UPDATE salesDetails SET price=100 WHERE eventId="+data.crmOpportunities[0].quoteEventId)
+    await assert.rejects(backup(copy),/CRM quote mismatch/)
+  } finally {db.close()}
+})
+
+test('engineering ECRs, ECO approvals, revisions and documents restrict non-owners and stamp operator', { timeout: 30000 }, async t => {
+  const { admin, entityId, staff } = await server(t)
+  const buyer = await staff('buy1', 'buyer', '')
+  await admin.send({ type: 'modules', entityId, enabled: ['purchasing', 'sales', 'warehouse', 'finance', 'manufacturing', 'engineering'] })
+
+  const { id: assy } = await admin.send({ type: 'item', entityId, sku: 'E-ASM', name: 'Frame', supplier: 'Int', qty: 0, min: 1, target: 5, pack: 1, cost: 500, price: 1000, postingDate: '2026-01-05' })
+  const { id: c1 } = await admin.send({ type: 'item', entityId, sku: 'E-C1', name: 'Bolt M6', supplier: 'Sup', qty: 5, min: 1, target: 10, pack: 1, cost: 50, price: 100, postingDate: '2026-01-05' })
+  const { id: c2 } = await admin.send({ type: 'item', entityId, sku: 'E-C2', name: 'Bolt M8', supplier: 'Sup', qty: 5, min: 1, target: 10, pack: 1, cost: 75, price: 150, postingDate: '2026-01-05' })
+  await admin.send({ type: 'bom', entityId, itemId: assy, postingDate: '2026-01-10', reason: 'Rev A', lines: [{ itemId: c1, qty: 2 }] })
+
+  for (const denied of [
+    { type: 'ecrCreate', entityId, title: 'Blocked', description: 'No' },
+    { type: 'docSave', entityId, docNo: 'D-NO', revision: 'A', docType: 'spec', title: 'No' }
+  ]) await buyer.send(denied, 403)
+
+  const { id: docId } = await admin.send({ type: 'docSave', entityId, docNo: 'DWG-9', revision: 'B', docType: 'drawing', title: 'Frame Spec', itemId: assy, status: 'in_review' })
+  const { id: ecrId } = await admin.send({ type: 'ecrCreate', entityId, title: 'Up-size bolt', itemId: assy, description: 'Use M8 bolts' })
+  const { id: ecoId } = await admin.send({
+    type: 'ecoCreate', entityId, ecrId, title: 'M8 cutover', parentItemId: assy, toRevision: 'B',
+    effectiveDate: '2026-02-01', reason: 'Strength', approvers: ['Engineering'],
+    redlines: [{ action: 'replace', componentItemId: c1, replaceWithItemId: c2, newQty: 2 }],
+    documentIds: [docId]
+  })
+  await buyer.send({ type: 'ecoApprove', entityId, ecoId, stepOrder: 1, decision: 'approved' }, 403)
+  await admin.send({ type: 'ecoApprove', entityId, ecoId, stepOrder: 1, decision: 'approved', comments: 'OK' })
+  await admin.send({ type: 'ecoImplement', entityId, ecoId, postingDate: '2026-02-01' })
+
+  const d = await admin.read()
+  assert.equal(d.ecrs[0].operator, 'admin')
+  assert.equal(d.ecos[0].operator, 'admin')
+  assert.equal(d.ecoApprovals[0].operator, 'admin')
+  assert.equal(d.itemRevisions[0].operator, 'admin')
+  assert.equal(d.engDocuments[0].operator, 'admin')
+})
+
+test('expenses policies, cards, audit, posting, reimbursement and card clearing restrict non-owners and stamp operator', { timeout: 30000 }, async t => {
+  const { admin, entityId, staff } = await server(t)
+  const buyer = await staff('buy1', 'buyer', '')
+  await admin.send({ type: 'opening', entityId, postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 100000 }, { account: 'Opening equity', credit: 100000 }] })
+
+  for (const denied of [
+    { type: 'expensePolicy', entityId, category: 'meals', account: 'Travel & expenses', maxLineAmount: 5000 },
+    { type: 'cardImport', entityId, cardholder: 'Sam', last4: '1111', merchant: 'Air', amount: 5000 }
+  ]) await buyer.send(denied, 403)
+
+  await admin.send({ type: 'expensePolicy', entityId, category: 'meals', account: 'Travel & expenses', maxLineAmount: 5000 })
+  const { id: cId } = await admin.send({ type: 'cardImport', entityId, cardholder: 'Sam', last4: '1111', txDate: '2026-02-01', merchant: 'Air', category: 'travel', amount: 8000 })
+  const { id: rId } = await admin.send({
+    type: 'expenseSubmit', entityId, employee: 'Sam', title: 'Trip', reportDate: '2026-02-02',
+    lines: [
+      { category: 'meals', txDate: '2026-02-01', merchant: 'Bistro', paymentSource: 'personal', amount: 2500 },
+      { category: 'travel', txDate: '2026-02-01', merchant: 'Air', paymentSource: 'corporate_card', cardTxId: cId, amount: 8000 }
+    ]
+  })
+  await buyer.send({ type: 'expenseReview', entityId, reportId: rId, status: 'approved', reviewNotes: 'No' }, 403)
+  await admin.send({ type: 'expenseReview', entityId, reportId: rId, status: 'approved', reviewNotes: 'OK' })
+  await admin.send({ type: 'expensePost', entityId, reportId: rId, postingDate: '2026-02-03' })
+  await admin.send({ type: 'expenseReimburse', entityId, reportId: rId, bankAccount: 'Cash', amount: 2500, postingDate: '2026-02-04' })
+  await admin.send({ type: 'cardSettle', entityId, bankAccount: 'Cash', statementRef: 'ST-1', amount: 8000, postingDate: '2026-02-05' })
+
+  const d = await admin.read()
+  assert.equal(d.expensePolicies[0].operator, 'admin')
+  assert.equal(d.cardTransactions[0].operator, 'admin')
+  assert.equal(d.expenseReports[0].operator, 'admin')
+  assert.equal(d.cardSettlements[0].operator, 'admin')
+})
+
+test('planning demand forecasts and MPS planned orders enforce owner access and stamp operator', { timeout: 30000 }, async t => {
+  const { admin, entityId, staff } = await server(t)
+  const buyer = await staff('buy1', 'buyer', '')
+  const { id: itemId } = await admin.send({ type: 'item', entityId, sku: 'PLN-RBAC', name: 'Valve', supplier: 'Sup', qty: 10, min: 2, target: 20, pack: 1, cost: 500, price: 1000, postingDate: '2026-08-01' })
+
+  for (const denied of [
+    { type: 'forecastCreate', entityId, name: 'Blocked', startMonth: '2027-01' },
+    { type: 'planOrderCreate', entityId, itemId, orderKind: 'purchase', qty: 5, dueDate: '2027-01-15' }
+  ]) await buyer.send(denied, 403)
+
+  const { id: planId } = await admin.send({ type: 'forecastCreate', entityId, name: 'Auth Plan', method: 'moving_avg', startMonth: '2027-01', horizonMonths: 3 })
+  await buyer.send({ type: 'forecastGenerate', entityId, planId }, 403)
+  await admin.send({ type: 'forecastGenerate', entityId, planId, itemIds: [itemId] })
+  await admin.send({ type: 'forecastPublish', entityId, planId, status: 'active' })
+
+  const { id: plId } = await admin.send({ type: 'planOrderCreate', entityId, planId, itemId, orderKind: 'purchase', qty: 5, dueDate: '2027-01-15' })
+  await buyer.send({ type: 'planOrderConvert', entityId, plannedOrderId: plId }, 403)
+  await admin.send({ type: 'planOrderConvert', entityId, plannedOrderId: plId, postingDate: '2026-12-10' })
+
+  const d = await admin.read()
+  assert.equal(d.forecastPlans[0].operator, 'admin')
+  assert.equal(d.plannedOrders[0].operator, 'admin')
+})
+
+test('quality management enforces owner-only access and stamps operator across plans, lots, results, holds and NCRs',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const receiver=await staff('recv2','receiver','A')
+  const {id:itemId}=await admin.send({...item,entityId,qty:6})
+  const binId=(await admin.read()).bins[0].id
+  await admin.send({type:'modules',entityId,enabled:['purchasing','warehouse','finance','quality']})
+
+  await receiver.send({type:'qmPlan',entityId,name:'Blocked',triggerType:'receiving',specs:[{name:'Dim',kind:'numeric',minVal:100,maxVal:200}]},403)
+  const {id:planId}=await admin.send({type:'qmPlan',entityId,name:'Receiving Dim',itemId,triggerType:'receiving',specs:[{name:'Dim',kind:'numeric',minVal:900,maxVal:1100,unit:'mm'}]})
+  const specId=(await admin.read()).qmSpecs.find(s=>s.planId===planId).id
+
+  await receiver.send({type:'qmLot',entityId,planId,itemId,sourceType:'stock',binId,qty:2},403)
+  const {id:lotId}=await admin.send({type:'qmLot',entityId,planId,itemId,sourceType:'stock',binId,qty:2})
+  await receiver.send({type:'qmResult',entityId,lotId,results:[{specId,measuredVal:1500}]},403)
+  await admin.send({type:'qmResult',entityId,lotId,results:[{specId,measuredVal:1500}]})
+  await receiver.send({type:'qmDecide',entityId,lotId,decision:'quarantine',reason:'Blocked'},403)
+  await admin.send({type:'qmDecide',entityId,lotId,decision:'quarantine',reason:'Out of spec'})
+
+  await receiver.send({type:'qmNcr',entityId,lotId,severity:'major',summary:'Blocked'},403)
+  const {id:ncrId}=await admin.send({type:'qmNcr',entityId,lotId,severity:'major',summary:'Oversize batch'})
+  await receiver.send({type:'qmNcrUpdate',entityId,ncrId,status:'investigating'},403)
+  await admin.send({type:'qmNcrUpdate',entityId,ncrId,status:'closed',rootCause:'Misaligned die',correctiveAction:'Recalibrated'})
+
+  const d=await admin.read()
+  assert.equal(d.qmPlans[0].operator,'admin')
+  assert.equal(d.qmLots[0].operator,'admin')
+  assert.equal(d.qmResults[0].operator,'admin')
+  assert.equal(d.stockHolds[0].operator,'admin')
+  assert.equal(d.qmNcrs[0].operator,'admin')
+})
+
+test('accounts receivable direct invoices, disputes, credits, write-offs, receipts and dunning enforce owner-only access and stamp operator',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const seller=await staff('sell2','seller','A')
+  await admin.send({type:'account',entityId,kind:'expense',name:'Bad debt'})
+  await admin.send({type:'opening',entityId,postingDate:'2026-01-01',reason:'Seed',lines:[{account:'Cash',debit:50000},{account:'Opening equity',credit:50000}]})
+
+  for (const denied of [
+    {type:'arInvoice',entityId,customer:'Beta',ref:'AR-NO',description:'No',lines:[{account:'Sales',amount:100}]},
+    {type:'arDunningRun',entityId,asOfDate:'2026-02-01'}
+  ]) await seller.send(denied,403)
+
+  const {id:invId}=await admin.send({type:'arInvoice',entityId,customer:'Beta',ref:'AR-1',description:'Consult',postingDate:'2026-01-05',terms:5,lines:[{account:'Sales',amount:5000}]})
+  await seller.send({type:'arDispute',entityId,targetType:'arInvoice',targetId:invId,action:'open',reason:'No'},403)
+  await admin.send({type:'arDispute',entityId,targetType:'arInvoice',targetId:invId,action:'open',code:'pricing',reason:'Wait'})
+  await admin.send({type:'arDispute',entityId,targetType:'arInvoice',targetId:invId,action:'resolve',reason:'OK'})
+  await seller.send({type:'arCredit',entityId,targetType:'arInvoice',targetId:invId,ref:'CM-NO',account:'Sales',amount:100,reason:'No'},403)
+  await admin.send({type:'arCredit',entityId,targetType:'arInvoice',targetId:invId,ref:'CM-1',account:'Sales',amount:1000,postingDate:'2026-01-06',reason:'Discount'})
+  await seller.send({type:'arWriteOff',entityId,targetType:'arInvoice',targetId:invId,ref:'WO-NO',account:'Bad debt',amount:100,reason:'No'},403)
+  await admin.send({type:'arDunningRun',entityId,asOfDate:'2026-02-01'})
+  await seller.send({type:'arReceiptBatch',entityId,bankAccount:'Cash',items:[{targetType:'arInvoice',targetId:invId}]},403)
+  await admin.send({type:'arReceiptBatch',entityId,bankAccount:'Cash',postingDate:'2026-02-02',items:[{targetType:'arInvoice',targetId:invId}]})
+
+  const d=await admin.read()
+  assert.equal(d.arInvoices[0].operator,'admin')
+  assert.deepEqual(d.arDisputes.map(x=>x.operator),['admin','admin'])
+  assert.equal(d.arAdjustments[0].operator,'admin')
+  assert.equal(d.arDunningRuns[0].operator,'admin')
+  assert.equal(d.arReceiptBatches[0].operator,'admin')
+})
+
+test('transportation shipments, handling units, landed costs and clearing settlements stamp operator and restrict non-owners', { timeout: 30000 }, async t => {
+  const { admin, entityId, staff } = await server(t)
+  const seller = await staff('sel1', 'seller', '')
+  await admin.send({ type: 'opening', entityId, postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 200000 }, { account: 'Opening equity', credit: 200000 }] })
+
+  const { id: itemId } = await admin.send({ type: 'item', entityId, sku: 'TM-AUTH', name: 'Module', supplier: 'Sup', qty: 0, min: 1, target: 10, pack: 1, cost: 1000, price: 2000, costing: 'average', postingDate: '2026-01-05' })
+  const { id: orderId } = await admin.send({ type: 'order', entityId, itemId, qty: 10, postingDate: '2026-01-10' })
+  const { id: recId } = await admin.send({ type: 'receive', entityId, orderId, qty: 10, postingDate: '2026-02-01' })
+  const { id: estId } = await admin.send({ type: 'estimate', entityId, party: 'Client', itemId, qty: 4, price: 2000, postingDate: '2026-02-01' })
+  const { bins } = await admin.read()
+  const binId = bins.find(b => b.entityId === entityId).id
+  const { id: resId } = await admin.send({ type: 'reserve', entityId, eventId: estId, postingDate: '2026-02-01', lines: [{ eventId: estId, qty: 4, binId }] })
+  const { id: shipEv } = await admin.send({ type: 'ship', entityId, eventId: resId, postingDate: '2026-02-02', lines: [{ eventId: resId, qty: 4 }] })
+
+  for (const denied of [
+    { type: 'shipmentCreate', entityId, shipEventIds: [shipEv] },
+    { type: 'landedCost', entityId, carrier: 'Broker', ref: 'LC-DENY', costType: 'duty', basis: 'equal', totalAmount: 500, lines: [{ receiptEventId: recId }] }
+  ]) await seller.send(denied, 403)
+
+  const { id: shpId } = await admin.send({ type: 'shipmentCreate', entityId, carrier: 'Speedy', plannedShipDate: '2026-02-02', shipEventIds: [shipEv] })
+  await seller.send({ type: 'shipmentDispatch', entityId, shipmentId: shpId, carrier: 'No' }, 403)
+
+  const beforeState = await admin.read()
+  const slId = beforeState.shipmentLines.find(l => l.shipmentId === shpId).id
+  await admin.send({ type: 'shipmentPack', entityId, shipmentId: shpId, packages: [{ huCode: 'HU-AUTH', packagingType: 'carton', tareWeight: 2, grossWeight: 20, items: [{ shipmentLineId: slId, qty: 4 }] }] })
+  await admin.send({ type: 'shipmentDispatch', entityId, shipmentId: shpId, carrier: 'Speedy', tracking: 'TRK-1', dispatchedDate: '2026-02-02' })
+  await admin.send({ type: 'shipmentDeliver', entityId, shipmentId: shpId, deliveredDate: '2026-02-03', podSigner: 'Receiver' })
+
+  const { id: lcId } = await admin.send({ type: 'landedCost', entityId, carrier: 'Broker', ref: 'LC-OK', costType: 'duty', basis: 'equal', totalAmount: 800, postingDate: '2026-02-03', lines: [{ receiptEventId: recId }] })
+  await seller.send({ type: 'freightSettle', entityId, landedCostId: lcId, mode: 'bank', bankAccount: 'Cash', amount: 800 }, 403)
+  await admin.send({ type: 'freightSettle', entityId, landedCostId: lcId, mode: 'ap', supplier: 'Broker', ref: 'BRK-99', amount: 800, postingDate: '2026-02-04' })
+
+  const d = await admin.read()
+  assert.equal(d.shipments[0].operator, 'admin')
+  assert.equal(d.handlingUnits[0].operator, 'admin')
+  assert.equal(d.landedCosts[0].operator, 'admin')
+  assert.equal(d.freightSettlements[0].operator, 'admin')
+  assert.equal(d.apVouchers[0].operator, 'admin')
+})
+
+test('treasury transfers, debt facilities and forecast memos restrict non-owners and stamp operator', { timeout: 30000 }, async t => {
+  const { admin, entityId, staff } = await server(t)
+  const bookkeeper = await staff('bk2', 'bookkeeper', 'A')
+  await admin.send({ type: 'account', entityId, kind: 'bank', name: 'Reserve' })
+  await admin.send({ type: 'opening', entityId, postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 100000 }, { account: 'Opening equity', credit: 100000 }] })
+
+  for (const denied of [
+    { type: 'treasuryTransfer', entityId, fromBank: 'Cash', toBank: 'Reserve', amount: 1000 },
+    { type: 'debtCreate', entityId, lender: 'Bank', facilityType: 'term_loan', bankAccount: 'Cash', principal: 50000, annualRateBps: 500, termMonths: 3, startDate: '2026-01-02' },
+    { type: 'forecastItemSave', entityId, direction: 'outflow', expectedDate: '2026-03-01', category: 'Rent', description: 'Q1', amount: 5000 }
+  ]) await bookkeeper.send(denied, 403)
+
+  await admin.send({ type: 'treasuryTransfer', entityId, fromBank: 'Cash', toBank: 'Reserve', amount: 25000, transferDate: '2026-01-02' })
+  const { id: facId } = await admin.send({ type: 'debtCreate', entityId, lender: 'Bank', facilityType: 'term_loan', bankAccount: 'Cash', principal: 60000, annualRateBps: 0, termMonths: 3, startDate: '2026-01-05' })
+  await bookkeeper.send({ type: 'debtPayment', entityId, facilityId: facId, postingDate: '2026-02-05' }, 403)
+  await admin.send({ type: 'debtPayment', entityId, facilityId: facId, postingDate: '2026-02-05' })
+  await admin.send({ type: 'forecastItemSave', entityId, direction: 'inflow', expectedDate: '2026-03-01', category: 'Tax', description: 'Rebate', amount: 2000 })
+
+  const d = await admin.read()
+  assert.equal(d.bankTransfers[0].operator, 'admin')
+  assert.equal(d.debtFacilities[0].operator, 'admin')
+  assert.equal(d.cashForecastItems[0].operator, 'admin')
+})
+
+test('all ten extensions share one company, trace a CRM shipment and restore the same books',async t=>{
+  const {admin,entityId}=await server(t)
+  const enabled=['purchasing','warehouse','finance','sales','manufacturing','quality','contracts','crm',
+    'shipping','treasury','consolidation','expenses','engineering','planning']
+  const postingDate='2026-01-10'
+  const send=async(type,fields)=> (await admin.send({entityId,type,...fields})).id
+  await send('modules',{enabled})
+  await send('opening',{postingDate,reason:'Seed',lines:[{account:'Cash',debit:100000},{account:'Opening equity',credit:100000}]})
+  const customer='City Shop'
+  const {id:sub}=await admin.send({type:'entity',name:'South'})
+  await send('consolGroup',{name:'Group',reportingCurrency:'USD',members:[entityId,sub].map(memberEntityId=>
+    ({memberEntityId,ownershipPct:100,method:'full'}))})
+  await send('item',{...item,qty:10,postingDate})
+  const start=await admin.read(),itemId=start.items[0].id,binId=start.bins.find(b=>b.entityId===entityId).id
+  await send('docSave',{docNo:'D1',revision:'A',docType:'drawing',title:'Coupling',itemId,status:'in_review'})
+  await send('qmPlan',{name:'Inspect',itemId,triggerType:'receiving',specs:[{name:'Width',kind:'numeric',minVal:5,maxVal:10,unit:'mm',required:true}]})
+  const opportunityId=await send('crmOppCreate',{customer,title:'Parts',ownerRep:'Lee',stage:'proposal',source:'partner',
+    expectedClose:postingDate,probability:50,lines:[{itemId,qty:4,unitPrice:800}]})
+  await send('crmOppConvert',{opportunityId,terms:10,postingDate})
+  const quote=(await admin.read()).crmOpportunities[0].quoteEventId
+  const reserve=await send('reserve',{eventId:quote,postingDate,lines:[{eventId:quote,qty:4,binId}]})
+  const ship=await send('ship',{eventId:reserve,postingDate,lines:[{eventId:reserve,qty:4}]})
+  await send('shipmentCreate',{carrier:'Local',plannedShipDate:postingDate,shipEventIds:[ship]})
+  await send('invoice',{eventId:ship,postingDate})
+  const planId=await send('forecastCreate',{name:'Plan',method:'moving_avg',startMonth:'2026-02',horizonMonths:3})
+  await send('forecastGenerate',{planId,itemIds:[itemId]})
+  await send('arInvoice',{customer,ref:'A1',description:'Service',postingDate,terms:10,lines:[{account:'Sales',amount:5000}]})
+  const unitId=await send('installedUnit',{customer,model:'M',installDate:postingDate,warrantyEnd:'2026-12-31'})
+  const contractId=await send('serviceContract',{customer,title:'Care',kind:'service',startDate:postingDate,endDate:'2026-12-31',
+    frequency:'quarterly',periodAmount:30000,deferRevenue:true,units:[{unitId}]})
+  const billId=await send('contractBill',{contractId,postingDate})
+  await send('contractCollect',{billId,bankAccount:'Cash',amount:15000,postingDate})
+  const reportId=await send('expenseSubmit',{employee:'Pat',title:'Trip',reportDate:postingDate,
+    lines:[{category:'meals',txDate:postingDate,merchant:'Cafe',paymentSource:'personal',amount:3000}]})
+  await send('expenseReview',{reportId,status:'approved',reviewNotes:'OK'})
+  await send('expensePost',{reportId,postingDate})
+  await send('expenseReimburse',{reportId,bankAccount:'Cash',amount:3000,postingDate})
+  await send('account',{name:'Payroll bank',kind:'bank'})
+  await send('treasuryTransfer',{fromBank:'Cash',toBank:'Payroll bank',amount:20000,transferDate:postingDate})
+  const data=await admin.read()
+  assert.equal(data.lines.reduce((n,l)=>n+l.debit-l.credit,0),0)
+  assert.equal(data.items.find(i=>i.id===itemId).qty,6)
+  assert.equal(data.shipments.length,1)
+  assert.equal(data.lines.filter(l=>l.account==='Cash').reduce((n,l)=>n+l.debit-l.credit,0),92000)
+  const {result:{folder}}=await admin.call('backup',{},201)
+  const copy=await restore(folder,join(folder,'..','combined'))
+  const db=new DatabaseSync(join(copy,'books.sqlite'),{readOnly:true})
+  try {
+    const {state}=await import('./ledger.mjs')
+    const recovered=state(db)
+    for (const key of ['lines','items','events','crmHistory','shipments','qmPlans','arInvoices','engDocuments',
+      'bankTransfers','expenseReports','contractBills','consolGroups','forecastPlans']) {
+      assert.ok(data[key].length,key)
+      assert.deepEqual(JSON.parse(JSON.stringify(recovered[key])),data[key],key)
+    }
+  } finally {db.close()}
+})
