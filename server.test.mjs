@@ -252,7 +252,7 @@ test('WAL concurrency and owner-only /api/v1/rails endpoints enforce permissions
   const { temporary } = await invRes.json()
   const clerkRes = await fetch(url + 'session', {
     method: 'POST',
-    headers: { ...h, 'Content-Type': 'application/json' },
+    headers: { 'X-freeRP': '1', 'Content-Type': 'application/json' },
     body: JSON.stringify({ type: 'login', login: 'clerk1', password: temporary })
   })
   assert.equal(clerkRes.status, 200)
@@ -279,4 +279,35 @@ test('WAL concurrency and owner-only /api/v1/rails endpoints enforce permissions
     headers: { ...c2, 'Content-Type': 'application/json' },
     body: JSON.stringify({ stripeApiKey: 'sk_test_x' })
   })).status, 403)
+
+  // Email endpoints enforce owner-only access and match sample/books records
+  assert.equal((await fetch(url + 'email/status', { headers: c2 })).status, 403)
+  assert.equal((await fetch(url + 'email/parse', {
+    method: 'POST',
+    headers: { ...c2, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'sample', entityId: 1, rawEmails: ['Subject: hi\n\nbody'] })
+  })).status, 403)
+
+  const emCfg = await fetch(url + 'email/config', {
+    method: 'POST',
+    headers: { ...h, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ host: 'imap.example.com', port: 993, user: 'ops@atlas.local', password: 'app-pass-9876', mailbox: 'INBOX' })
+  })
+  const emCfgBody = await emCfg.json()
+  assert.equal(emCfg.status, 200, JSON.stringify(emCfgBody))
+  assert.equal(emCfgBody.passwordHint, '9876')
+
+  const parseRes = await fetch(url + 'email/parse', {
+    method: 'POST',
+    headers: { ...h, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      mode: 'sample',
+      entityId: 1,
+      rawEmails: ['From: vendor@northline.example\r\nSubject: CPL-12 shipment\r\n\r\n7 units of CPL-12 ship Monday.']
+    })
+  })
+  assert.equal(parseRes.status, 200)
+  const parsed = await parseRes.json()
+  assert.equal(parsed.emails[0].matched, true)
+  assert.equal(parsed.emails[0].matchedRefs.includes('SKU: CPL-12'), true)
 })

@@ -396,7 +396,7 @@ export async function runAiChat(db, dir, actor, body, { fetchImpl = fetch } = {}
   const prompt = longText(body?.prompt ?? '', 'prompt', true, 4000)
   const taskType = text(body?.taskType || 'custom', 'task type')
   const scopes = Array.isArray(body?.scopes)
-    ? body.scopes.map(s => String(s).trim()).filter(s => ['inventory', 'purchasing', 'sales', 'finance', 'production', 'quality'].includes(s))
+    ? body.scopes.map(s => String(s).trim()).filter(s => ['inventory', 'purchasing', 'sales', 'finance', 'production', 'quality', 'email'].includes(s))
     : []
 
   const sanitizedContext = redactContext(body?.context && typeof body.context === 'object' ? body.context : { company: entity.name })
@@ -404,8 +404,8 @@ export async function runAiChat(db, dir, actor, body, { fetchImpl = fetch } = {}
 
   const systemParts = [
     `You are freeRP Copilot, an advisory-only productivity assistant inside freeRP for "${entity.name}".`,
-    'Be concise, quantitative, and cite exact SKUs, PO numbers, invoice numbers, and dollar figures from the provided ERP snapshot.',
-    'Do NOT claim any ledger entry, PO, payment, or message has been posted automatically — advise the user what to review or post in freeRP.',
+    'Be concise, quantitative, and cite exact SKUs, PO numbers, invoice numbers, and dollar figures from the provided ERP snapshot (and cross-reference any attached read-only email snippets if present).',
+    'Do NOT claim any ledger entry, PO, payment, or message has been posted or sent automatically — advise the user what to review or post in freeRP.',
     profile.systemPrompt ? `Owner instructions: ${profile.systemPrompt}` : ''
   ].filter(Boolean)
 

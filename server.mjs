@@ -11,6 +11,7 @@ import { submit, revision, workspace, inbox } from './team.mjs'
 import { seed } from './sample.mjs'
 import { backup, startupBackup } from './recovery.mjs'
 import { decorateProfiles, runAiChat, saveAiKey, testAiProfile } from './assistant.mjs'
+import { fetchImapMessages, getEmailStatus, loadEmailConfig, matchEmailsToErp, parseEmlMessage, saveEmailConfig } from './email.mjs'
 import { buildNachaFile, createPaymentLink, getAchOriginator, getRailsStatus, saveRailsConfig } from './rails.mjs'
 import { isEnabled } from './modules.mjs'
 
@@ -126,11 +127,16 @@ const handler = async (req, res) => {
       if (auth.requireActor(req).role !== 'owner') deny()
       return send(200, getRailsStatus(dir))
     }
+    if (req.url === '/api/v1/email/status' && req.method === 'GET') {
+      if (auth.requireActor(req).role !== 'owner') deny()
+      return send(200, getEmailStatus(dir))
+    }
     const db = req.url === '/api/v1/sample' ? demo : req.url === '/api/v1/books' ? books : null
     const aiRoute = ['/api/v1/ai/key', '/api/v1/ai/test', '/api/v1/ai/chat'].includes(req.url) ? req.url : null
     const railsRoute = ['/api/v1/rails/config', '/api/v1/rails/nacha', '/api/v1/rails/payment-link'].includes(req.url) ? req.url : null
-    if (!db && !login && !aiRoute && !railsRoute) return send(404, 'Unknown route.')
-    if (req.method === 'GET' && !aiRoute && !railsRoute) {
+    const emailRoute = ['/api/v1/email/config', '/api/v1/email/sync', '/api/v1/email/parse'].includes(req.url) ? req.url : null
+    if (!db && !login && !aiRoute && !railsRoute && !emailRoute) return send(404, 'Unknown route.')
+    if (req.method === 'GET' && !aiRoute && !railsRoute && !emailRoute) {
       const actor=auth.requireActor(req)
       db.exec('BEGIN')
       const data = workspace(db,actor,db===demo)
@@ -141,7 +147,7 @@ const handler = async (req, res) => {
       db.exec('COMMIT')
       return send(200, data)
     }
-    if (req.method !== 'POST') return send(405, aiRoute || railsRoute ? 'Use POST.' : 'Use GET or POST.')
+    if (req.method !== 'POST') return send(405, aiRoute || railsRoute || emailRoute ? 'Use POST.' : 'Use GET or POST.')
     if (req.headers['content-type'] !== 'application/json') return send(415, 'JSON required.')
     let body = ''
     req.setEncoding('utf8')
@@ -156,6 +162,46 @@ const handler = async (req, res) => {
       return send(200,await auth.auth(req,res,command))
     }
     const actor=auth.requireActor(req)
+    if (emailRoute) {
+      if (actor.role !== 'owner') deny()
+      if (emailRoute === '/api/v1/email/config') {
+        return send(200, saveEmailConfig(dir, command))
+      }
+      const eid = Number(command?.entityId)
+      const targetDb = command?.mode === 'sample' ? demo : books
+      const entity = Number.isSafeInteger(eid) ? targetDb.prepare('SELECT id FROM entities WHERE id=?').get(eid) : null
+      if (!entity) return send(404, 'Unknown company.')
+      const buildRefs = matchDomains => {
+        const contacts = targetDb.prepare('SELECT name,email FROM contacts WHERE entityId=?').all(eid)
+        const skus = targetDb.prepare('SELECT sku FROM items WHERE entityId=?').all(eid).map(r => r.sku)
+        const poSet = new Set([
+          ...targetDb.prepare('SELECT id FROM orders WHERE entityId=?').all(eid).map(r => 'PO-' + String(r.id).padStart(4, '0')),
+          ...targetDb.prepare('SELECT id FROM purchaseOrders WHERE entityId=?').all(eid).map(r => 'PO-' + String(r.id).padStart(4, '0'))
+        ])
+        const invoiceRefs = [
+          ...targetDb.prepare("SELECT ref FROM bills WHERE entityId=? AND ref<>''").all(eid).map(r => r.ref),
+          ...targetDb.prepare("SELECT ref FROM apVouchers WHERE entityId=? AND ref<>''").all(eid).map(r => r.ref),
+          ...targetDb.prepare("SELECT ref FROM arInvoices WHERE entityId=? AND ref<>''").all(eid).map(r => r.ref)
+        ]
+        return { contacts, skus, poCodes: [...poSet], invoiceRefs, matchDomains }
+      }
+      if (emailRoute === '/api/v1/email/parse') {
+        const rawList = Array.isArray(command?.rawEmails) ? command.rawEmails : []
+        if (!rawList.length || rawList.length > 10) return send(400, 'Provide 1 to 10 emails to parse.')
+        const parsed = rawList.map(parseEmlMessage)
+        const status = getEmailStatus(dir)
+        return send(200, { emails: matchEmailsToErp(parsed, buildRefs(status.matchDomains)) })
+      }
+      const cfg = loadEmailConfig(dir)
+      if (!cfg) return send(400, 'Configure IMAP credentials first or import .eml files.')
+      const limit = Number.isSafeInteger(Number(command?.limit)) ? Number(command.limit) : 15
+      const rawMessages = await fetchImapMessages(cfg, { limit })
+      return send(200, {
+        mailbox: cfg.mailbox,
+        fetchedAt: new Date().toISOString(),
+        emails: matchEmailsToErp(rawMessages, buildRefs(cfg.matchDomains))
+      })
+    }
     if (railsRoute) {
       if (actor.role !== 'owner') deny()
       if (railsRoute === '/api/v1/rails/config') {

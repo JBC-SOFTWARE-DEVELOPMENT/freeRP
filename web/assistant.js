@@ -103,6 +103,12 @@ export const quickPrompts = [
     prompt: 'Summarize open work orders, overdue schedules, and nonconformance reports (NCRs), and recommend the top shop-floor fixes.'
   },
   {
+    id: 'email-gaps',
+    label: 'Email gap check',
+    scopes: ['inventory', 'purchasing', 'sales', 'email'],
+    prompt: 'Cross-reference the matched supplier and customer emails against open POs, quotes, bills, and inventory. List missing tracking numbers, delivery slips, price changes, or unlogged orders in a short action table.'
+  },
+  {
     id: 'close-check',
     label: 'Period Close Check',
     scopes: ['finance', 'purchasing', 'sales'],
@@ -116,10 +122,10 @@ const protocolLabels = {
   gemini: 'Google Gemini'
 }
 
-export function buildErpContext(data, entityId, scopes = ['inventory', 'purchasing', 'finance']) {
+export function buildErpContext(data, entityId, scopes = ['inventory', 'purchasing', 'finance'], emails = []) {
   const scoped = r => r.entityId === entityId
   const active = [...new Set(scopes)].filter(s =>
-    ['inventory', 'purchasing', 'sales', 'finance', 'production', 'quality'].includes(s)
+    ['inventory', 'purchasing', 'sales', 'finance', 'production', 'quality', 'email'].includes(s)
   )
   const entity = (data.entities ?? []).find(e => e.id === entityId)
   const ctx = {
@@ -267,6 +273,17 @@ export function buildErpContext(data, entityId, scopes = ['inventory', 'purchasi
     }
   }
 
+  if (active.includes('email') && Array.isArray(emails) && emails.length) {
+    ctx.emails = emails.slice(0, 15).map(e => ({
+      from: e.from,
+      to: e.to,
+      subject: e.subject,
+      date: e.date,
+      matchedRefs: e.matchedRefs ?? [],
+      snippet: e.snippet
+    }))
+  }
+
   return ctx
 }
 
@@ -302,6 +319,12 @@ export function assistantCommand(form) {
   throw new Error('Unknown AI assistant action.')
 }
 
+let loadedEmails = []
+let loadedEmailMeta = ''
+let chosenScopes = new Set(['inventory', 'purchasing', 'finance'])
+let chosenTaskType = 'ops-brief'
+let chosenPrompt = quickPrompts[0].prompt
+
 export function assistantDesk({
   data, entityId, company, enabled, mode, headers, load,
   btn, badge, stats, table, search, esc, option, dialog, number, input, select, match
@@ -313,8 +336,8 @@ export function assistantDesk({
   const lowItems = items.filter(i => i.suggested > 0 || i.qty <= i.min)
   const defaultProfile = profiles.find(p => p.isDefault) ?? profiles[0] ?? null
 
-  let selectedScopes = new Set(['inventory', 'purchasing', 'finance'])
-  let selectedTaskType = 'ops-brief'
+  let selectedScopes = chosenScopes
+  let selectedTaskType = chosenTaskType
   let latestReply = runs[0] ?? null
 
   const root = () => document.querySelector('#body')
@@ -324,12 +347,43 @@ export function assistantDesk({
     return boxes.length ? boxes.map(b => b.value) : [...selectedScopes]
   }
 
+  function activeEmails() {
+    return loadedEmails.filter(e => e.selected)
+  }
+
   function refreshContextPreview() {
     const pre = document.querySelector('#ai-ctx-preview')
     if (!pre) return
     const scopes = currentScopes()
-    selectedScopes = new Set(scopes)
-    pre.textContent = JSON.stringify(buildErpContext(data, entityId, scopes), null, 2)
+    selectedScopes = chosenScopes = new Set(scopes)
+    pre.textContent = JSON.stringify(buildErpContext(data, entityId, scopes, activeEmails()), null, 2)
+  }
+
+  function renderEmailList() {
+    const box = document.querySelector('#ai-email-list')
+    if (!box) return
+    if (!loadedEmails.length) {
+      box.innerHTML = '<p class="empty">No emails loaded yet. Click Sync inbox (read-only) or Import .eml / paste thread to cross-reference supplier and customer messages.</p>'
+      return
+    }
+    box.innerHTML = table(
+      ['Include', 'Date', 'From', 'Subject', 'Matched ERP', 'Snippet'],
+      loadedEmails.map((e, i) => [
+        `<input type="checkbox" class="ai-email-pick" data-email-idx="${i}" aria-label="Include email ${esc(e.subject)}" ${e.selected ? 'checked' : ''}>`,
+        esc((e.date || '').slice(0, 16) || '—'),
+        esc(e.from || '—'),
+        esc(e.subject || '(no subject)'),
+        (e.matchedRefs?.length ? e.matchedRefs.map(r => badge(esc(r), 'blue')).join(' ') : badge('No direct match', 'orange')),
+        esc((e.snippet || '').slice(0, 120) + ((e.snippet || '').length > 120 ? '…' : ''))
+      ])
+    )
+    for (const cb of box.querySelectorAll('.ai-email-pick')) {
+      cb.onchange = () => {
+        const idx = +cb.dataset.emailIdx
+        if (loadedEmails[idx]) loadedEmails[idx].selected = cb.checked
+        refreshContextPreview()
+      }
+    }
   }
 
   function presetButtonHtml() {
@@ -348,7 +402,7 @@ export function assistantDesk({
       ? badge('Stored (••••' + esc(p.keyHint) + ')', 'green')
       : (p.allowExternal ? badge('Missing key', 'orange') : badge('Local · no key', 'blue'))
 
-    const initialCtx = JSON.stringify(buildErpContext(data, entityId, [...selectedScopes]), null, 2)
+    const initialCtx = JSON.stringify(buildErpContext(data, entityId, [...selectedScopes], activeEmails()), null, 2)
 
     body.innerHTML = stats([
       ['AI providers', String(profiles.length)],
@@ -358,16 +412,14 @@ export function assistantDesk({
     ]) + `
       <section>
         <div class="bar">
-          <div>
-            <h2>Bring Your Own AI (1-Click Setup)</h2>
-            <p class="empty">${enabled
-              ? 'Connect local Ollama / LM Studio (zero key) or bring your own OpenAI, Claude, Gemini, or OpenRouter key. Keys stay in local ai-keys.json, never SQLite or backups.'
-              : 'AI Assistant writes are disabled in Company setup.'}</p>
-          </div>
+          <h2>Bring Your Own AI (1-Click Setup)</h2>
           <div class="actions">
             ${enabled ? btn('ai-new', 'Connect AI provider', '', 'primary') : ''}
           </div>
         </div>
+        <p>${enabled
+          ? 'Connect local Ollama / LM Studio (zero key) or bring your own OpenAI, Claude, Gemini, or OpenRouter key. Keys stay in local ai-keys.json, never SQLite or backups.'
+          : 'AI Assistant writes are disabled in Company setup.'}</p>
         ${enabled ? `<div class="ai-presets"><p><b>1-click presets:</b></p>${presetButtonHtml()}</div>` : ''}
         <div id="ai-provider-msg" role="status"></div>
         ${table(
@@ -391,11 +443,20 @@ export function assistantDesk({
       </section>
       <section>
         <div class="bar">
-          <div>
-            <h2>ERP Productivity Copilot</h2>
-            <p class="empty">Advisory only — review figures before posting transactions in freeRP. Privacy lock: People/HR, payroll TINs, user accounts, and API keys are never shared.</p>
+          <h2>Read-Only Email Cross-Reference</h2>
+          <div class="actions">
+            ${enabled ? btn('ai-email-config', 'Configure IMAP') + btn('ai-email-sync', 'Sync inbox (read-only)') + btn('ai-email-import', 'Import .eml / paste thread', '', 'primary') : ''}
           </div>
         </div>
+        <p>Read-only IMAP uses TLS <code>EXAMINE</code> + <code>BODY.PEEK</code> (never modifies or sends mail). Credentials stay in <code>email-keys.json</code> outside SQLite.</p>
+        <p id="ai-email-status" role="status">Checking IMAP setup…</p>
+        <div id="ai-email-list"></div>
+      </section>
+      <section>
+        <div class="bar">
+          <h2>ERP Productivity Copilot</h2>
+        </div>
+        <p>Advisory only: review figures before posting transactions in freeRP. Privacy lock: People/HR, payroll TINs, user accounts, and API keys are never shared.</p>
         <div class="ai-quick">
           <span><b>Quick tasks:</b></span>
           <div class="actions">${quickPrompts.map(q =>
@@ -421,7 +482,8 @@ export function assistantDesk({
               ['sales', 'Open AR invoices & collections'],
               ['finance', 'Cash, AP/AR totals & treasury forecast'],
               ['production', 'Manufacturing work orders'],
-              ['quality', 'Quality inspection lots & NCRs']
+              ['quality', 'Quality inspection lots & NCRs'],
+              ['email', 'Matched supplier/customer emails (read-only)']
             ].map(([k, label]) =>
               `<label><input type="checkbox" class="ai-scope-box" value="${k}" ${selectedScopes.has(k) ? 'checked' : ''}> ${label}</label>`
             ).join('')}
@@ -431,7 +493,7 @@ export function assistantDesk({
             <pre id="ai-ctx-preview" class="ai-pre">${esc(initialCtx)}</pre>
           </details>
           <label class="ai-prompt-label">Ask about your operations, reorder needs, cash flow, or draft supplier/customer communications
-            <textarea id="ai-prompt-input" name="prompt" rows="4" required placeholder="Example: Which low-stock items need urgent POs today and how much cash is available?">${esc(quickPrompts[0].prompt)}</textarea>
+            <textarea id="ai-prompt-input" name="prompt" rows="4" required placeholder="Example: Which low-stock items need urgent POs today and how much cash is available?">${esc(chosenPrompt)}</textarea>
           </label>
           <p id="ai-chat-alert" role="alert"></p>
           <p id="ai-chat-status" role="status"></p>
@@ -457,6 +519,16 @@ export function assistantDesk({
         <div id="ai-runs-list"></div>
       </section>`
 
+    renderEmailList()
+    if (headers) {
+      fetch('/api/v1/email/status', { headers }).then(r => r.ok ? r.json() : null).then(st => {
+        const el = document.querySelector('#ai-email-status')
+        if (!el || !st) return
+        el.textContent = loadedEmailMeta || (st.configured
+          ? `IMAP connected (read-only): ${st.user} on ${st.host}:${st.port} · Folder ${st.mailbox}${st.matchDomains?.length ? ' · Domains: ' + st.matchDomains.join(', ') : ''}`
+          : 'IMAP not configured yet — click Configure IMAP for Gmail/Outlook, or import .eml files directly.')
+      }).catch(() => {})
+    }
     rows()
     wireForm()
   }
@@ -478,7 +550,10 @@ export function assistantDesk({
         return
       }
       const scopes = currentScopes()
-      const context = buildErpContext(data, entityId, scopes)
+      chosenScopes = selectedScopes = new Set(scopes)
+      chosenTaskType = chatForm.elements.taskType.value.trim() || 'custom'
+      chosenPrompt = chatForm.elements.prompt.value.trim() || chosenPrompt
+      const context = buildErpContext(data, entityId, scopes, activeEmails())
       const payload = {
         mode,
         entityId,
@@ -645,11 +720,168 @@ export function assistantDesk({
       </form>`)
       return
     }
+    if (type === 'ai-email-config') {
+      dialog('Read-Only IMAP Connector', `<form id="ai-email-config-form">
+        <p>Read-only IMAP opens mailboxes with <code>EXAMINE</code> and <code>BODY.PEEK</code>. For Gmail/Outlook/Fastmail, use an App Password. Credentials save only to <code>email-keys.json</code>.</p>
+        <div class="actions" style="margin-bottom:10px">
+          <button type="button" data-imap-preset="gmail">Gmail (imap.gmail.com)</button>
+          <button type="button" data-imap-preset="outlook">Outlook (outlook.office365.com)</button>
+          <button type="button" data-imap-preset="fastmail">Fastmail (imap.fastmail.com)</button>
+        </div>
+        <div class="fields">
+          <label>IMAP server host<input name="host" required placeholder="imap.gmail.com"></label>
+          <label>TLS port<input name="port" type="number" min="1" max="65535" required value="993"></label>
+          <label>Email username<input name="user" required placeholder="purchasing@yourshop.com"></label>
+          <label>App password (leave blank to keep stored password)<input name="password" type="password" autocomplete="off" placeholder="xxxx xxxx xxxx xxxx"></label>
+          <label>Mailbox folder (read-only)<input name="mailbox" required value="INBOX"></label>
+          <label>Optional vendor/customer domains<input name="matchDomains" placeholder="northlineparts.com, summitmetals.com"></label>
+        </div>
+        <label><input type="checkbox" name="clear"> Remove saved IMAP credentials</label>
+        <p role="alert"></p>
+        <div class="actions">${btn('close', 'Cancel')}<button class="primary">Save IMAP settings</button></div>
+      </form>`)
+      const form = document.querySelector('#ai-email-config-form'), alertEl = form.querySelector('[role=alert]')
+      const presets = {
+        gmail: ['imap.gmail.com', '993'],
+        outlook: ['outlook.office365.com', '993'],
+        fastmail: ['imap.fastmail.com', '993']
+      }
+      for (const b of form.querySelectorAll('[data-imap-preset]')) {
+        b.onclick = () => {
+          const [h, p] = presets[b.dataset.imapPreset] || []
+          if (h) form.elements.host.value = h
+          if (p) form.elements.port.value = p
+        }
+      }
+      fetch('/api/v1/email/status', { headers }).then(r => r.ok ? r.json() : null).then(st => {
+        if (!st) return
+        if (st.host) form.elements.host.value = st.host
+        if (st.port) form.elements.port.value = String(st.port)
+        if (st.user) form.elements.user.value = st.user
+        if (st.mailbox) form.elements.mailbox.value = st.mailbox
+        if (st.matchDomains?.length) form.elements.matchDomains.value = st.matchDomains.join(', ')
+      }).catch(() => {})
+      form.onsubmit = async ev => {
+        ev.preventDefault()
+        alertEl.textContent = ''
+        const f = form.elements, submitBtn = form.querySelector('.primary')
+        submitBtn.disabled = true
+        try {
+          const body = f.clear.checked
+            ? { clear: true }
+            : {
+                host: f.host.value.trim(),
+                port: Number(f.port.value),
+                user: f.user.value.trim(),
+                password: f.password.value.trim() || undefined,
+                mailbox: f.mailbox.value.trim() || 'INBOX',
+                matchDomains: f.matchDomains.value.trim()
+              }
+          const res = await fetch('/api/v1/email/config', {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+          })
+          const out = await res.json()
+          if (!res.ok) throw new Error(out)
+          document.querySelector('dialog').close()
+          const stEl = document.querySelector('#ai-email-status')
+          if (stEl) {
+            stEl.textContent = out.configured
+              ? `IMAP saved (read-only): ${out.user} on ${out.host}:${out.port} · Folder ${out.mailbox}`
+              : 'Saved IMAP credentials removed.'
+          }
+        } catch (err) {
+          alertEl.textContent = err.message
+        } finally {
+          submitBtn.disabled = false
+        }
+      }
+      return
+    }
+
+    if (type === 'ai-email-sync') {
+      const stEl = document.querySelector('#ai-email-status')
+      if (stEl) stEl.textContent = 'Reading latest inbox headers & snippets (read-only)…'
+      fetch('/api/v1/email/sync', {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, entityId, limit: 15 })
+      }).then(async res => {
+        const out = await res.json()
+        if (!res.ok) throw new Error(out)
+        loadedEmails = (out.emails ?? []).map(e => ({ ...e, selected: e.matched || loadedEmails.length === 0 }))
+        const matchedCount = loadedEmails.filter(e => e.matched).length
+        loadedEmailMeta = `Synced ${loadedEmails.length} recent messages from ${out.mailbox} · ${matchedCount} matched to ERP contacts/POs/SKUs`
+        selectedScopes.add('email')
+        const emailBox = document.querySelector('.ai-scope-box[value="email"]')
+        if (emailBox) emailBox.checked = true
+        renderEmailList()
+        refreshContextPreview()
+        if (stEl) stEl.textContent = loadedEmailMeta
+      }).catch(err => {
+        if (stEl) stEl.textContent = err.message || 'IMAP sync failed.'
+      })
+      return
+    }
+
+    if (type === 'ai-email-import') {
+      dialog('Import .eml Files or Paste Email Thread', `<form id="ai-email-import-form">
+        <p>Drop one or more exported <code>.eml</code> files or paste an email below. freeRP matches senders, POs, invoices, and SKUs locally without storing credentials.</p>
+        <div class="stack">
+          <label>Select .eml or .txt files (optional, up to 10)<input type="file" name="files" accept=".eml,.txt" multiple></label>
+          <label>Or paste raw email / supplier thread<textarea name="pasted" rows="6" placeholder="From: orders@northlineparts.com&#10;Subject: Re: PO-0001 Belt delivery update&#10;&#10;BELT-A42 units ship Friday via UPS..."></textarea></label>
+        </div>
+        <p role="alert"></p>
+        <div class="actions">${btn('close', 'Cancel')}<button class="primary">Match against freeRP</button></div>
+      </form>`)
+      const form = document.querySelector('#ai-email-import-form'), alertEl = form.querySelector('[role=alert]')
+      form.onsubmit = async ev => {
+        ev.preventDefault()
+        alertEl.textContent = ''
+        const f = form.elements, submitBtn = form.querySelector('.primary')
+        submitBtn.disabled = true
+        try {
+          const rawEmails = []
+          for (const file of [...(f.files.files || [])].slice(0, 10)) {
+            rawEmails.push(await file.text())
+          }
+          const pasted = f.pasted.value.trim()
+          if (pasted && rawEmails.length < 10) rawEmails.push(pasted)
+          if (!rawEmails.length) throw new Error('Choose at least one .eml file or paste an email thread.')
+          const res = await fetch('/api/v1/email/parse', {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ mode, entityId, rawEmails })
+          })
+          const out = await res.json()
+          if (!res.ok) throw new Error(out)
+          loadedEmails = (out.emails ?? []).map(e => ({ ...e, selected: true }))
+          const matchedCount = loadedEmails.filter(e => e.matched).length
+          loadedEmailMeta = `Loaded ${loadedEmails.length} imported message(s) · ${matchedCount} matched to ERP records`
+          selectedScopes.add('email')
+          const emailBox = document.querySelector('.ai-scope-box[value="email"]')
+          if (emailBox) emailBox.checked = true
+          document.querySelector('dialog').close()
+          renderEmailList()
+          refreshContextPreview()
+          const stEl = document.querySelector('#ai-email-status')
+          if (stEl) stEl.textContent = loadedEmailMeta
+        } catch (err) {
+          alertEl.textContent = err.message
+        } finally {
+          submitBtn.disabled = false
+        }
+      }
+      return
+    }
+
     if (type === 'ai-quick') {
       const q = quickPrompts.find(x => x.id === strId)
       if (!q) return
-      selectedTaskType = q.id
-      selectedScopes = new Set(q.scopes)
+      selectedTaskType = chosenTaskType = q.id
+      chosenPrompt = q.prompt
+      selectedScopes = chosenScopes = new Set(q.scopes)
       const taskInput = document.querySelector('#ai-task-type')
       const promptInput = document.querySelector('#ai-prompt-input')
       if (taskInput) taskInput.value = q.id
