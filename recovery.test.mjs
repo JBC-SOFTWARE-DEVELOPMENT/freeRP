@@ -1,4 +1,5 @@
-const dropEmployment='DROP TABLE wageEstimates; DROP TABLE separations; ALTER TABLE leaveAllowances DROP COLUMN quarterAccrual; ALTER TABLE leaveAllowances DROP COLUMN fraction; ALTER TABLE leaveAllowances DROP COLUMN carryFraction;'
+const dropTax='DROP TABLE taxReturns; DROP TABLE vendorTaxProfiles; DROP TABLE taxExemptions; DROP TABLE taxCodes;'
+const dropEmployment=dropTax+'DROP TABLE wageEstimates; DROP TABLE separations; ALTER TABLE leaveAllowances DROP COLUMN quarterAccrual; ALTER TABLE leaveAllowances DROP COLUMN fraction; ALTER TABLE leaveAllowances DROP COLUMN carryFraction;'
 const dropPayroll=dropEmployment+'DROP TABLE payrollPeriods; ALTER TABLE leaveAllowances DROP COLUMN carryLimit; ALTER TABLE leaveAllowances DROP COLUMN accrual;'
 const dropCalendar=dropPayroll+'DROP VIEW shiftCalendar; DROP TABLE shiftReviews; DROP TABLE shifts; DROP TABLE leaveAllowances;'
 const dropTen=`
@@ -1182,13 +1183,13 @@ for (const install of [initGroup,initContracts,initCrm,initEngineering,initExpen
     const books=open('books.sqlite',restored)
     open('sample.sqlite',restored)
     init(books)
-    assert.equal(books.prepare('PRAGMA user_version').get().user_version,26)
+    assert.equal(books.prepare('PRAGMA user_version').get().user_version,27)
     assert.deepEqual(state(books),original)
     await verify(await backup(restored))
   })
 }
 
-for (const [version,drop] of [[22,dropPayroll+dropTen],[23,dropCalendar],[24,dropPayroll],[25,dropEmployment]]) {
+for (const [version,drop] of [[22,dropPayroll+dropTen],[23,dropCalendar],[24,dropPayroll],[25,dropEmployment],[26,dropTax]]) {
   test('upgrade calendar layout from v'+version,async t=>{
     const {dir,open}=workspace(t)
     for (const file of ['books.sqlite','sample.sqlite']) open(file).exec(drop+' PRAGMA user_version='+version)
@@ -1196,7 +1197,7 @@ for (const [version,drop] of [[22,dropPayroll+dropTen],[23,dropCalendar],[24,dro
     const db=open('books.sqlite',restored)
     open('sample.sqlite',restored)
     init(db)
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version,26)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version,27)
     await verify(await backup(restored))
     db.exec('DROP TABLE leaveAllowances')
     await assert.rejects(async()=>verify(await backup(restored)),/Incomplete shift calendar/)
@@ -1222,4 +1223,50 @@ test('refuse a partial branch without modifying its remaining tables',t=>{
   assert.equal(db.prepare('PRAGMA user_version').get().user_version,22)
   assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='consolGroups'").get())
   assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='crmHistory'").get(),undefined)
+})
+
+test('tax codes, exemptions, 1099 profiles, returns and pre-27 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'TaxRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('opening', { postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 100000 }, { account: 'Opening equity', credit: 100000 }] })
+  const itemId = send('item', { sku: 'T-1', name: 'Part', supplier: 'Sup', qty: 10, min: 1, target: 20, pack: 1, cost: 1000, price: 5000, postingDate: '2026-01-02' })
+  send('sale', { itemId, qty: 2, party: 'Client', taxRate: 600, postingDate: '2026-01-05' })
+  const codeId = send('taxCodeSave', { code: 'PA-6', name: 'PA Sales Tax', jurisdiction: 'Pennsylvania', rateBps: 600, effectiveFrom: '2026-01-01' })
+  send('taxExemptionSave', { customer: 'School', certNumber: 'EX-1', jurisdiction: 'Pennsylvania', reason: 'government', validFrom: '2026-01-01', validThrough: '2027-12-31' })
+  const vpId = send('vendorTaxSave', { supplier: 'Sup', formType: '1099_nec', tinLast4: '9988', thresholdCents: 60000 })
+  const retId = send('taxReturnCreate', { taxCodeId: codeId, periodStart: '2026-01-01', periodEnd: '2026-01-31' })
+  send('taxReturnFile', { returnId: retId, filingRef: 'REF-1' })
+  send('taxReturnRemit', { returnId: retId, bankAccount: 'Cash', remitDate: '2026-02-05' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'txcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: corrupted TIN length in vendorTaxProfiles
+  r1.prepare("UPDATE vendorTaxProfiles SET tinLast4='BAD' WHERE id=?").run(vpId)
+  await assert.rejects(backup(copy1), /TIN last 4/)
+
+  // Tamper 2: mismatched Sales tax payable debit on remit event
+  const copy2 = await restore(snap, join(dir, 'txcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare('UPDATE taxReturns SET netDue=999 WHERE id=?').run(retId)
+  await assert.rejects(backup(copy2), /inconsistent/)
+
+  // Tamper 3: pre-upgrade schema 26 database passes startupBackup before schema 27 migration
+  const copy3 = await restore(snap, join(dir, 'txcopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`${dropTax} PRAGMA user_version = 26;`)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type='taxRemit')").run()
+      d.prepare("DELETE FROM events WHERE type='taxRemit'").run()
+    }
+  }
+  const pre27Snap = await startupBackup(copy3)
+  assert.ok(pre27Snap)
+  await verify(pre27Snap)
 })

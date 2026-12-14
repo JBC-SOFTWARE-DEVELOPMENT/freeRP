@@ -29,7 +29,8 @@ import { initShipping, verifyShipping, shippingTypes, shipping, shippingState } 
 import { initTreasury, verifyTreasury, treasuryTypes, treasury, treasuryState } from './treasury.mjs'
 
 import { initCrm, verifyCrm, crmState } from './crm.mjs'
-export const schemaVersion = 26
+import { initTax, verifyTax, taxTypes, tax as taxPost, taxState, taxSchemaVersion } from './tax.mjs'
+export const schemaVersion = taxSchemaVersion
 
 // Each isolated v22 branch shipped exactly one of these layouts.
 const extensions=[
@@ -65,6 +66,10 @@ export function inspectExtensions(db,version) {
   if (tables.has('payrollPeriods')!==(version>=25)) throw Error('Unexpected payroll layout. Restore a verified backup.')
   if (version>=25) verifyPayroll(db)
   if (version>=26) verifyEmployment(db)
+  if (tables.has('taxReturns')!==(version>=27) || tables.has('taxCodes')!==(version>=27) ||
+      tables.has('taxExemptions')!==(version>=27) || tables.has('vendorTaxProfiles')!==(version>=27))
+    throw Error('Unexpected tax layout. Restore a verified backup.')
+  if (version>=27) verifyTax(db,version)
   return present
 }
 
@@ -203,6 +208,7 @@ export function init(db) {
     }
     if (version<25) initPayroll(db)
     if (version<26) initEmployment(db)
+    if (version<27) initTax(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -267,6 +273,7 @@ export function state(db) {
     ...receivablesState(db),
     ...shippingState(db),
     ...treasuryState(db),
+    ...taxState(db),
     sales,
     contacts: db.prepare('SELECT * FROM contacts ORDER BY id').all(),
     changes: db.prepare('SELECT * FROM changes ORDER BY id').all().map(r => ({...r,previous:JSON.parse(r.previous)})),
@@ -313,6 +320,9 @@ export function post(db, command) {
         : command.type === 'qmLot' ? 'That inspection lot code already exists in this company.'
         : command.type === 'qmNcr' ? 'That NCR code already exists in this company.'
         : command.type === 'arInvoice' ? 'That customer invoice reference already exists.'
+        : command.type === 'taxCodeSave' ? 'That tax code already exists in this company.'
+        : command.type === 'taxExemptionSave' ? 'That exemption certificate number already exists in this company.'
+        : command.type === 'vendorTaxSave' ? 'That vendor already has a 1099 profile in this company.'
         : ['arCredit','arWriteOff'].includes(command.type) ? 'That adjustment reference already exists for this customer.'
         : command.type === 'shipmentCreate' ? 'That shipment number already exists in this company.'
         : command.type === 'shipmentPack' ? 'Each handling unit code on a shipment must be unique.'
@@ -423,6 +433,7 @@ function record(db, cmd, quote, sameInvoice = false) {
   if (receivablesTypes.includes(type)) return receivables(db,cmd,journal)
   if (shippingTypes.includes(type)) return shipping(db,cmd,journal)
   if (treasuryTypes.includes(type)) return treasury(db,cmd,journal)
+  if (taxTypes.includes(type)) return taxPost(db,cmd,journal)
   if (productionTypes.includes(type) || type==='cancelWork') return production(db,cmd,journal)
   if (jobTypes.includes(type)) return jobs(db,cmd,journal)
   if (salesTypes.includes(type)) return sales(db,cmd,journal)

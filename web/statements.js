@@ -99,7 +99,7 @@ export function statements(data,entityId,period) {
       }
       if (shape==='simple') row.journalId=source.id
       row.activity=categories.get(row.journalId) ?? 'review'
-    } else row.activity=['assetCreate','assetDispose'].includes(source.type)?'investing':['debtDraw','debtPayment'].includes(source.type)?'financing':['sale','collect','arReceipt','refund','receive','pay','apVoucherPay','expenseReimburse','cardSettle','freightSettle','jobPay','jobCost','serviceDone','contractCollect','warrantyCost'].includes(source.type)?'operating':'review'
+    } else row.activity=['assetCreate','assetDispose'].includes(source.type)?'investing':['debtDraw','debtPayment'].includes(source.type)?'financing':['sale','collect','arReceipt','refund','receive','pay','apVoucherPay','expenseReimburse','cardSettle','freightSettle','jobPay','jobCost','serviceDone','contractCollect','warrantyCost','taxRemit'].includes(source.type)?'operating':'review'
     const flow=flows.find(f=>f.key===row.activity)
     if (delta>0) flow.inflow+=delta
     else flow.outflow-=delta

@@ -333,6 +333,12 @@ export function submit(db,actor,cmd,sample,headers) {
     if (cmd.type==='treasuryTransfer') db.prepare('UPDATE bankTransfers SET operator=? WHERE id=?').run(actor.login,result.id)
     if (['debtCreate','debtPayment'].includes(cmd.type)) db.prepare('UPDATE debtFacilities SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='forecastItemSave') db.prepare('UPDATE cashForecastItems SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='taxCodeSave') db.prepare('UPDATE taxCodes SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='taxExemptionSave') db.prepare('UPDATE taxExemptions SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='vendorTaxSave') db.prepare('UPDATE vendorTaxProfiles SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (['taxReturnCreate','taxReturnFile','taxReturnRemit','taxReturnVoid'].includes(cmd.type)) {
+      db.prepare('UPDATE taxReturns SET operator=? WHERE id=?').run(actor.login,result.id)
+    }
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId

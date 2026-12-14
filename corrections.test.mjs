@@ -150,6 +150,7 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
     DROP TABLE plannedOrders; DROP TABLE planningParams; DROP TABLE forecastLines; DROP TABLE forecastPlans;
     DROP TABLE freightSettlements; DROP TABLE landedCostLines; DROP TABLE landedCosts; DROP TABLE handlingUnitItems; DROP TABLE handlingUnits; DROP TABLE shipmentLines; DROP TABLE shipments;
     DROP TABLE cashForecastItems; DROP TABLE debtSchedules; DROP TABLE debtFacilities; DROP TABLE bankTransfers;
+    DROP TABLE taxReturns; DROP TABLE vendorTaxProfiles; DROP TABLE taxExemptions; DROP TABLE taxCodes;
     DROP TABLE crmHistory; DROP TABLE wageEstimates; DROP TABLE separations; DROP TABLE payrollPeriods; DROP VIEW shiftCalendar; DROP TABLE shiftReviews; DROP TABLE shifts; DROP TABLE leaveAllowances; DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
     DROP TABLE decisions; DROP TABLE operations; DROP TABLE approvalRules; DROP TABLE teamLog;
     DROP VIEW activeStatements; DROP TABLE cleared; DROP TABLE statements;
