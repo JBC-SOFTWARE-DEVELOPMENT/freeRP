@@ -44,6 +44,11 @@ test('clock uses host time, ends at midnight, preserves breaks and allows correc
   const read=()=>peopleState(db,employee).people.entries
   const approve=entryId=>send(admin,'timeDecision',{entryId,outcome:'approved',reason:'Reviewed'})
   send(admin,'employee',{userId:employee.id,name:'Shop staff',since:'2025-01-01'})
+  const shiftId=send(admin,'scheduleShift',{userId:employee.id,firstDay:'2025-01-04',lastDay:'2025-01-04',weekdays:[6],
+    start:'22:00',end:'24:00',breakMinutes:10,activity:'Night'})
+  const planned=()=>peopleState(db,employee).people.shifts[0]
+  assert.equal(planned().status,'Scheduled')
+  assert.throws(()=>send(admin,'reviewShift',{shiftId,outcome:'reviewed',reason:'Too early'}),/missing or short/)
   const start={activity:'Packing',start:'07:00',end:'24:00',firstDay:'2024-01-01'}
   const entryId=send(employee,'clockIn',start)
   assert.equal(read()[0].startMinute,1320)
@@ -53,10 +58,13 @@ test('clock uses host time, ends at midnight, preserves breaks and allows correc
   assert.throws(()=>send(admin,'clockOut',{entryId}),{status:403})
   assert.throws(()=>send(employee,'clockIn',start),/open shift/)
   t.mock.timers.tick(155*60000)
+  assert.equal(planned().status,'Pending')
   send(employee,'clockOut',{entryId,breakMinutes:10})
   assert.equal(read()[0].endMinute,1440)
   assert.throws(()=>send(employee,'clockOut',{entryId}),/running shift/)
   approve(entryId)
+  assert.equal(planned().status,'Covered')
+  assert.equal(planned().worked,110)
   const next=send(employee,'timeEntry',{firstDay:'2025-01-05',start:'00:00',end:'00:35',activity:'Packing'})
   approve(next)
   const normal=send(employee,'clockIn',start)

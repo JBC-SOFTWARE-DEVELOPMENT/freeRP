@@ -1,5 +1,7 @@
 export const peopleLabels={employee:'Employee profile',timeEntry:'Time entry',clockIn:'Clock-in',
-  clockOut:'Clock-out',leaveRequest:'Leave request',timeDecision:'Decision'}
+  clockOut:'Clock-out',leaveRequest:'Leave request',timeDecision:'Decision',scheduleShift:'Schedule shifts',
+  reviewShift:'Shift decision',setAllowance:'Set leave allowance'}
+const leaveTypes=['Vacation','Personal','Other']
 const hm=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0')
 const duration=n=>Math.floor(n/60)+'h '+n%60+'m'
 const days=(first,last)=>(Date.parse(last)-Date.parse(first))/86400000+1
@@ -28,6 +30,26 @@ function approvedBetween(entries,entityId,from,through) {
   return result
 }
 
+export function leaveBalances(people,entityId) {
+  const totals=new Map()
+  function balance(userId,year,activity) {
+    const key=[userId,year,activity].join('/')
+    if (!totals.has(key)) totals.set(key,{userId,year,activity,allowed:null,approved:0,pending:0})
+    return totals.get(key)
+  }
+  for (const a of people.allowances) if (a.entityId===entityId)
+    balance(a.userId,a.year,a.activity).allowed=a.days
+  for (const e of people.entries) {
+    if (e.entityId!==entityId || e.kind!=='leave' || !['approved','pending'].includes(e.status)) continue
+    for (let year=+e.firstDay.slice(0,4);year<=+e.lastDay.slice(0,4);year++) {
+      const y=String(year).padStart(4,'0')
+      const first=e.firstDay<y+'-01-01'?y+'-01-01':e.firstDay,last=e.lastDay>y+'-12-31'?y+'-12-31':e.lastDay
+      balance(e.userId,year,e.activity)[e.status]+=days(first,last)
+    }
+  }
+  return [...totals.values()].sort((a,b)=>b.year-a.year || a.userId-b.userId)
+}
+
 export function payrollReview(people,entityId,from,through) {
   const {profiles,entries,today}=people
   const valid=d=>/^\d{4}-\d\d-\d\d$/.test(d) && Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0,10)===d
@@ -46,12 +68,14 @@ export function payrollReview(people,entityId,from,through) {
     if (e.entityId===entityId && e.firstDay<=through && e.lastDay>=from && ['running','pending'].includes(e.status))
       staff.get(e.userId).open.push(e.id)
   const rows=[...staff.values()]
-  const held=rows.some(r=>r.open.length)
+  const exceptions=(people.shifts ?? []).filter(s=>s.entityId===entityId && s.workDate>=from && s.workDate<=through &&
+    ['Missing','Short','Scheduled'].includes(s.status))
+  const held=rows.some(r=>r.open.length) || exceptions.length>0
   const missing=rows.filter(r=>!r.approved.length)
   const csv=[['Company ID','From','Through','Employee ID','Employee','Worked minutes','Leave calendar days','Approved entries']]
   for (const r of rows) if (r.approved.length)
     csv.push([entityId,from,through,r.id,r.name,r.work,r.leave,r.approved.map(id=>'#'+id).join(' ')])
-  return {rows,held,missing,csv:held || csv.length===1?null:csv}
+  return {rows,held,missing,exceptions,csv:held || csv.length===1?null:csv}
 }
 
 let selectedMonth
@@ -64,6 +88,9 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
   const users=new Map(staff?.map(u=>[u.id,u]))
   const current=new Map(profiles.filter(scoped).map(p=>[p.userId,p]))
   const history=entries.filter(scoped)
+  const shifts=data.people.shifts.filter(scoped)
+  const allowances=data.people.allowances.filter(scoped)
+  const balances=leaveBalances(data.people,entityId)
   const running=history.find(e=>e.status==='running')
   const pending=history.filter(e=>e.status==='pending')
   const action=(key,name,id='',cls='',desc='')=>btn('people-'+key,name,id,cls,desc)
@@ -77,18 +104,85 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
     period(e),time(e),esc(e.activity),esc(e.status)]
   const columns=['Entry',...(owner?['Employee']:[]),'Date','Hours or days','Activity','Status']
   const note=enabled?'':'<p>People is off. History and corrections remain available.</p>'
+  const active=owner?[...current.values()].filter(p=>!users.get(p.userId).disabled):[]
+  const person=id=>esc(current.get(id).name)+' · '+id
+  const employeeField=()=>select('userId','Employee',active.map(p=>option(p.userId,p.name+' · '+p.userId)).join(''))
+  const shiftLink=s=>action('shift','Shift '+s.id,s.id,'',s.workDate+' · '+current.get(s.userId).name)
+  const shiftRow=s=>[shiftLink(s),...(owner?[person(s.userId)]:[]),s.workDate,hm(s.startMinute)+' – '+hm(s.endMinute),
+    esc(s.activity),s.status]
+  const shiftColumns=['Shift',...(owner?['Employee']:[]),'Date','Local time','Activity','Status']
+  const weekKey='calendar-'+entityId+'-'+actor.id
+  const stored=sessionStorage.getItem(weekKey)
+  const validWeek=d=>/^\d{4}-\d\d-\d\d$/.test(d) && d>='0001-01-01' && d<='9999-12-26' &&
+    Number.isFinite(Date.parse(d)) && new Date(d).toISOString().slice(0,10)===d
+  let selectedWeek=validWeek(stored)?stored:today
+  const weekDay=(date,n)=>new Date(Date.parse(date)+n*86400000).toISOString().slice(0,10)
+  function weekGrid(date) {
+    const monday=weekDay(date,-((new Date(date).getUTCDay()+6)%7))
+    const days=Array.from({length:7},(_,n)=>weekDay(monday,n))
+    const cells=new Map()
+    function add(id,date,html) {
+      const key=id+'/'+date
+      cells.set(key,(cells.get(key) ?? '')+html)
+    }
+    for (const s of shifts) if (!s.cancelled && s.workDate>=monday && s.workDate<=days[6])
+      add(s.userId,s.workDate,action('shift',hm(s.startMinute)+' – '+hm(s.endMinute),s.id,'',
+        current.get(s.userId).name+' · '+s.workDate+' · '+s.activity)+'<small>'+esc(s.activity)+' · '+s.status+'</small>')
+    for (const e of history) if (e.kind==='leave' && e.status==='approved')
+      for (const day of days) if (e.firstDay<=day && day<=e.lastDay)
+        add(e.userId,day,action('view','Approved leave',e.id,'',current.get(e.userId).name+' · '+day))
+    const labels=['Mon','Tue','Wed','Thu','Fri','Sat','Sun']
+    return '<p role="status">'+monday+' – '+days[6]+'</p>'+
+      list('weekly shifts',['Employee',...days.map((d,i)=>labels[i]+' '+d.slice(5))],
+        [...current.values()].filter(p=>p.since<=days[6]),'No employees in this week.',
+        p=>[person(p.userId),...days.map(d=>cells.get(p.userId+'/'+d) ?? '—')])
+  }
+  function week(date) {
+    if (!validWeek(date)) return
+    sessionStorage.setItem(weekKey,date)
+    selectedWeek=date
+    document.querySelector('#shift-date').value=date
+    document.querySelector('#shift-week').innerHTML=weekGrid(date)
+  }
+  function calendar() {
+    if (!current.size) return ''
+    const upcoming=shifts.filter(s=>s.workDate>=today && !s.cancelled)
+    const past=shifts.filter(s=>s.workDate<today || s.cancelled).reverse()
+    const canPlan=enabled && active.length
+    const missing=shifts.filter(s=>s.status==='Short' || s.status==='Missing')
+    return `<section><div class="bar"><h2>${owner?'Shift calendar':'My shifts'}</h2>
+      ${canPlan?action('scheduleShift','Schedule shifts','','primary'):''}</div>
+      <div class="actions">${action('previous','Previous week')}<label>Week containing
+        <input type="date" min="0001-01-01" max="9999-12-26" id="shift-date" value="${selectedWeek}"></label>
+        ${action('next','Next week')}${action('today','Today')}</div>
+      <div id="shift-week">${weekGrid(selectedWeek)}</div>
+      ${missing.length?`<p>${missing.length} missing or short. ${owner?'Check with the employee before reviewing a difference.':'Submit any missing time or contact the owner.'}</p>
+        ${list('shift exceptions',shiftColumns,missing.map(shiftRow))}`:''}
+      <details><summary>Today and upcoming (${upcoming.length})</summary>${list('upcoming shifts',shiftColumns,upcoming.map(shiftRow),'No upcoming shifts.')}</details>
+      <details><summary>Past and cancelled shifts (${past.length})</summary>${list('past shifts',shiftColumns,past.map(shiftRow))}</details></section>
+      <section><div class="bar"><h2>Leave balances</h2>${canPlan?action('setAllowance','Set leave allowance'):''}</div>
+      <p>Calendar days left after approvals. Pending requests are shown separately. A negative balance needs review.</p>
+      ${list('leave balances',[...(owner?['Employee']:[]),'Year','Leave type','#Allowed','#Approved','#Pending','#Left'],
+        balances.map(b=>[...(owner?[person(b.userId)]:[]),b.year,esc(b.activity),b.allowed ?? 'Not set',b.approved,b.pending,
+          b.allowed===null?'—':b.allowed-b.approved]),'No allowances or leave requests yet.')}
+      ${allowances.length?`<details><summary>Allowance history</summary>${list('allowances',
+        ['Saved',...(owner?['Employee']:[]),'Year','Type','#Days','Reason'],[...allowances].reverse().map(a=>[
+          new Date(a.created).toLocaleString(),...(owner?[person(a.userId)]:[]),a.year,esc(a.activity),a.days,esc(a.reason)]))}</details>`:''}</section>`
+  }
   function review() {
     const {from,through}=payPeriod
     return payrollReview(data.people,entityId,from,through)
   }
   function paySummary() {
-    const {error,rows,held,missing,csv}=review()
+    const {error,rows,held,missing,csv,exceptions}=review()
     if (error) return `<p role="alert">${error}</p>`
     const links=ids=>ids.map(id=>action('view','#'+id,id,'','Review entry '+id)).join(' ')
     return list('pay period',['Employee','Worked','Leave days','Approved entries','Needs review'],rows.map(r=>[
       esc(r.name)+' · '+r.id+(users.get(r.id).disabled?' (disabled)':''),duration(r.work),r.leave,
       links(r.approved) || 'None',links(r.open) || '—']),'No employees in this period.')+
-      (held?'<p role="status">Resolve open shifts and pending requests before downloading payroll time.</p>':'')+
+      (rows.some(r=>r.open.length)?'<p role="status">Resolve open shifts and pending requests before downloading payroll time.</p>':'')+
+      (exceptions.length?'<p role="status">Review each missing or short shift. For shifts still scheduled today, refresh after they finish.</p>'+
+        list('pay period exceptions',shiftColumns,exceptions.map(shiftRow)):'')+
       (!held && rows.length && !csv?'<p>No approved records to download for these dates.</p>':'')+
       (csv && missing.length?`<p><label><input type="checkbox" id="pay-checked"> I checked ${missing.length} ${missing.length===1?'employee':'employees'} with no approved records. Leave them out of this file.</label></p>`:'')+
       (csv?action('pay','Download payroll time','','primary')+'<p id="pay-warning" role="alert"></p>':'')
@@ -97,7 +191,7 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
     if (payPeriod?.entityId!==entityId)
       payPeriod={entityId,from:today.slice(0,7)+'-01',through:today}
     return `<section><details ${payPeriod.expanded?'open':''}><summary>Prepare payroll time</summary>
-      <p>Check every person against your schedule. This report cannot detect individual missing shifts. Only approved minutes and calendar leave days are included. No pay or tax is calculated.</p>
+      <p>Only shifts on this calendar are checked for missing time. Compare with your schedule. This file counts approved minutes and calendar leave days. No pay or tax is calculated.</p>
       <div class="fields" id="pay-period">${dates('from','Pay period start',payPeriod.from,'max="'+today+'"')}
       ${dates('through','Pay period end',payPeriod.through,'max="'+today+'"')}</div>
       <div id="pay-summary">${paySummary()}</div></details></section>`
@@ -127,7 +221,7 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
       return `<section><div class="bar"><h2>My time and leave</h2><div class="actions">${enabled?buttons:''}</div></div>
         <p>${esc(profile.name)} · ${esc(profile.title || 'Employee')} · Since ${profile.since}</p>${note}
         ${running?'<p>Clocked in '+running.firstDay+' at '+hm(running.startMinute)+' · '+esc(running.activity)+'</p>':''}
-        ${list('my time and leave',columns,history.map(row),'No shifts or requests yet.')}</section>`
+        ${list('my time and leave',columns,history.map(row),'No shifts or requests yet.')}</section>${calendar()}`
     }
     const add=staff.some(u=>!u.disabled && !current.has(u.id))
     const month=selectedMonth ?? today.slice(0,7)
@@ -155,6 +249,7 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
       ${list('open shifts and requests',columns,reviewers.map(row),'No open shifts or pending requests.')}
       <details><summary>Review history (${past.length})</summary>${list('time decisions',columns,past.map(row))}</details></section>
       ${enabled && roster.length?payPanel():''}
+      ${calendar()}
       <section><div class="bar"><h2>Approved attendance</h2><label>Month <input type="month" id="attendance-month" min="0001-01" max="9998-12" value="${month}"></label></div>
       <p>Export CSV includes this month’s approved minutes and calendar days of leave. It excludes notes and pay calculations.</p>
       ${list('approved attendance',['Employee','#Days worked','#Time worked','#Leave days'],[...totals].map(([id,t])=>
@@ -165,8 +260,43 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
   }
 
   function show(type,id) {
+    if (type==='today') return week(today)
+    if (type==='previous' || type==='next') return week(weekDay(selectedWeek,type==='previous'?-7:7))
     let heading=peopleLabels[type],fields='',hint='',submit='Save'
-    if (type==='employee') {
+    if (type==='scheduleShift') {
+      hint='Choose one day or repeat on selected weekdays for up to 366 days. Use local time and split overnight shifts at midnight. Scheduled time never adds hours to payroll.'
+      fields=employeeField()+input('activity','Shift name')+
+        `<div class="fields">${dates('firstDay','First day',selectedWeek)}${dates('lastDay','Last day',selectedWeek)}</div>
+        <fieldset><legend>Include these days</legend><div class="actions">${['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map((d,i)=>
+          `<label><input type="checkbox" name="weekdays" value="${(i+1)%7}" checked> ${d}</label>`).join('')}</div></fieldset>
+        <div class="fields"><label>Start<input type="time" name="start" required value="08:00"></label>
+        <label>End<input type="time" name="end" required value="16:30"></label></div>`+number('breakMinutes','Planned break (minutes)',30,0)
+      submit='Save shifts'
+    } else if (type==='setAllowance') {
+      hint='Enter the full allowance for this calendar year. It replaces the previous total for this type. History is saved. This is a planning guide, so an owner can still approve extra leave.'
+      fields=employeeField()+select('activity','Leave type',leaveTypes.map(v=>option(v,v)).join(''))+
+        number('year','Calendar year',today.slice(0,4))+number('days','Total days for the year','',0)+input('reason','Reason visible to employee and owner')
+      submit='Save allowance'
+    } else if (type==='shift') {
+      const s=shifts.find(r=>r.id===id)
+      heading='Shift '+s.id
+      const log=data.people.reviews.filter(r=>r.shiftId===id)
+      const sameDay=history.filter(e=>e.userId===s.userId && e.firstDay<=s.workDate && e.lastDay>=s.workDate)
+      const detail=`<p>${person(s.userId)} · ${esc(s.activity)} · ${s.status}</p>
+        <p>${s.workDate} · ${hm(s.startMinute)} – ${hm(s.endMinute)} · ${s.breakMinutes} min break</p>
+        <p>Planned ${duration(minutes(s))}${s.cancelled?'':' · Approved within shift '+duration(s.worked)}</p>
+        ${sameDay.length?'<p>Time and leave on this date</p>'+table(['Entry','Hours or days','Status'],
+          sameDay.map(e=>[action('view',title(e),e.id),time(e),e.status])):'<p>No time or leave on this date.</p>'}
+        ${log.length?table(['Saved','Decision','Reason'],log.map(r=>[new Date(r.created).toLocaleString(),r.outcome,esc(r.reason)])):''}`
+      if (!owner || s.cancelled) return dialog(heading,detail)
+      const canReview=enabled && ['Missing','Short'].includes(s.status)
+      hint='Only approved work goes to payroll. Cancelling removes the plan and keeps actual entries. To reschedule, cancel here and create a new shift.'
+      fields=detail+hidden('shiftId',id)+select('outcome','Shift decision',option('','Choose a decision')+
+        (canReview?option('reviewed','Accept actual time, including zero'):'')+option('cancelled','Cancel planned shift'))+
+        input('reason','Reason visible to employee and owner')
+      type='reviewShift'
+      submit='Confirm shift decision'
+    } else if (type==='employee') {
       const p=current.get(id)
       const prior=profiles.filter(r=>scoped(r) && r.userId===id).reverse()
       const audit=p?table(['Saved','Name','Job title','By'],prior.map(r=>[new Date(r.created).toLocaleString(),
@@ -182,7 +312,10 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
       const e=history.find(r=>r.id===id)
       const prior=decisions.filter(d=>d.entryId===e.id)
       heading=title(e)
-      const review=`<p>${esc(e.name)} · ${period(e)} · ${time(e)}</p>
+      const balance=e.kind==='leave' && e.status==='pending'?balances.filter(b=>b.userId===e.userId && b.activity===e.activity &&
+        b.year>=+e.firstDay.slice(0,4) && b.year<=+e.lastDay.slice(0,4)).map(b=>
+          `<p>${b.year} · ${b.allowed===null?'Allowance not set':(b.allowed-b.approved-b.pending)+' days left if all pending requests are approved'}</p>`).join(''):''
+      const review=`<p>${esc(e.name)} · ${period(e)} · ${time(e)}</p>${balance}
         <p>${esc(e.activity)}${e.project?' · '+esc(e.project):''}${e.kind!=='leave'?' · Break '+e.breakMinutes+' min':''}</p>
         <p>Submitted ${new Date(e.created).toLocaleString()}${e.finished?' · Clocked out '+new Date(e.finished).toLocaleString():''}</p>
         ${prior.length?table(['Recorded','By','Decision','Reason'],prior.map(d=>[new Date(d.created).toLocaleString(),
@@ -198,7 +331,7 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
       submit='Confirm decision'
     } else if (type==='leaveRequest') {
       fields=dates('firstDay','First day',today)+dates('lastDay','Last day',today)+
-        select('activity','Leave type',['Vacation','Personal','Other'].map(v=>option(v,v)).join(''))
+        select('activity','Leave type',leaveTypes.map(v=>option(v,v)).join(''))
       hint='Request whole calendar days including the last day. Include weekends only if intended.'
       submit='Submit request'
     } else {
@@ -226,5 +359,5 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
     document.querySelector('#body').innerHTML=render()
     document.querySelector('#attendance-month').focus()
   }
-  return {render,show,month,changePeriod,payFile}
+  return {render,show,month,changePeriod,payFile,week}
 }

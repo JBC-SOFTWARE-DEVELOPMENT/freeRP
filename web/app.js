@@ -936,7 +936,7 @@ modal.onsubmit = async event => {
   else for (const [key,value] of fields) {
     if (['cost','price','freight','amount','taxRate','ending'].includes(key)) command[key] = Math.round(Number(value)*100)
     else if (key==='shipmentIds') command.shipmentIds=fields.getAll(key).map(Number)
-    else if (['binId','toBinId','statementId','assignee','taskId','assetId','intervalDays','downtime','userId','entryId','breakMinutes'].includes(key)) command[key] = Number(value)
+    else if (['binId','toBinId','statementId','assignee','taskId','assetId','intervalDays','downtime','userId','entryId','breakMinutes','shiftId'].includes(key)) command[key] = Number(value)
     else if (key === 'serialized') command.serialized = value === 'yes'
     else if (['qty','min','target','pack','leadDays','terms','itemId','orderId','billId','eventId'].includes(key)) command[key] = Number(value)
     else command[key] = value
@@ -944,7 +944,9 @@ modal.onsubmit = async event => {
   if (command.type==='rules') Object.assign(command,{purchases:fields.has('purchases'),payments:fields.has('payments')})
   if (fields.has('requestId')) command.requestId=Number(fields.get('requestId'))
   if (fields.has('postingDate')) command.postingDate=fields.get('postingDate')
-  if (command.type==='timeEntry' && command.end==='00:00') command.end='24:00'
+  if (command.type==='scheduleShift') command.weekdays=fields.getAll('weekdays').map(Number)
+  if (command.type==='setAllowance') Object.assign(command,{year:Number(command.year),days:Number(command.days)})
+  if (['timeEntry','scheduleShift'].includes(command.type) && command.end==='00:00') command.end='24:00'
   if (form.salesLines) command.lines=form.salesLines()
   if (command.type==='journal' || command.type==='opening') command.lines=journalLines(form)
   if (command.type==='reconcile') command.eventIds=fields.getAll('cleared').map(Number)
@@ -979,6 +981,7 @@ modal.onsubmit = async event => {
       return
     }
     modal.close()
+    if (command.type==='scheduleShift') attendance?.week(command.firstDay)
     if (command.type === 'entity') {
       entityId = result.id
       localStorage.setItem('company-' + mode,entityId)
@@ -1128,7 +1131,7 @@ document.onclick = event => {
   else if (['cancel','return','reverse'].includes(action)) correction(action,id)
   else if (action === 'csv') downloadCsv(page + '.csv',csv)
   else if (action === 'download') dialog('Download data',`<p>Export all companies, orders, stock, bills and journal entries in ${mode === 'sample' ? 'the sample database' : 'your books'} as JSON. Keep the file private.</p>
-    ${data.people?.profiles.length?'<label><input type="checkbox" id="include-people"> Include private People profiles, hours, leave and decisions for all companies</label>':''}
+    ${data.people?.profiles.length?'<label><input type="checkbox" id="include-people"> Include private People profiles, schedules, hours, leave, allowances and decisions for all companies</label>':''}
     ${btn('json','Download JSON','','primary')}`)
   else if (action === 'json') {
     const output=$('#include-people')?.checked?data:{...data,people:undefined}
@@ -1169,6 +1172,7 @@ document.oninput = event => {
 document.onchange = event => {
   if (event.target.matches('.pages select')) return pagesOf.change(event.target)
   const {id,value,checked} = event.target
+  if (id==='shift-date' && event.target.validity.valid) attendance.week(value)
   if (id==='attendance-month' && value && event.target.validity.valid) attendance.month(value)
   if (id === 'company') {
     if (document.body.classList.contains('menu')) showMenu(false)

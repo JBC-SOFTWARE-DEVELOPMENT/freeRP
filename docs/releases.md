@@ -1,5 +1,17 @@
 # Local preview releases
 
+## 0.26.0 · Employee schedules and leave balances
+
+[Plan shifts and leave](../README.md#plan-shifts-and-leave) in the optional People module. Weekly calendars show approved leave and time exceptions. Unresolved shifts block payroll time downloads. Reviews preserve their reasons without posting wages. [Upgrade on a copy](recovery.md#upgrade-to-the-integrated-preview) to schema 24.
+
+REA reviewed the public Frappe HR guides for [rosters](https://docs.frappe.io/hr/roster), [shift assignment](https://docs.frappe.io/hr/shift-assignment) and [leave allocation](https://docs.frappe.io/hr/leave-allocation). The guides show shifts alongside approved leave, dated assignments with overlap controls and allowances by type and period. We reviewed documentation only. We chose Monday weeks, strict overlap rejection, calendar-year totals and explained exceptions for freeRP. These choices do not establish anyone’s leave entitlement.
+
+Capture IDs in link order
+
+- ev_cb7489d5ac07ed4fa8f993c3bb01bb4384a3b6e116c2da5121bbb380d56688f8
+- ev_a093befd4a538cfa237ff87c835c8681a2e6bc5de6a45eb886e2ceed1c56767f
+- ev_269737dbbca27188049dc8cde6b65e488aa8a75150338b3d5505ca5b756f04f2
+
 ## 0.25.0 · Combined local preview
 
 The [ten modules](integration.md) share schema 23. Follow the [upgrade instructions](recovery.md#upgrade-to-the-integrated-preview) before opening earlier data. The [CRM practice exercise](../README.md#try-crm-and-customer-support) uses a separate folder. Check the owner, original opportunity, quote lines, resolution and activity links after restore.

@@ -17,7 +17,7 @@ import { initJobs, jobs, jobState, jobTypes, jobIssueContext, linkJobMaterial } 
 import { initMaintenance, maintenanceTypes, maintenance, maintenanceState, verifyMaintenance } from './maintenance.mjs'
 
 import { initPayables, payablesTypes, payables, payablesState, isApOnHold } from './payables.mjs'
-import { initPeople } from './people.mjs'
+import { initPeople, initCalendar, verifyCalendar } from './people.mjs'
 import { initGroup, verifyGroup, groupTypes, group, groupState } from './group.mjs'
 import { initContracts, verifyContracts, contractTypes, contracts, contractState } from './contracts.mjs'
 import { initEngineering, verifyEngineering, engineeringTypes, engineering, engineeringState } from './engineering.mjs'
@@ -29,7 +29,7 @@ import { initShipping, verifyShipping, shippingTypes, shipping, shippingState } 
 import { initTreasury, verifyTreasury, treasuryTypes, treasury, treasuryState } from './treasury.mjs'
 
 import { initCrm, verifyCrm, crmState } from './crm.mjs'
-export const schemaVersion = 23
+export const schemaVersion = 24
 
 // Each isolated v22 branch shipped exactly one of these layouts.
 const extensions=[
@@ -47,15 +47,21 @@ const extensions=[
 
 export function inspectExtensions(db,version) {
   const tables=new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(r=>r.name))
+  const calendarTables=['shifts','shiftReviews','leaveAllowances']
+  const count=calendarTables.filter(name=>tables.has(name)).length
+  if (count && count!==calendarTables.length) throw Error('Incomplete shift calendar. Restore a verified backup.')
+  const calendar=count===calendarTables.length
   const present=extensions.filter(([,,names])=>{
     const keys=names.split(',')
     const count=keys.filter(name=>tables.has(name)).length
     if (count && count!==keys.length) throw Error('Incomplete module tables. Restore a verified backup.')
     return count
   })
-  if (present.length!==(version===22?1:extensions.length))
+  // The isolated scheduling prototype also used version 22.
+  if (version===22 ? present.length+Number(calendar)!==1 : present.length!==extensions.length || calendar!==(version>=24))
     throw Error('Unrecognized development database. Keep the original and check the branch with its author.')
   for (const [,verify] of present) verify(db,version)
+  if (calendar) verifyCalendar(db)
   return present
 }
 
@@ -180,15 +186,18 @@ export function init(db) {
     if (version<19) initMaintenance(db)
     if (version<20) initPayables(db)
     if (version<21) initPeople(db)
+    const existing=version===22?inspectExtensions(db,version):[]
     if (version<23) {
-      const existing=version===22?inspectExtensions(db,version):[]
       const collision=db.prepare(`SELECT name FROM accounts WHERE name COLLATE NOCASE IN (
         'Employee reimbursements payable','Corporate card payable','Freight & duty clearing',
         'Debt & loans payable','Travel & expenses','Interest expense') LIMIT 1`).get()
       if (collision) throw Error('A custom account uses the new built-in name "'+collision.name+
         '". Upgrade stopped. Keep the original and review account mapping on a copy.')
       for (const extension of extensions) if (!existing.includes(extension)) extension[0](db)
-      db.exec('PRAGMA user_version=23')
+    }
+    if (version<24) {
+      if (version!==22 || existing.length) initCalendar(db)
+      db.exec('UPDATE revision SET token=hex(randomblob(16)); PRAGMA user_version=24')
     }
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')

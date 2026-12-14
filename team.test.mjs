@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { backup, restore } from './recovery.mjs'
 import { teamDesk } from './web/team.js'
-import { approvedRegister } from './web/people.js'
+import { approvedRegister, leaveBalances, payrollReview } from './web/people.js'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync,mkdtempSync,readFileSync,rmSync } from 'node:fs'
@@ -67,6 +67,102 @@ async function server(t) {
 }
 
 const item={type:'item',name:'Coupling',sku:'C1',qty:1,min:2,target:5,pack:1,cost:500,price:800,supplier:'Depot'}
+
+test('private calendars block missed shifts until reviewed, preserve allowance revisions and recheck voided time',async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const worker=await staff('jan','employee'),other=await staff('june','employee')
+  const {id:south}=await admin.send({type:'entity',name:'South'})
+  const users=(await admin.read()).users
+  const userId=users.find(u=>u.login==='jan').id
+  const enable={entityId,type:'modules',enabled:['people']}
+  await admin.send(enable)
+  await admin.send({...enable,entityId:south})
+  const profile={entityId,type:'employee',userId,name:'Jan',since:'2024-01-01'}
+  await admin.send(profile)
+  await admin.send({...profile,userId:users.find(u=>u.login==='june').id,name:'June'})
+  const before=(await other.call('inbox')).result
+  const watching=(await worker.call('inbox')).result
+  const schedule={entityId,type:'scheduleShift',userId,firstDay:'2024-12-30',lastDay:'2025-01-02',
+    start:'08:00',end:'16:30',breakMinutes:30,weekdays:[1,2,3],activity:'Workshop'}
+  await worker.send(schedule,403)
+  await admin.send({...schedule,entityId:south},400)
+  for (const invalid of [{weekdays:[]},{weekdays:[7]},{firstDay:'2023-12-31'},{end:'08:29'},{lastDay:'2026-01-01'}])
+    await admin.send({...schedule,...invalid},400)
+  const key=randomUUID(),{etag}=await admin.call('books')
+  const saved=await admin.send(schedule,201,etag,key)
+  assert.deepEqual(await admin.send(schedule,201,etag,key),saved)
+  assert.notEqual((await worker.call('inbox')).result,watching)
+  await admin.send({...schedule,firstDay:'2024-12-29',weekdays:[0,1]},400)
+  const read=async()=> (await admin.read()).people
+  const states=async()=> (await read()).shifts.map(s=>s.status)
+  assert.deepEqual(await states(),['Missing','Missing','Missing'])
+  await admin.send({...profile,name:'Jan Smith'})
+  const grant={entityId,userId,type:'setAllowance',activity:'Vacation',year:2024,days:4,reason:'Annual plan'}
+  await worker.send(grant,403)
+  await admin.send({...grant,entityId:south},400)
+  await admin.send({...grant,year:2025,days:366},400)
+  await admin.send(grant)
+  await admin.send({...grant,days:2})
+  const request={entityId,type:'leaveRequest',activity:'Vacation',firstDay:'2024-12-31',lastDay:'2025-01-01'}
+  const leave=await worker.send(request)
+  const balances=async()=>leaveBalances(await read(),entityId).map(b=>[b.year,b.allowed,b.pending,b.approved])
+  assert.deepEqual(await balances(),[[2025,null,1,0],[2024,2,1,0]])
+  const decide=(entryId,outcome='approved')=>admin.send({entityId,type:'timeDecision',entryId,outcome,reason:'Checked'})
+  await decide(leave.id)
+  assert.deepEqual(await balances(),[[2025,null,0,1],[2024,2,0,1]])
+  assert.deepEqual(await states(),['Missing','On leave','On leave'])
+  const review={type:'reviewShift',entityId,shiftId:1,outcome:'reviewed',reason:'Manager review'}
+  await worker.send(review,403)
+  await admin.send({...review,entityId:south},400)
+  await admin.send({...review,shiftId:2},400)
+  const payroll=async()=>payrollReview(await read(),entityId,schedule.firstDay,schedule.lastDay)
+  assert.equal((await payroll()).csv,null)
+  assert.equal((await payroll()).exceptions[0].workDate,'2024-12-30')
+  await admin.send(review)
+  await admin.send(review,400)
+  assert.equal((await payroll()).csv[1][5],0)
+  const time={entityId,type:'timeEntry',firstDay:'2024-12-30',start:'08:00',end:'12:00',activity:'Count'}
+  const first=await worker.send(time)
+  assert.equal((await states())[0],'Pending')
+  await decide(first.id)
+  assert.equal((await states())[0],'Short')
+  assert.equal((await payroll()).csv,null)
+  const second=await worker.send({...time,start:'12:30',end:'16:30'})
+  await decide(second.id)
+  assert.equal((await states())[0],'Covered')
+  assert.equal((await payroll()).csv[1][5],480)
+  await decide(second.id,'voided')
+  assert.equal((await states())[0],'Short')
+  await admin.send(review)
+  assert.equal((await payroll()).csv[1][5],240)
+  await decide(first.id,'voided')
+  assert.equal((await states())[0],'Missing')
+  await decide(leave.id,'voided')
+  assert.deepEqual(await balances(),[[2024,2,0,0]])
+  assert.deepEqual(await states(),['Missing','Missing','Missing'])
+  assert.equal((await other.call('inbox')).result,before)
+  const peer=(await other.read()).people
+  for (const k of ['shifts','reviews','allowances']) assert.deepEqual(peer[k],[])
+  await admin.send({...enable,enabled:[]})
+  await admin.send(grant,400)
+  await admin.send({...schedule,weekdays:[4]},400)
+  await admin.send(review,400)
+  await admin.send({...review,outcome:'cancelled'})
+  await admin.send({...review,outcome:'cancelled'},400)
+  assert.equal((await states())[0],'Cancelled')
+  const {result:{folder}}=await admin.call('backup',{},201)
+  const copy=await restore(folder,join(folder,'..','restored'))
+  const db=new DatabaseSync(join(copy,'books.sqlite'))
+  try {
+    assert.equal(db.prepare('SELECT count(*) AS n FROM shiftReviews').get().n,3)
+    assert.equal(db.prepare('SELECT count(*) AS n FROM leaveAllowances').get().n,2)
+    for (const table of ['shifts','shiftReviews','leaveAllowances']) {
+      db.exec('UPDATE '+table+' SET actorId='+userId+' WHERE id=1')
+      await assert.rejects(backup(copy),/Employee, time/)
+      db.exec("UPDATE "+table+" SET actorId=(SELECT id FROM users WHERE role='owner') WHERE id=1")
+    }
+  } finally { db.close() }
+})
 
 test('private employee time and leave require separate review, survive recovery and exclude voided approvals',async t=>{
   const {admin,entityId,staff}=await server(t)
@@ -996,12 +1092,20 @@ test('treasury transfers, debt facilities and forecast memos restrict non-owners
 })
 
 test('all ten extensions share one company, trace a CRM shipment and restore the same books',async t=>{
-  const {admin,entityId}=await server(t)
-  const enabled=['purchasing','warehouse','finance','sales','manufacturing','quality','contracts','crm',
+  const {admin,entityId,staff}=await server(t)
+  const enabled=['people','purchasing','warehouse','finance','sales','manufacturing','quality','contracts','crm',
     'shipping','treasury','consolidation','expenses','engineering','planning']
   const postingDate='2026-01-10'
   const send=async(type,fields)=> (await admin.send({entityId,type,...fields})).id
   await send('modules',{enabled})
+  const worker=await staff('crew','employee')
+  const userId=(await admin.read()).users.find(u=>u.login==='crew').id
+  await send('employee',{userId,name:'Pat',since:'2026-01-01'})
+  await send('scheduleShift',{userId,firstDay:postingDate,lastDay:postingDate,weekdays:[6],
+    start:'08:00',end:'16:00',breakMinutes:0,activity:'Warehouse'})
+  await send('setAllowance',{userId,year:2026,activity:'Vacation',days:10,reason:'Annual plan'})
+  const leave=await worker.send({entityId,type:'leaveRequest',activity:'Vacation',firstDay:postingDate,lastDay:postingDate})
+  await send('timeDecision',{entryId:leave.id,outcome:'approved',reason:'Covered'})
   await send('opening',{postingDate,reason:'Seed',lines:[{account:'Cash',debit:100000},{account:'Opening equity',credit:100000}]})
   const customer='City Shop'
   const {id:sub}=await admin.send({type:'entity',name:'South'})
@@ -1045,6 +1149,10 @@ test('all ten extensions share one company, trace a CRM shipment and restore the
   try {
     const {state}=await import('./ledger.mjs')
     const recovered=state(db)
+    const {peopleState}=await import('./people.mjs')
+    const owner=db.prepare("SELECT * FROM users WHERE role='owner'").get()
+    assert.equal(data.people.shifts[0].status,'On leave')
+    assert.deepEqual(JSON.parse(JSON.stringify(peopleState(db,owner).people)),data.people)
     for (const key of ['lines','items','events','crmHistory','shipments','qmPlans','arInvoices','engDocuments',
       'bankTransfers','expenseReports','contractBills','consolGroups','forecastPlans']) {
       assert.ok(data[key].length,key)

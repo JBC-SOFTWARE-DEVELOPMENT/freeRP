@@ -69,6 +69,9 @@ th { background:#f3f3f4; padding:11px 14px; letter-spacing:.3px; font-size:12px 
 th:first-child { border-radius:7px 0 0 7px }
 th:last-child { border-radius:0 7px 7px 0 }
 td { border-bottom:1px solid var(--line); padding:11px 14px; height:55px }
+#shift-week td, #shift-week th { padding:10px 6px }
+#shift-week td { white-space:normal; min-width:126px; overflow-wrap:anywhere }
+#shift-week td small { display:block; white-space:normal; margin:4px 0 }
 td,th { max-width:340px; overflow:hidden; text-overflow:ellipsis }
 .num { text-align:right }
 tr:hover { background:#faf9ff }

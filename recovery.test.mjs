@@ -1,4 +1,6 @@
-const dropExtensions=`DROP TABLE icEliminationLines; DROP TABLE icEliminations; DROP TABLE consolMaps; DROP TABLE consolMembers; DROP TABLE consolGroups;
+const dropCalendar='DROP VIEW shiftCalendar; DROP TABLE shiftReviews; DROP TABLE shifts; DROP TABLE leaveAllowances;'
+const dropTen=`
+    DROP TABLE icEliminationLines; DROP TABLE icEliminations; DROP TABLE consolMaps; DROP TABLE consolMembers; DROP TABLE consolGroups;
     DROP TABLE fxRates; DROP TABLE entityCurrencies;
     DROP TABLE warrantyClaims; DROP TABLE contractBills; DROP TABLE contractUnits; DROP TABLE serviceContracts; DROP TABLE installedUnits;
     DROP INDEX contractRole; ALTER TABLE accounts DROP COLUMN contractRole;
@@ -10,6 +12,7 @@ const dropExtensions=`DROP TABLE icEliminationLines; DROP TABLE icEliminations; 
     DROP TABLE arAdjustments; DROP TABLE arDisputes; DROP TABLE arInvoiceLines; DROP INDEX arInvoiceRef; DROP TABLE arInvoices;
     DROP TABLE freightSettlements; DROP TABLE landedCostLines; DROP TABLE landedCosts; DROP TABLE handlingUnitItems; DROP TABLE handlingUnits; DROP TABLE shipmentLines; DROP TABLE shipments;
     DROP TABLE cashForecastItems; DROP TABLE debtSchedules; DROP TABLE debtFacilities; DROP TABLE bankTransfers;`
+const dropExtensions=dropCalendar+dropTen
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -1177,9 +1180,24 @@ for (const install of [initGroup,initContracts,initCrm,initEngineering,initExpen
     const books=open('books.sqlite',restored)
     open('sample.sqlite',restored)
     init(books)
-    assert.equal(books.prepare('PRAGMA user_version').get().user_version,23)
+    assert.equal(books.prepare('PRAGMA user_version').get().user_version,24)
     assert.deepEqual(state(books),original)
     await verify(await backup(restored))
+  })
+}
+
+for (const [version,drop] of [[22,dropTen],[23,dropCalendar]]) {
+  test('upgrade calendar layout from v'+version,async t=>{
+    const {dir,open}=workspace(t)
+    for (const file of ['books.sqlite','sample.sqlite']) open(file).exec(drop+' PRAGMA user_version='+version)
+    const restored=await restore(await startupBackup(dir),join(dir,'older'))
+    const db=open('books.sqlite',restored)
+    open('sample.sqlite',restored)
+    init(db)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version,24)
+    await verify(await backup(restored))
+    db.exec('DROP TABLE leaveAllowances')
+    await assert.rejects(async()=>verify(await backup(restored)),/Incomplete shift calendar/)
   })
 }
 

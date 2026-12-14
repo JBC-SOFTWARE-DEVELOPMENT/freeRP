@@ -3,7 +3,7 @@ import { check, integer, text } from './validation.mjs'
 import { day } from './finance.mjs'
 import { isEnabled } from './modules.mjs'
 
-export const peopleTypes=['employee','timeEntry','clockIn','clockOut','leaveRequest','timeDecision']
+export const peopleTypes=['employee','timeEntry','clockIn','clockOut','leaveRequest','timeDecision','scheduleShift','reviewShift','setAllowance']
 
 export function initPeople(db) {
   db.exec(`CREATE TABLE employees(
@@ -31,6 +31,30 @@ export function initPeople(db) {
     PRAGMA user_version=21`)
 }
 
+export function initCalendar(db) {
+  db.exec(`CREATE TABLE shifts(
+      id INTEGER PRIMARY KEY,profileId INTEGER NOT NULL REFERENCES employees,workDate TEXT NOT NULL,
+      startMinute INTEGER NOT NULL,endMinute INTEGER NOT NULL,breakMinutes INTEGER NOT NULL,activity TEXT NOT NULL,
+      actorId INTEGER NOT NULL REFERENCES users,created TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX roster ON shifts(profileId,workDate);
+    CREATE TABLE shiftReviews(
+      id INTEGER PRIMARY KEY,shiftId INTEGER NOT NULL REFERENCES shifts,
+      outcome TEXT NOT NULL CHECK(outcome IN ('cancelled','reviewed')),reason TEXT NOT NULL,
+      lastDecisionId INTEGER REFERENCES timeDecisions,actorId INTEGER NOT NULL REFERENCES users,created TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX shiftHistory ON shiftReviews(shiftId,id);
+    CREATE VIEW shiftCalendar AS SELECT s.*,e.entityId,e.userId,e.since,
+      EXISTS(SELECT 1 FROM shiftReviews WHERE shiftId=s.id AND outcome='cancelled') AS cancelled
+      FROM shifts s JOIN employees e ON e.id=s.profileId;
+    CREATE TABLE leaveAllowances(
+      id INTEGER PRIMARY KEY,profileId INTEGER NOT NULL REFERENCES employees,year INTEGER NOT NULL,
+      activity TEXT NOT NULL,days INTEGER NOT NULL,reason TEXT NOT NULL,actorId INTEGER NOT NULL REFERENCES users,created TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX allowanceHistory ON leaveAllowances(profileId,id);
+  `)
+}
+
 function scope(actor) {
   return [Number(actor.role==='owner'),actor.entityId,actor.id]
 }
@@ -41,7 +65,13 @@ export function peopleInbox(db,actor) {
   const counts=db.prepare(`SELECT count(*) AS n,count(t.endMinute) AS ended,
     coalesce(sum((SELECT count(*) FROM timeDecisions d WHERE d.entryId=t.id)),0) AS reviewed
     FROM timeEntries t JOIN employees e ON e.id=t.profileId WHERE ? OR (e.entityId=? AND e.userId=?)`).get(...scope(actor))
-  return [profile.n,counts.n,counts.ended,counts.reviewed,actor.role==='owner'?'':+isEnabled(db,actor.entityId,'people')].join('/')
+  const calendar=db.prepare(`SELECT
+    coalesce(sum((SELECT count(*) FROM shifts WHERE profileId=e.id)),0) AS planned,
+    coalesce(sum((SELECT count(*) FROM shiftReviews r JOIN shifts s ON s.id=r.shiftId WHERE s.profileId=e.id)),0) AS checked,
+    coalesce(sum((SELECT count(*) FROM leaveAllowances WHERE profileId=e.id)),0) AS allocated
+    FROM employees e WHERE ? OR (entityId=? AND userId=?)`).get(...scope(actor))
+  return [profile.n,counts.n,counts.ended,counts.reviewed,calendar.planned,calendar.checked,calendar.allocated,
+    actor.role==='owner'?'':+isEnabled(db,actor.entityId,'people')].join('/')
 }
 
 // Use the host's local workday. Keep absolute timestamps separately for the audit trail.
@@ -56,7 +86,15 @@ export function peopleState(db,actor) {
   const entries=db.prepare('SELECT * FROM timeStatus WHERE ? OR (entityId=? AND userId=?) ORDER BY id DESC').all(...scope(actor))
   const decisions=db.prepare(`SELECT d.* FROM timeDecisions d JOIN timeEntries t ON t.id=d.entryId
     JOIN employees e ON e.id=t.profileId WHERE ? OR (e.entityId=? AND e.userId=?) ORDER BY d.id`).all(...scope(actor))
-  return {people:{profiles,entries,decisions,today:localTime(new Date()).date,
+  const now=localTime(new Date())
+  const shifts=db.prepare('SELECT * FROM shiftCalendar WHERE ? OR (entityId=? AND userId=?) ORDER BY workDate,startMinute,id').all(...scope(actor))
+  const reviews=db.prepare(`SELECT r.*,s.entityId FROM shiftReviews r JOIN shiftCalendar s ON s.id=r.shiftId
+    WHERE ? OR (s.entityId=? AND s.userId=?) ORDER BY r.id`).all(...scope(actor))
+  const allowances=db.prepare(`SELECT a.*,e.userId,e.entityId FROM leaveAllowances a JOIN employees e ON e.id=a.profileId
+    WHERE ? OR (e.entityId=? AND e.userId=?) ORDER BY a.id`).all(...scope(actor))
+  const coverage=shiftCoverage(db,now)
+  for (const s of shifts) Object.assign(s,coverage(s))
+  return {people:{profiles,entries,decisions,shifts,reviews,allowances,today:now.date,
     enabled:actor.role==='owner'?undefined:isEnabled(db,actor.entityId,'people')}}
 }
 
@@ -78,12 +116,86 @@ function overlap(db,userId,first,last,start,end,skip=0) {
     .get(userId,skip,last,first,end ?? 1440,start)
 }
 
+function shiftCoverage(db,now) {
+  const entries=db.prepare(`SELECT t.*, (SELECT max(id) FROM timeDecisions WHERE entryId=t.id) AS decision
+    FROM timeStatus t WHERE t.userId=? AND firstDay<=? AND lastDay>=? AND startMinute<? AND coalesce(endMinute,1440)>?`)
+  const prior=db.prepare('SELECT lastDecisionId FROM shiftReviews WHERE shiftId=? ORDER BY id DESC LIMIT 1')
+  return s=>{
+    if (s.cancelled) return {status:'Cancelled'}
+    let worked=0,leave=false,pending=false,lastDecisionId=null
+    for (const e of entries.iterate(s.userId,s.workDate,s.workDate,s.endMinute,s.startMinute)) {
+      if (e.status==='pending' || e.status==='running') pending=true
+      if (e.status!=='approved' && e.status!=='voided') continue
+      if (e.decision>lastDecisionId) lastDecisionId=e.decision
+      if (e.status==='voided') continue
+      if (e.kind==='leave') leave=true
+      // A break has no exact time. Count only minutes certain to fall in this shift.
+      else worked+=Math.max(0,Math.min(s.endMinute,e.endMinute)-Math.max(s.startMinute,e.startMinute)-e.breakMinutes)
+    }
+    const future=s.workDate>now.date || s.workDate===now.date && s.endMinute>now.minute
+    const status=leave?'On leave':pending?'Pending':worked>=s.endMinute-s.startMinute-s.breakMinutes?'Covered':
+      future?'Scheduled':prior.get(s.id)?.lastDecisionId===lastDecisionId?'Reviewed':worked?'Short':'Missing'
+    return {status,worked,lastDecisionId}
+  }
+}
+
+function conflict(db,userId,date,start,end,skip=0) {
+  return db.prepare(`SELECT 1 FROM shiftCalendar WHERE userId=? AND workDate=? AND NOT cancelled
+    AND startMinute<? AND endMinute>? AND id<>? LIMIT 1`).get(userId,date,end,start,skip)
+}
+
+function validAllowance(year,activity,days,since) {
+  const leap=year%4===0 && (year%100!==0 || year%400===0)
+  return year>=Number(since.slice(0,4)) && year<=9999 && ['Vacation','Personal','Other'].includes(activity) &&
+    days>=0 && days<=(leap?366:365)
+}
+
+function plan(db,employee,cmd,ownerId,created) {
+  if (cmd.type==='setAllowance') {
+    const year=integer(cmd.year,'year',1,9999),days=integer(cmd.days,'leave days',0,366)
+    check(validAllowance(year,cmd.activity,days,employee.since),'Check the leave type, start year and number of days in that year.')
+    return db.prepare(`INSERT INTO leaveAllowances(profileId,year,activity,days,reason,actorId,created)
+      VALUES(?,?,?,?,?,?,?)`).run(employee.id,year,cmd.activity,days,text(cmd.reason,'allowance reason'),ownerId,created).lastInsertRowid
+  }
+  const first=day(cmd.firstDay),last=day(cmd.lastDay)
+  const start=minute(cmd.start),end=cmd.end==='24:00'?1440:minute(cmd.end)
+  const rest=integer(cmd.breakMinutes ?? 0,'break minutes',0,1439)
+  check(first>=employee.since && validSpan(first,last,0,1440,0,true),'Choose 1 to 366 days on or after the employee start date.')
+  check(validSpan(first,first,start,end,rest,false),'End after the start and allow at least one working minute after breaks.')
+  check(Array.isArray(cmd.weekdays) && cmd.weekdays.every(n=>Number.isInteger(n) && n>=0 && n<=6),'Select valid weekdays.')
+  const dates=[]
+  for (let time=Date.parse(first);time<=Date.parse(last);time+=86400000) {
+    const d=new Date(time)
+    if (!cmd.weekdays.includes(d.getUTCDay())) continue
+    const date=d.toISOString().slice(0,10)
+    check(!conflict(db,employee.userId,date,start,end),'Another shift overlaps on '+date+'. No dates were added.')
+    dates.push(date)
+  }
+  check(dates.length,'Select at least one weekday inside this date range.')
+  const save=db.prepare(`INSERT INTO shifts(profileId,workDate,startMinute,endMinute,breakMinutes,activity,actorId,created)
+    VALUES(?,?,?,?,?,?,?,?)`)
+  const activity=text(cmd.activity,'shift name')
+  let id
+  for (const date of dates) id=save.run(employee.id,date,start,end,rest,activity,ownerId,created).lastInsertRowid
+  return id
+}
+
 export function peopleCommand(db,actor,cmd) {
   const {type,entityId}=cmd,owner=actor.role==='owner'
   if (!owner && (actor.entityId!==entityId || cmd.userId!==undefined && cmd.userId!==actor.id)) deny()
   check(db.prepare('SELECT id FROM entities WHERE id=?').get(integer(entityId,'company')),'Choose a company.')
   const enabled=isEnabled(db,entityId,'people')
   const now=new Date(),created=now.toISOString(),{date,minute:current}=localTime(now)
+  if (type==='reviewShift') {
+    if (!owner) deny()
+    const shift=db.prepare('SELECT * FROM shiftCalendar WHERE id=? AND entityId=?').get(integer(cmd.shiftId,'shift'),entityId)
+    check(shift && !shift.cancelled,'Choose a current shift for this company.')
+    const {status,lastDecisionId}=shiftCoverage(db,localTime(now))(shift)
+    check(cmd.outcome==='cancelled' || (enabled && cmd.outcome==='reviewed' && ['Short','Missing'].includes(status)),
+      'Review a missing or short shift with People enabled.')
+    return db.prepare('INSERT INTO shiftReviews(shiftId,outcome,reason,lastDecisionId,actorId,created) VALUES(?,?,?,?,?,?)')
+      .run(shift.id,cmd.outcome,text(cmd.reason,'shift review reason'),lastDecisionId,actor.id,created).lastInsertRowid
+  }
   if (type==='timeDecision' || type==='clockOut') {
     const entry=db.prepare('SELECT * FROM timeStatus WHERE entityId=? AND id=?').get(entityId,integer(cmd.entryId,'time or leave entry'))
     if (!entry || (!owner && entry.userId!==actor.id)) deny()
@@ -106,12 +218,16 @@ export function peopleCommand(db,actor,cmd) {
     return entry.id
   }
   check(enabled,'Turn on People in Company setup first.')
-  if (type==='employee') {
+  if (['employee','scheduleShift','setAllowance'].includes(type)) {
     if (!owner) deny()
     const userId=integer(cmd.userId,'staff member')
     check(db.prepare('SELECT id FROM users WHERE id=? AND entityId=? AND NOT disabled').get(userId,entityId),
       'Choose an active staff account from this company.')
     const previous=db.prepare('SELECT * FROM employees WHERE userId=? ORDER BY id DESC LIMIT 1').get(userId)
+    if (type!=='employee') {
+      check(previous,'Set up the employee profile first.')
+      return plan(db,previous,cmd,actor.id,created)
+    }
     const since=day(cmd.since)
     check(!previous || previous.since===since,'The original start date stays with the employee.')
     return db.prepare('INSERT INTO employees(entityId,userId,name,title,since,actorId,created) VALUES(?,?,?,?,?,?,?)')
@@ -157,4 +273,22 @@ export function verifyPeople(db) {
     }
     if (['pending','running','approved'].includes(status) && overlap(db,t.userId,t.firstDay,t.lastDay,t.startMinute,t.endMinute,t.id)) invalid()
   }
+}
+
+export function verifyCalendar(db) {
+  const invalid=()=>{throw new Error('Employee, time or leave calendar is inconsistent.')}
+  db.prepare('SELECT id FROM shiftCalendar LIMIT 1').get()
+  for (const a of db.prepare(`SELECT a.*,u.role,e.since FROM leaveAllowances a JOIN users u ON u.id=a.actorId
+    JOIN employees e ON e.id=a.profileId`).iterate())
+    if (!validAllowance(a.year,a.activity,a.days,a.since) || a.role!=='owner' || !a.reason.trim()) invalid()
+  for (const s of db.prepare('SELECT s.*,u.role FROM shiftCalendar s JOIN users u ON s.actorId=u.id').iterate())
+    if (s.role!=='owner' || s.workDate<s.since || !s.activity.trim() ||
+      !validSpan(s.workDate,s.workDate,s.startMinute,s.endMinute,s.breakMinutes,false) ||
+      !s.cancelled && conflict(db,s.userId,s.workDate,s.startMinute,s.endMinute,s.id)) invalid()
+  if (db.prepare(`SELECT r.id FROM shiftReviews r JOIN users u ON u.id=r.actorId JOIN shiftCalendar s ON s.id=r.shiftId
+    LEFT JOIN timeDecisions d ON d.id=r.lastDecisionId LEFT JOIN timeStatus t ON t.id=d.entryId
+    WHERE u.role<>'owner' OR trim(r.reason)='' OR EXISTS(SELECT 1 FROM shiftReviews earlier
+      WHERE earlier.shiftId=r.shiftId AND earlier.id<r.id AND earlier.outcome='cancelled')
+    OR (r.lastDecisionId IS NOT NULL AND (t.userId<>s.userId OR d.outcome NOT IN ('approved','voided')
+      OR t.firstDay>s.workDate OR t.lastDay<s.workDate OR t.startMinute>=s.endMinute OR t.endMinute<=s.startMinute)) LIMIT 1`).get()) invalid()
 }

@@ -17,6 +17,6 @@ Start a fresh practice workspace, open its books and create a fictional company.
 
 ## Automated checks
 
-Run `node --test` from the extracted source. The test named **all ten extensions** works in one company with a second group member, checks the ledger and stock, then restores and compares records. The **isolated v22** tests cover each earlier branch. Run `node capacity.mjs` for the separate standard local capacity exercise. These checks use fictional records and do not establish production capacity or compliance.
+Run `node --test` from the extracted source. The test named **all ten extensions** works in one company with a second group member, checks the ledger and stock, then restores and compares records. Enable [People](../README.md#plan-shifts-and-leave) alongside the ten modules. The combined test also restores a scheduled employee, annual allowance and approved leave alongside the shipment. The **calendar layout** tests cover the scheduling prototype and schema 23. The **isolated v22** tests cover each earlier branch. Run `node capacity.mjs` for the separate standard local capacity exercise. These checks use fictional records and do not establish production capacity or compliance.
 
 Use [the upgrade guide](recovery.md#upgrade-to-the-integrated-preview) for earlier copies. Do not share one live data directory between different builds.
