@@ -6,9 +6,11 @@ import { jobTypes } from './jobs.mjs'
 import { warehouseTypes } from './warehouse.mjs'
 import { maintenanceTypes } from './maintenance.mjs'
 import { payablesTypes } from './payables.mjs'
+import { expenseTypes } from './expenses.mjs'
 
 const workflows = {
   finance: financeTypes,
+  expenses: expenseTypes,
   manufacturing: productionTypes,
   maintenance: maintenanceTypes,
   people: [],

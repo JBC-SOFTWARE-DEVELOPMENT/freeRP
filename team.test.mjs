@@ -654,3 +654,35 @@ test('accounts payable vouchers, holds, credits and payment runs enforce owner a
   assert.equal(d.apCredits[0].operator,'admin')
   assert.equal(d.paymentRuns[0].operator,'admin')
 })
+
+test('expenses policies, cards, audit, posting, reimbursement and card clearing restrict non-owners and stamp operator', { timeout: 30000 }, async t => {
+  const { admin, entityId, staff } = await server(t)
+  const buyer = await staff('buy1', 'buyer', '')
+  await admin.send({ type: 'opening', entityId, postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 100000 }, { account: 'Opening equity', credit: 100000 }] })
+
+  for (const denied of [
+    { type: 'expensePolicy', entityId, category: 'meals', account: 'Travel & expenses', maxLineAmount: 5000 },
+    { type: 'cardImport', entityId, cardholder: 'Sam', last4: '1111', merchant: 'Air', amount: 5000 }
+  ]) await buyer.send(denied, 403)
+
+  await admin.send({ type: 'expensePolicy', entityId, category: 'meals', account: 'Travel & expenses', maxLineAmount: 5000 })
+  const { id: cId } = await admin.send({ type: 'cardImport', entityId, cardholder: 'Sam', last4: '1111', txDate: '2026-02-01', merchant: 'Air', category: 'travel', amount: 8000 })
+  const { id: rId } = await admin.send({
+    type: 'expenseSubmit', entityId, employee: 'Sam', title: 'Trip', reportDate: '2026-02-02',
+    lines: [
+      { category: 'meals', txDate: '2026-02-01', merchant: 'Bistro', paymentSource: 'personal', amount: 2500 },
+      { category: 'travel', txDate: '2026-02-01', merchant: 'Air', paymentSource: 'corporate_card', cardTxId: cId, amount: 8000 }
+    ]
+  })
+  await buyer.send({ type: 'expenseReview', entityId, reportId: rId, status: 'approved', reviewNotes: 'No' }, 403)
+  await admin.send({ type: 'expenseReview', entityId, reportId: rId, status: 'approved', reviewNotes: 'OK' })
+  await admin.send({ type: 'expensePost', entityId, reportId: rId, postingDate: '2026-02-03' })
+  await admin.send({ type: 'expenseReimburse', entityId, reportId: rId, bankAccount: 'Cash', amount: 2500, postingDate: '2026-02-04' })
+  await admin.send({ type: 'cardSettle', entityId, bankAccount: 'Cash', statementRef: 'ST-1', amount: 8000, postingDate: '2026-02-05' })
+
+  const d = await admin.read()
+  assert.equal(d.expensePolicies[0].operator, 'admin')
+  assert.equal(d.cardTransactions[0].operator, 'admin')
+  assert.equal(d.expenseReports[0].operator, 'admin')
+  assert.equal(d.cardSettlements[0].operator, 'admin')
+})

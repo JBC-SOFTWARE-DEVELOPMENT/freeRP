@@ -528,7 +528,8 @@ test('upgrade a pre-maintenance register, restore a service payment and reject d
   const entityId=post(db,{type:'entity',name:'Practice'})
   const send=(type,fields)=>post(db,{type,entityId,postingDate:'2024-01-05',reason:'Inspection',...fields})
   const assetId=send('assetCreate',{name:'Van',code:'FA-V',cost:150000,lifeMonths:48})
-  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
+  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP TABLE cardSettlements; DROP TABLE expenseLines; DROP TABLE expenseReports; DROP TABLE cardTransactions; DROP TABLE expensePolicies;
+    DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
     DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds; DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers; DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans; PRAGMA user_version=18`)
   await verify(await startupBackup(dir))
   init(db)
@@ -578,6 +579,8 @@ test('fixed assets, depreciation, recurring journals and pre-18 startupBackup ve
   for (const file of ['books.sqlite', 'sample.sqlite']) {
     const d = open(file, copy3)
     d.exec(`
+      DROP TABLE cardSettlements; DROP TABLE expenseLines; DROP TABLE expenseReports; DROP TABLE cardTransactions; DROP TABLE expensePolicies;
+      DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
       DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans;
       DROP TABLE recurringRuns; DROP TABLE recurringTemplates; DROP TABLE assetDepreciations; DROP TABLE fixedAssets;
       DROP INDEX assetRole; ALTER TABLE accounts DROP COLUMN assetRole;
@@ -639,6 +642,7 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   for (const file of ['books.sqlite', 'sample.sqlite']) {
     const d = open(file, copy4)
     d.exec(`
+      DROP TABLE cardSettlements; DROP TABLE expenseLines; DROP TABLE expenseReports; DROP TABLE cardTransactions; DROP TABLE expensePolicies;
       DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
       DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds;
       DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers;
@@ -652,4 +656,58 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   const pre20Snap = await startupBackup(copy4)
   assert.ok(pre20Snap)
   await verify(pre20Snap)
+})
+
+test('expense reports, corporate cards, reimbursements and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'ExpRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('opening', { postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 100000 }, { account: 'Opening equity', credit: 100000 }] })
+  const cId = send('cardImport', { cardholder: 'Pat', last4: '1111', txDate: '2026-02-01', merchant: 'Hotel', category: 'lodging', amount: 15000 })
+  const rId = send('expenseSubmit', {
+    employee: 'Pat', title: 'Summit', reportDate: '2026-02-02',
+    lines: [
+      { category: 'meals', txDate: '2026-02-01', merchant: 'Cafe', paymentSource: 'personal', amount: 3000 },
+      { category: 'lodging', txDate: '2026-02-01', merchant: 'Hotel', paymentSource: 'corporate_card', cardTxId: cId, amount: 15000 }
+    ]
+  })
+  send('expenseReview', { reportId: rId, status: 'approved', reviewNotes: 'OK' })
+  send('expensePost', { reportId: rId, postingDate: '2026-02-03' })
+  send('expenseReimburse', { reportId: rId, bankAccount: 'Cash', amount: 3000, postingDate: '2026-02-04' })
+  send('cardSettle', { bankAccount: 'Cash', statementRef: 'CARD-02', amount: 15000, postingDate: '2026-02-05' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'expcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: corrupted reimbursedAmount breaks Employee reimbursements payable GL parity
+  r1.prepare('UPDATE expenseReports SET reimbursedAmount=0 WHERE id=?').run(rId)
+  await assert.rejects(backup(copy1), /reimbursed status|Employee reimbursements payable/)
+
+  // Tamper 2: erase card settlement row breaks Corporate card payable GL parity
+  const copy2 = await restore(snap, join(dir, 'expcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare('DELETE FROM cardSettlements').run()
+  await assert.rejects(backup(copy2), /Corporate card payable/)
+
+  // Tamper 3: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy3 = await restore(snap, join(dir, 'expcopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE cardSettlements; DROP TABLE expenseLines; DROP TABLE expenseReports;
+      DROP TABLE cardTransactions; DROP TABLE expensePolicies;
+      PRAGMA user_version = 21;
+    `)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type IN ('expensePost','expenseReimburse','cardSettle'))").run()
+      d.prepare("DELETE FROM events WHERE type IN ('expensePost','expenseReimburse','cardSettle')").run()
+    }
+  }
+  const pre22Snap = await startupBackup(copy3)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
 })
