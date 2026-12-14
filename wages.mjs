@@ -18,7 +18,7 @@ export function estimateTaxes(gross,ytd,code,periods,minutes) {
   const annual=gross*periods
   let deduction=state.deduction
   const f=state.phase
-  if (f && annual>f.startIncome*100) deduction=Math.max(f.floor,deduction-
+  if (f && annual>f.startIncome*100) deduction=Math.max(f.floor ?? 0,deduction-
     Math.ceil((annual/100-f.startIncome)/f.stepIncome)*f.reductionPerStep)
   const stateIncome=brackets(annual-Math.round(deduction*100),state.rates,periods)
   const capped=dollars=>Math.min(gross,Math.max(0,Math.round(dollars*100)-ytd))
@@ -59,7 +59,7 @@ export function calculateWages(db,p,cmd) {
   const taxes=estimateTaxes(gross,ytd,cmd.state,52/weeks,row[5])
   const stateTotal=override ?? taxes.programs.reduce((n,[,v])=>n+v,taxes.stateIncome)
   const net=gross-taxes.federal-taxes.social-taxes.medicare-taxes.additional-stateTotal
-  check(net>=0,'Deductions exceed gross pay. Check the amounts.')
+  check(Number.isSafeInteger(net) && net>=0,'Deductions exceed gross pay. Check the amounts.')
   return {userId,name:row[4],entries:row[7],payDate,state:cmd.state,rate,ytd,paid,override,weekly,regular,overtime,
     regularPay,overtimePay,leavePay,gross,...taxes,stateTotal,net,reason:text(cmd.reason,'calculation note')}
 }

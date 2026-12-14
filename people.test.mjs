@@ -17,11 +17,16 @@ test('2026 single wage estimates across all 50 states, federal bands and annual 
     assert.equal(estimateTaxes(200000,0,code,52,2400).stateIncome===0,noIncome.includes(code),code)
     assert.ok(Number.isSafeInteger(t.stateIncome) && t.stateIncome>=0,code)
     for (const [,value] of t.programs) assert.ok(Number.isSafeInteger(value) && value>0,code)
+    for (const p of [26,52]) for (const pay of [12345,90000,155512,330000,650000,2200000]) {
+      const tax=estimateTaxes(pay,0,code,p,2100).stateIncome
+      assert.ok(Number.isSafeInteger(tax) && tax>=0 && tax<=pay,code)
+    }
     for (const [floor] of states[code].rates) {
       const gross=Math.ceil((floor+states[code].deduction)*100/26)
       assert.ok(estimateTaxes(gross+1,0,code,26,0).stateIncome>=estimateTaxes(gross,0,code,26,0).stateIncome,code)
     }
   }
+  assert.equal(estimateTaxes(650000,0,'IL',52,2100).stateIncome,32175)
   assert.equal(estimateTaxes(100000,0,'ND',52,2400).stateIncome,0)
   assert.equal(estimateTaxes(100000,0,'PA',52,2400).stateIncome,3070)
   assert.equal(estimateTaxes(100000,0,'CA',52,2400).programs[0][1],1300)
