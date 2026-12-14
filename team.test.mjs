@@ -1321,3 +1321,33 @@ test('compensation profiles, reviewed payroll register, automatic YTD caps, void
     await assert.rejects(backup(copy),/Compensation or payroll register/)
   } finally {db.close()}
 })
+
+test('tax codes, exemptions, 1099 profiles and tax returns enforce owner-only access and stamp operator', { timeout: 30000 }, async t => {
+  const { admin, entityId, staff } = await server(t)
+  const bookkeeper = await staff('bk-tax', 'bookkeeper', 'A')
+  await admin.send({ type: 'opening', entityId, postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 100000 }, { account: 'Opening equity', credit: 100000 }] })
+  await admin.send({ ...item, entityId, qty: 10, postingDate: '2026-01-02' })
+  const itemId = (await admin.read()).items[0].id
+  await admin.send({ type: 'sale', entityId, itemId, qty: 5, party: 'Walk-in', taxRate: 600, postingDate: '2026-01-05' })
+
+  for (const denied of [
+    { type: 'taxCodeSave', entityId, code: 'PA-6', name: 'PA Sales', jurisdiction: 'PA', rateBps: 600 },
+    { type: 'taxExemptionSave', entityId, customer: 'City', certNumber: 'EX-1', jurisdiction: 'PA', validFrom: '2026-01-01', validThrough: '2026-12-31' },
+    { type: 'vendorTaxSave', entityId, supplier: 'Sup', formType: '1099_nec', tinLast4: '1234' }
+  ]) await bookkeeper.send(denied, 403)
+
+  const { id: codeId } = await admin.send({ type: 'taxCodeSave', entityId, code: 'PA-6', name: 'PA Sales', jurisdiction: 'PA', rateBps: 600, effectiveFrom: '2026-01-01' })
+  await admin.send({ type: 'taxExemptionSave', entityId, customer: 'City', certNumber: 'EX-1', jurisdiction: 'PA', reason: 'government', validFrom: '2026-01-01', validThrough: '2026-12-31' })
+  await admin.send({ type: 'vendorTaxSave', entityId, supplier: 'Sup', formType: '1099_nec', tinLast4: '1234', thresholdCents: 60000 })
+  const { id: retId } = await admin.send({ type: 'taxReturnCreate', entityId, taxCodeId: codeId, periodStart: '2026-01-01', periodEnd: '2026-01-31' })
+  await bookkeeper.send({ type: 'taxReturnFile', entityId, returnId: retId, filingRef: 'NO' }, 403)
+  await admin.send({ type: 'taxReturnFile', entityId, returnId: retId, filingRef: 'PA-OK' })
+  await bookkeeper.send({ type: 'taxReturnRemit', entityId, returnId: retId, bankAccount: 'Cash', remitDate: '2026-02-05' }, 403)
+  await admin.send({ type: 'taxReturnRemit', entityId, returnId: retId, bankAccount: 'Cash', remitDate: '2026-02-05' })
+
+  const d = await admin.read()
+  assert.equal(d.taxCodes[0].operator, 'admin')
+  assert.equal(d.taxExemptions[0].operator, 'admin')
+  assert.equal(d.vendorTaxProfiles[0].operator, 'admin')
+  assert.equal(d.taxReturns[0].operator, 'admin')
+})
