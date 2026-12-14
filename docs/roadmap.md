@@ -4,7 +4,7 @@ Proposed sequence for a parts distributor or service shop, starting from 0.1.0. 
 
 ## Current progress
 
-See [local releases](releases.md) for the workflows tested with fictional records through 0.28. The [start menu](recovery.md#use-the-start-menu) opens a practice workspace or a separate restored copy. The [practice month](pilot.md) covers cash flow, closing, recovery and settlement in the next period. The [maintenance exercise](../README.md#schedule-equipment-maintenance) connects an equipment visit to an expense and its reversal. [Local capacity checks](capacity.md) cover one fictional company.
+See [local releases](releases.md) for the workflows tested with fictional records through 0.29. The [start menu](recovery.md#use-the-start-menu) opens a practice workspace or a separate restored copy. The [practice month](pilot.md) covers cash flow, closing, recovery and settlement in the next period. The [maintenance exercise](../README.md#schedule-equipment-maintenance) connects an equipment visit to an expense and its reversal. [Local capacity checks](capacity.md) cover one fictional company.
 
 Testing by a new operator on a separate machine, assistive technology review, actual pilot volumes, scanner and checkout hardware, independent bookkeeper review, local tax and reporting rules and a real parallel month remain open. All releases must meet the [six project principles](../AGENTS.md).
 
@@ -12,7 +12,7 @@ An owner can reorder, receive by lot, match a supplier bill, record installments
 
 ## Integrated modules
 
-[Practice CRM and support](../README.md#try-crm-and-customer-support) covers pipeline weighting, conversion to an existing Sales quote workflow, customer follow-ups and resolution deadlines. Verify a $35 opportunity at 25%, move it to 50%, convert once, resolve a linked case activity and check that disabling CRM preserves history. [All ten modules](integration.md) and People now share schema 26.
+[Practice CRM and support](../README.md#try-crm-and-customer-support) covers pipeline weighting, conversion to an existing Sales quote workflow, customer follow-ups and resolution deadlines. Verify a $35 opportunity at 25%, move it to 50%, convert once, resolve a linked case activity and check that disabling CRM preserves history. [All ten modules](integration.md), People v2, Tax & 1099, and BYO AI Assistant now share schema 29.
 
 ## First release track
 
@@ -45,6 +45,7 @@ An owner can reorder, receive by lot, match a supplier bill, record installments
 | 0.26 · Staff scheduling | Weekly personal calendars, repeating shifts, allowance history and missed time review. | [Plan shifts and leave](../README.md#plan-shifts-and-leave). Check seven days left, resolve a missing shift and verify approved hours after restore. |
 | 0.27 · Earned leave and payroll locks | Optional full-month accrual and capped carryover. Preserve approved payroll time by period. | [Calculate leave](../README.md#earn-leave-monthly-and-carry-unused-days-forward), [lock payroll time](../README.md#lock-a-payroll-period), test a blocked correction and reopen with a reason. |
 | 0.28 · Practice payroll | Quarter-day leave, last employment dates and saved US wage estimates for all 50 states. | [Practice payroll](payroll.md) with four paid leave hours. Check $100 gross, historical estimates and an explained employment correction. |
+| 0.29 · Practice payroll v2, tax & 1099 compliance, and BYO AI assistant | Full 2026 IRS Pub. 15-T W-4 withholding, FLSA multi-rate overtime & reviewed payroll registers (`schema 27`); jurisdiction tax codes, exemptions, 1099-NEC masked profiles & GL-remitted tax returns (`schema 28`); and Bring-Your-Own-AI Copilot with local Ollama/cloud presets & isolated `ai-keys.json` (`schema 29`). | Save a 2026 W-4 profile and record/void a practice register; prepare, file & remit a periodic sales tax return clearing `Sales tax payable` to `$0.00` plus verify a 1099 summary; test a local OpenAI-compatible AI endpoint, inspect the redacted JSON context and save an advisory `.proc-paper` brief. |
 | 1.0 · Pilot exit | Validate upgrades, restore drills, installation, accessibility, performance at the pilot's data volume, operator training and support instructions. Resolve discrepancies found during a parallel month with the existing system. | A new operator can install, import, run the agreed workflows, close the month and restore on another machine. The pilot owner and bookkeeper accept the results. |
 
 ## Public open-source preview

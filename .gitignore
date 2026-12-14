@@ -4,6 +4,7 @@
 node_modules/
 .env*
 setup-code.txt
+ai-keys.json
 backups/
 .freerp-recovered
 .freerp-practice

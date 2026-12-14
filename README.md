@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.28.0 · Local integrated preview · [MIT code](LICENSE) · [CC BY 4.0 tax data](docs/payroll.md#data-and-licensing)**
+**0.29.0 · Local integrated preview · [MIT code](LICENSE) · [CC BY 4.0 tax data](docs/payroll.md#data-and-licensing)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -352,6 +352,12 @@ Event commands accept postingDate (YYYY-MM-DD), defaulting to the current UTC da
 IDs, quantities and amounts are JSON integers. Send cost and price in cents. Text is limited to 120 characters. Event tags include person, department and project. Items accept optional costing (standard, fifo, average), serialized (boolean), and barcode. Receipts, sales, issues, counts and transfers accept binId, lot and serial. Bin defaults to the first location. Serialized items require a serial. Stock, bins and moves are included in state. Lot names are case-sensitive. Empty means unassigned. A purchase links its purchaseId to separate orderId values in purchaseLines. Batch import and match commands return an array of IDs. The browser uses this same interface.
 
 For grouped sales, the top-level `eventId` identifies the source document's first entry. Read `sales` in the workspace and select rows with that `documentId`. Use each row's `id` as the line's `eventId` in reservations, shipments or credits. Enter quantities in whole base units and omit zero lines. Only the first invoice entry carries its net `balance`. Other invoice lines have a null balance. One payment, refund or cash correction applies to the entire document. An invalid line cancels the whole submission.
+
+## Payroll v2, Tax & 1099 Compliance, and BYO AI Assistant
+
+1. **Practice payroll v2 (`People`)**: Configure employee pay basis (`hourly` / `salaried`), occupational activity rates (`saveComp`), and 2026 IRS Publication 15-T W-4 profiles (`single`, `married`, `hoh`, Step 2 checkbox, Steps 3/4a/4b/4c). Compute FLSA multi-rate overtime and reviewed payroll registers (`recordRegister` / `voidRegister`) with automatic active YTD tracking and printable `.proc-paper` practice pay stubs and register summaries. Still practice-only: no live tax filings, ACH transfers, or GL postings.
+2. **Tax & 1099 (`#tax`)**: Configure effective-dated jurisdiction tax codes (`taxCodeSave`), customer exemption certificates (`taxExemptionSave`), masked-TIN 1099 vendor profiles (`vendorTaxSave`, `tinLast4` only), and periodic sales/use/VAT tax returns (`taxReturnCreate` -> `taxReturnFile` -> `taxReturnRemit` clearing `Sales tax payable` under Operating cash flows, or `taxReturnVoid`), with printable worksheets and 1099-NEC/MISC summaries.
+3. **BYO AI Assistant (`#assistant`)**: Connect a local AI (Ollama, LM Studio, zero key) or bring your own OpenAI, Anthropic Claude, Google Gemini, OpenRouter, or custom HTTPS endpoint in one click. API keys are saved only inside local `ai-keys.json` (`0o600`), never inside SQLite databases, backups, or JSON exports. The Copilot context preview (`Inspect exact JSON context sent to AI`) excludes `people`, `users`, `teamLog`, TINs, and credentials, and all outputs are advisory-only in `aiRuns`.
 
 ## Research and contributions
 

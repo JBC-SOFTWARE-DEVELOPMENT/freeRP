@@ -1,5 +1,18 @@
 # Local preview releases
 
+## 0.29.0 · Practice payroll v2, tax & 1099-NEC compliance, and BYO AI assistant
+
+Combines three integrated extensions sequentially through `schemaVersion = 29`:
+
+- **Schema 27 · Practice payroll v2**: Added all six 2026 IRS Publication 15-T Worksheet 1A federal withholding schedules (`single`, `married`, `hoh` × standard / Step 2(c)), Steps 3/4(a)/4(b)/4(c) overrides, FLSA 29 CFR § 778.115 multi-rate weighted overtime, salaried compensation (`saveComp`), reviewed `payrollRegisters` (`recordRegister` / `voidRegister`) with automatic active YTD accumulation, and printable `.proc-paper` practice pay stubs and register summaries.
+  - REA capture IDs: `ev_ef5dd538fe2c31c1472cbd3bc32d5629a31567e7fbf7ab9809be299cad1d2c49`, `ev_64f6bbe8adc1dc6441f40f98b8a539bd5cfd8a4de427877ce0e6c94317d18e63`, `ev_cd83ce5f962f56b9ec1cd5779d82435428a045c43d93599baced23b8c4c7b463`, `ev_7d24db871e53a8343fb47b3631aabea2ee22c214ac529bcc5eeee88c92d5d568`.
+- **Schema 28 · Tax & 1099-NEC compliance (`#tax`)**: Added `taxCodes`, `taxExemptions`, masked-TIN `vendorTaxProfiles` (`tinLast4`), and non-overlapping `taxReturns` (`TAX-...` Draft -> File -> GL-clearing `taxReturnRemit` under Operating cash flows & Void), with printable worksheets and 1099 summaries.
+  - REA capture IDs: `ev_229a4c3ab7eba1f78b24d42da369799bdc6598ddfea1046399d3e935e313eb2b`, `ev_75fbc4bf15b62b4f54f857ad4445f496513ad78295cd6b3b93e4c03097b9956f`, `ev_3ed8871b32e88ac4fcca0fae63852fc49428b651aa66a797ba3a642176771b90`.
+- **Schema 29 · BYO AI productivity assistant (`#assistant`)**: Added `aiProfiles` and advisory `aiRuns`, 1-click local and cloud presets (`openai_compat`, `anthropic`, `gemini`), SSRF URL guards, isolated local secret storage in `ai-keys.json` (`0o600`, zero keys in SQLite or backups), owner-only `/api/v1/ai/{key,test,chat}`, explicit context redaction excluding `people`/`users`/`teamLog`/TINs/credentials, and printable `.proc-paper` briefs.
+  - REA capture IDs: `ev_97d691e0177d44e8b4df1d45f58040ac4e5beae37946cc06436239c0a3c21cd2`, `ev_89438fe9d8d7f4f75f4ad7272c6af85f38447b5d4db2a3af081866bb6fa665`, `ev_d2b472d3cfbfc53b3a400667fe7e9f895b33a9628399e0d4bb149e7012c825f0`.
+
+All external service documentation was reviewed from public sources only; no tax e-filing, bank transfers, payroll disbursements, or third-party AI account access is bundled.
+
 ## 0.28.0 · Partial leave, employment end dates and practice wages
 
 [Practice payroll](payroll.md) covers 2026 single-filer estimates for all 50 states. Review the data attribution and limitations before using the examples. [Upgrade on a copy](recovery.md#upgrade-to-the-integrated-preview) to schema 26. No payment or tax filing occurs.
