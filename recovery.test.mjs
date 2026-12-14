@@ -528,7 +528,9 @@ test('upgrade a pre-maintenance register, restore a service payment and reject d
   const entityId=post(db,{type:'entity',name:'Practice'})
   const send=(type,fields)=>post(db,{type,entityId,postingDate:'2024-01-05',reason:'Inspection',...fields})
   const assetId=send('assetCreate',{name:'Van',code:'FA-V',cost:150000,lifeMonths:48})
-  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
+  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP TABLE arDunningNotices; DROP TABLE arDunningRuns; DROP TABLE arReceiptLines; DROP TABLE arReceiptBatches;
+    DROP TABLE arAdjustments; DROP TABLE arDisputes; DROP TABLE arInvoiceLines; DROP INDEX arInvoiceRef; DROP TABLE arInvoices;
+    DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
     DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds; DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers; DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans; PRAGMA user_version=18`)
   await verify(await startupBackup(dir))
   init(db)
@@ -652,4 +654,61 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   const pre20Snap = await startupBackup(copy4)
   assert.ok(pre20Snap)
   await verify(pre20Snap)
+})
+
+test('accounts receivable direct invoices, disputes, credits, write-offs, batch receipts, dunning and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'ArRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('account', { kind: 'expense', name: 'Bad debt' })
+  send('opening', { postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 100000 }, { account: 'Opening equity', credit: 100000 }] })
+  const i1 = send('arInvoice', { customer: 'Delta Corp', ref: 'INV-10', description: 'Advisory', postingDate: '2026-01-05', terms: 10, lines: [{ account: 'Sales', amount: 5000 }] })
+  const i2 = send('arInvoice', { customer: 'Delta Corp', ref: 'INV-11', description: 'Retainer', postingDate: '2026-01-05', terms: 10, lines: [{ account: 'Sales', amount: 4000 }] })
+  send('arDispute', { targetType: 'arInvoice', targetId: i1, action: 'open', code: 'pricing', reason: 'Check rate' })
+  send('arDunningRun', { asOfDate: '2026-02-01', graceDays: 0 })
+  send('arDispute', { targetType: 'arInvoice', targetId: i1, action: 'resolve', reason: 'OK' })
+  send('arWriteOff', { targetType: 'arInvoice', targetId: i1, ref: 'WO-1', account: 'Bad debt', amount: 1000, postingDate: '2026-02-02', reason: 'Allowance' })
+  const batchId = send('arReceiptBatch', { bankAccount: 'Cash', postingDate: '2026-02-03', items: [{ targetType: 'arInvoice', targetId: i2 }] })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'arcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: corrupt invoice paid balance
+  r1.prepare('UPDATE arInvoices SET paid=0 WHERE id=?').run(i2)
+  await assert.rejects(backup(copy1), /Receivables|receivables|paid balance/i)
+
+  // Tamper 2: invalid dispute sequence
+  const copy2 = await restore(snap, join(dir, 'arcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare("INSERT INTO arDisputes(entityId,targetType,targetId,action,code,reason,operator,created) VALUES(?,'arInvoice',?,'resolve','','Tamper','',?)")
+    .run(entityId, i1, new Date().toISOString())
+  await assert.rejects(backup(copy2), /dispute log has an invalid/)
+
+  // Tamper 3: corrupt receipt batch total
+  const copy3 = await restore(snap, join(dir, 'arcopy3'))
+  const r3 = open('books.sqlite', copy3)
+  r3.prepare('UPDATE arReceiptBatches SET totalAmount=totalAmount+1 WHERE id=?').run(batchId)
+  await assert.rejects(backup(copy3), /Receipt batch totals/)
+
+  // Tamper 4: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy4 = await restore(snap, join(dir, 'arcopy4'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy4)
+    d.exec(`
+      DROP TABLE arDunningNotices; DROP TABLE arDunningRuns; DROP TABLE arReceiptLines; DROP TABLE arReceiptBatches;
+      DROP TABLE arAdjustments; DROP TABLE arDisputes; DROP TABLE arInvoiceLines; DROP INDEX arInvoiceRef; DROP TABLE arInvoices;
+      PRAGMA user_version = 21;
+    `)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type IN ('arInvoice','arInvoiceVoid','arCredit','arWriteOff','arReceipt'))").run()
+      d.prepare("DELETE FROM events WHERE type IN ('arInvoice','arInvoiceVoid','arCredit','arWriteOff','arReceipt')").run()
+    }
+  }
+  const pre22Snap = await startupBackup(copy4)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
 })

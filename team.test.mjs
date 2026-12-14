@@ -654,3 +654,33 @@ test('accounts payable vouchers, holds, credits and payment runs enforce owner a
   assert.equal(d.apCredits[0].operator,'admin')
   assert.equal(d.paymentRuns[0].operator,'admin')
 })
+
+test('accounts receivable direct invoices, disputes, credits, write-offs, receipts and dunning enforce owner-only access and stamp operator',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const seller=await staff('sell2','seller','A')
+  await admin.send({type:'account',entityId,kind:'expense',name:'Bad debt'})
+  await admin.send({type:'opening',entityId,postingDate:'2026-01-01',reason:'Seed',lines:[{account:'Cash',debit:50000},{account:'Opening equity',credit:50000}]})
+
+  for (const denied of [
+    {type:'arInvoice',entityId,customer:'Beta',ref:'AR-NO',description:'No',lines:[{account:'Sales',amount:100}]},
+    {type:'arDunningRun',entityId,asOfDate:'2026-02-01'}
+  ]) await seller.send(denied,403)
+
+  const {id:invId}=await admin.send({type:'arInvoice',entityId,customer:'Beta',ref:'AR-1',description:'Consult',postingDate:'2026-01-05',terms:5,lines:[{account:'Sales',amount:5000}]})
+  await seller.send({type:'arDispute',entityId,targetType:'arInvoice',targetId:invId,action:'open',reason:'No'},403)
+  await admin.send({type:'arDispute',entityId,targetType:'arInvoice',targetId:invId,action:'open',code:'pricing',reason:'Wait'})
+  await admin.send({type:'arDispute',entityId,targetType:'arInvoice',targetId:invId,action:'resolve',reason:'OK'})
+  await seller.send({type:'arCredit',entityId,targetType:'arInvoice',targetId:invId,ref:'CM-NO',account:'Sales',amount:100,reason:'No'},403)
+  await admin.send({type:'arCredit',entityId,targetType:'arInvoice',targetId:invId,ref:'CM-1',account:'Sales',amount:1000,postingDate:'2026-01-06',reason:'Discount'})
+  await seller.send({type:'arWriteOff',entityId,targetType:'arInvoice',targetId:invId,ref:'WO-NO',account:'Bad debt',amount:100,reason:'No'},403)
+  await admin.send({type:'arDunningRun',entityId,asOfDate:'2026-02-01'})
+  await seller.send({type:'arReceiptBatch',entityId,bankAccount:'Cash',items:[{targetType:'arInvoice',targetId:invId}]},403)
+  await admin.send({type:'arReceiptBatch',entityId,bankAccount:'Cash',postingDate:'2026-02-02',items:[{targetType:'arInvoice',targetId:invId}]})
+
+  const d=await admin.read()
+  assert.equal(d.arInvoices[0].operator,'admin')
+  assert.deepEqual(d.arDisputes.map(x=>x.operator),['admin','admin'])
+  assert.equal(d.arAdjustments[0].operator,'admin')
+  assert.equal(d.arDunningRuns[0].operator,'admin')
+  assert.equal(d.arReceiptBatches[0].operator,'admin')
+})
