@@ -25,7 +25,7 @@ const files = new Map([['/', 'text/html'], ['/app.js', 'text/javascript'], ['/st
   ['/units.js','text/javascript'],
   ['/xlsx.js','text/javascript'],
   ['/statements.js','text/javascript'], ['/finance.js','text/javascript'],
-  ['/sales.js','text/javascript'], ['/payables.js','text/javascript'], ['/import.js','text/javascript'], ['/procurement.js','text/javascript'], ['/procurement.css','text/css']])
+  ['/sales.js','text/javascript'], ['/payables.js','text/javascript'], ['/planning.js','text/javascript'], ['/import.js','text/javascript'], ['/procurement.js','text/javascript'], ['/procurement.css','text/css']])
 let books, demo, auth
 
 const server = createServer(async (req, res) => {

@@ -269,6 +269,12 @@ export function submit(db,actor,cmd,sample,headers) {
     if (cmd.type==='apHold') db.prepare('UPDATE apHolds SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='apCredit') db.prepare('UPDATE apCredits SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='apPaymentRun') db.prepare('UPDATE paymentRuns SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (['forecastCreate','forecastGenerate','forecastOverride','forecastPublish'].includes(cmd.type)) {
+      db.prepare('UPDATE forecastPlans SET operator=? WHERE id=?').run(actor.login,result.id)
+    }
+    if (['planOrderCreate','planOrderFirm','planOrderConvert','planOrderCancel'].includes(cmd.type)) {
+      db.prepare('UPDATE plannedOrders SET operator=? WHERE id=?').run(actor.login,result.id)
+    }
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId

@@ -654,3 +654,27 @@ test('accounts payable vouchers, holds, credits and payment runs enforce owner a
   assert.equal(d.apCredits[0].operator,'admin')
   assert.equal(d.paymentRuns[0].operator,'admin')
 })
+
+test('planning demand forecasts and MPS planned orders enforce owner access and stamp operator', { timeout: 30000 }, async t => {
+  const { admin, entityId, staff } = await server(t)
+  const buyer = await staff('buy1', 'buyer', '')
+  const { id: itemId } = await admin.send({ type: 'item', entityId, sku: 'PLN-RBAC', name: 'Valve', supplier: 'Sup', qty: 10, min: 2, target: 20, pack: 1, cost: 500, price: 1000, postingDate: '2026-08-01' })
+
+  for (const denied of [
+    { type: 'forecastCreate', entityId, name: 'Blocked', startMonth: '2027-01' },
+    { type: 'planOrderCreate', entityId, itemId, orderKind: 'purchase', qty: 5, dueDate: '2027-01-15' }
+  ]) await buyer.send(denied, 403)
+
+  const { id: planId } = await admin.send({ type: 'forecastCreate', entityId, name: 'Auth Plan', method: 'moving_avg', startMonth: '2027-01', horizonMonths: 3 })
+  await buyer.send({ type: 'forecastGenerate', entityId, planId }, 403)
+  await admin.send({ type: 'forecastGenerate', entityId, planId, itemIds: [itemId] })
+  await admin.send({ type: 'forecastPublish', entityId, planId, status: 'active' })
+
+  const { id: plId } = await admin.send({ type: 'planOrderCreate', entityId, planId, itemId, orderKind: 'purchase', qty: 5, dueDate: '2027-01-15' })
+  await buyer.send({ type: 'planOrderConvert', entityId, plannedOrderId: plId }, 403)
+  await admin.send({ type: 'planOrderConvert', entityId, plannedOrderId: plId, postingDate: '2026-12-10' })
+
+  const d = await admin.read()
+  assert.equal(d.forecastPlans[0].operator, 'admin')
+  assert.equal(d.plannedOrders[0].operator, 'admin')
+})
