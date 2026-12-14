@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.26.0 · Local integrated preview · [MIT license](LICENSE)**
+**0.27.0 · Local integrated preview · [MIT license](LICENSE)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -215,10 +215,18 @@ For live attendance use **Clock in**, then **Clock out** after at least one work
 
 1. In **People → Schedule shifts**, select the employee from the example above. Choose January 29 through February 1, 2024, Monday through Thursday, 08:00 to 16:30 with a 30-minute break. Enter a short work description. You can repeat across up to 366 days. Split overnight work at midnight. If any shift overlaps another for the employee, the entire batch stops.
 2. Use **Week containing** to see Monday through Sunday. Staff see only their own shifts and approved leave. Tuesday should be covered and Wednesday and Thursday on leave. Friday shows approved leave even without a shift.
-3. Choose **Set leave allowance** and enter 10 days for 2024 for the same leave type. Three approved days leave seven. Pending days appear separately. Each year counts its own days, including weekends within the request. Enter a revised full total and a reason to change the allowance. A negative balance prompts review but permits extra leave. There is no automatic accrual or carryover.
+3. Choose **Set leave allowance** and enter 10 days for 2024 for the same leave type. Three approved days leave seven. Pending days appear separately. Each year counts its own days, including weekends within the request. Enter a revised full total and a reason to change the allowance. A negative balance prompts review but permits extra leave. The default makes all days available at once with no carryover.
 4. Check Monday with the employee. If time is missing, ask them to submit it and review the entry. If no hours were worked, open the shift and record a review with a reason. Cancel incorrect shifts and enter replacements. Reasons are visible to the employee. Cancellation stays available when People is off.
 
 A review adds no hours or wages. Only approved minutes inside the shift count toward coverage. When an entry spans shifts, each overlap deducts the full break because its timing is unknown. Check short shifts manually. Voiding an approval can reopen an exception.
+
+### Earn leave monthly and carry unused days forward
+
+In **People → Set leave allowance**, create a plan for each employee, leave type and calendar year. For 2025 choose **After each full month**, enter 12 days for the year and a carryover cap of 4. In the example above, 7 days remain in 2024. Four become available on January 1, five on February 1 and sixteen after December ends, assuming no more leave. A zero cap brings nothing forward.
+
+freeRP uses the server's local date when you refresh. For monthly plans it multiplies annual days by full months completed since the later of January 1 or the employee start date, divides by 12 and rounds the running total down. A partial first month earns nothing. No scheduled task or online connection is needed. Plan the next year in advance. Without a plan there is no automatic grant for that year.
+
+Only positive unused days from the previous year for the same person and type count. Carried days can carry again within each new cap. Earlier approvals, voids and plan revisions recalculate later balances. Pending days appear separately. Disabling a login does not change employment dates. Review the policy when someone leaves. Check these settings against your own leave rules.
 
 ## Prepare payroll time
 
@@ -226,7 +234,14 @@ A review adds no hours or wages. Only approved minutes inside the shift count to
 2. Resolve open shifts and pending submissions in that period. Missing, short and still scheduled shifts also block this download. Refresh after a shift ends. Compare each person's time with your schedule, including people whose sign-ins were disabled. If anyone has no approved entries, verify the omission before checking the box. A person who missed just one shift may still have approved time.
 3. Choose **Download payroll time**. Look for 480 worked minutes and 2 leave days. Each row includes company, employee and source entry IDs. The **Export CSV** button at the top still exports the monthly attendance details separately.
 
-If records changed, refresh and check the dates again. The private CSV is a snapshot. Replace it after corrections. Keep track of the periods you have used so you do not send overlapping dates for payment. freeRP does not send the file, lock the period, classify paid leave or make payments.
+If records changed, refresh and check the dates again. The private CSV is a snapshot. Replace it after corrections. Keep track of the periods you have used so you do not send overlapping dates for payment. freeRP does not send the file, classify paid leave or make payments.
+
+### Lock a payroll period
+
+1. As owner, review a period ending before today. Resolve all exceptions. You need at least one approved entry. Check any employees without approved records. Select **Lock payroll period**, give a reason and confirm. A download alone leaves the period open.
+2. Use the same dates to download the saved payroll file. It keeps the original names, totals and entry IDs. Other payroll downloads cannot overlap a lock. The monthly attendance summary remains separate.
+3. While locked, no one can add or change time, leave requests or shifts touching those dates in that company. This includes an entire request spanning multiple periods. Leave policies and profile updates remain independent. The lock does not close accounting books.
+4. To correct an error, open the numbered period in **Payroll period history** and record a reason to reopen. History and reopening remain available with People off. Correct the entries, review and lock again. Retain the previous export for audit and replace it wherever it was used. Each lock has its own number and saved totals.
 
 ## Try a purchase with staff
 
@@ -295,7 +310,9 @@ GET `/api/v1/books` for the current user's workspace. Only the owner can use `/a
 | timeEntry | Staff send entityId, firstDay, start and end in HH:MM (24:00 ends at midnight), activity, optional breakMinutes and project |
 | scheduleShift | Owner sends entityId, userId, firstDay, lastDay, weekdays (Sunday 0 through Saturday 6), start, end, breakMinutes and activity |
 | reviewShift | Owner sends entityId, shiftId, outcome (reviewed or cancelled) and reason |
-| setAllowance | Owner sends entityId, userId, activity, year, days and reason |
+| setAllowance | Owner sends entityId, userId, activity, year, days and reason. Optional accrual is annual or monthly. Optional carryLimit is 0 to 366 days |
+| lockPayroll | Owner sends entityId, firstDay, lastDay, reason and checked=true if employees without approved records were reviewed |
+| reopenPayroll | Owner sends entityId, periodId and reason |
 | leaveRequest | Staff send entityId, firstDay, lastDay and activity for the leave type |
 | timeDecision | entityId, entryId, reason and outcome. Staff can submit withdrawn. The owner can submit approved, rejected or voided |
 | servicePlan | entityId, assetId, reason (task), due, intervalDays (0 for once, up to 3650), optional postingDate and person. Returns the plan entry ID |

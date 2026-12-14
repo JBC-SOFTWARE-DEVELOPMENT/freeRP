@@ -3,7 +3,27 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { init,post } from './ledger.mjs'
 import { peopleCommand,peopleState,verifyPeople } from './people.mjs'
-import { approvedRegister, payrollReview } from './web/people.js'
+import { approvedRegister, payrollReview, leaveBalances } from './web/people.js'
+
+test('whole monthly accrual uses full months, year boundaries, carry caps and approved leave only',()=>{
+  const base={entityId:1,userId:7,activity:'Vacation',since:'2023-02-10',accrual:'monthly',days:15,carryLimit:4}
+  const people={allowances:[{...base,year:2023},{...base,year:2024},{...base,year:2025}],
+    entries:[{...base,kind:'leave',status:'approved',firstDay:'2023-12-23',lastDay:'2024-01-01'}]}
+  const at=(today,year=2024)=>leaveBalances({...people,today},1).find(b=>b.year===year)
+  assert.equal(at('2023-03-31',2023).earned,0)
+  assert.equal(at('2023-04-01',2023).earned,1)
+  assert.equal(at('2023-12-31').carried,0)
+  assert.equal(at('2024-01-01').carried,3)
+  assert.equal(at('2024-02-29').allowed,4)
+  assert.equal(at('2024-03-01').allowed,5)
+  assert.equal(at('2025-01-01',2025).carried,4)
+  people.entries[0].status='pending'
+  assert.equal(at('2024-01-01').carried,4)
+  people.allowances.push({...base,year:2023,days:0})
+  assert.equal(at('2024-01-01').carried,0)
+  assert.equal(at('2024-12-31').earned,13)
+  assert.equal(at('2025-01-01').earned,15)
+})
 
 test('pay period clips leave, flags missing or unresolved time, and exports only approved company totals with source IDs',()=>{
   const profile={entityId:1,userId:5,since:'2024-01-01',name:'Ali'}

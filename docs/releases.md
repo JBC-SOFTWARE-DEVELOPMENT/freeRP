@@ -1,5 +1,11 @@
 # Local preview releases
 
+## 0.27.0 · Earned leave and payroll locks
+
+Schema 25 keeps previous grants annual with zero carryover. Owners can [set up monthly accrual](../README.md#earn-leave-monthly-and-carry-unused-days-forward) and [lock completed payroll time](../README.md#lock-a-payroll-period). Backup checks replay the approvals behind each saved file, including reopened periods. [Upgrade on a copy](recovery.md#upgrade-to-the-integrated-preview).
+
+REA captured the public [Frappe HR leave type guide](https://docs.frappe.io/hr/leave-type) (ev_438f03354c16b7648c6483157fead4233e10a3d2c2a1ecbbbb4eeec7792ebf83) and [ERPNext accounting period guide](https://docs.frappe.io/erpnext/accounting-period) (ev_bdfd84fb583cd601c9a0d13fef09700e5dc3d38917fc82222c40a14673fb0b5f). We observed configurable earning frequency and carryover, and restrictions on selected transactions by date. The second guide concerns accounting. Applying that pattern to approved payroll time, retaining snapshots and using full months and whole days are freeRP design choices. This review covered documentation only.
+
 ## 0.26.0 · Employee schedules and leave balances
 
 [Plan shifts and leave](../README.md#plan-shifts-and-leave) in the optional People module. Weekly calendars show approved leave and time exceptions. Unresolved shifts block payroll time downloads. Reviews preserve their reasons without posting wages. [Upgrade on a copy](recovery.md#upgrade-to-the-integrated-preview) to schema 24.

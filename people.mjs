@@ -1,9 +1,10 @@
+import { payrollReview } from './web/people.js'
 import { deny } from './identity.mjs'
 import { check, integer, text } from './validation.mjs'
 import { day } from './finance.mjs'
 import { isEnabled } from './modules.mjs'
 
-export const peopleTypes=['employee','timeEntry','clockIn','clockOut','leaveRequest','timeDecision','scheduleShift','reviewShift','setAllowance']
+export const peopleTypes=['employee','timeEntry','clockIn','clockOut','leaveRequest','timeDecision','scheduleShift','reviewShift','setAllowance','lockPayroll','reopenPayroll']
 
 export function initPeople(db) {
   db.exec(`CREATE TABLE employees(
@@ -55,6 +56,71 @@ export function initCalendar(db) {
   `)
 }
 
+export function initPayroll(db) {
+  db.exec(`ALTER TABLE leaveAllowances ADD COLUMN accrual TEXT NOT NULL DEFAULT 'annual' CHECK(accrual IN ('annual','monthly'));
+    ALTER TABLE leaveAllowances ADD COLUMN carryLimit INTEGER NOT NULL DEFAULT 0 CHECK(carryLimit BETWEEN 0 AND 366);
+    CREATE TABLE payrollPeriods(
+      id INTEGER PRIMARY KEY,entityId INTEGER NOT NULL REFERENCES entities,firstDay TEXT NOT NULL,lastDay TEXT NOT NULL,
+      actorId INTEGER NOT NULL REFERENCES users,created TEXT NOT NULL,reason TEXT NOT NULL,
+      snapshot TEXT NOT NULL,decisionThrough INTEGER NOT NULL REFERENCES timeDecisions,profileThrough INTEGER NOT NULL REFERENCES employees,
+      reopenedBy INTEGER REFERENCES users,reopened TEXT,reopenReason TEXT,
+      CHECK((reopenedBy IS NULL)=(reopened IS NULL) AND (reopened IS NULL)=(reopenReason IS NULL))
+    ) STRICT;
+    UPDATE revision SET token=hex(randomblob(16));
+    PRAGMA user_version=25`)
+}
+
+function editable(db,entityId,from,through=from) {
+  const locked=db.prepare('SELECT firstDay,lastDay FROM payrollPeriods WHERE entityId=? AND reopened IS NULL AND firstDay<=? AND lastDay>=?')
+    .get(entityId,through,from)
+  if (locked) check(false,'Payroll time is locked for '+locked.firstDay+' through '+locked.lastDay+'. Ask the owner to reopen it before making changes.')
+}
+
+function payroll(db,actor,cmd,created,today,enabled) {
+  if (actor.role!=='owner') deny()
+  const {entityId}=cmd,reason=text(cmd.reason,'payroll reason')
+  if (cmd.type==='reopenPayroll') {
+    const id=integer(cmd.periodId,'payroll period')
+    const result=db.prepare(`UPDATE payrollPeriods SET reopenedBy=?,reopened=?,reopenReason=?
+      WHERE id=? AND entityId=? AND reopened IS NULL`).run(actor.id,created,reason,id,entityId)
+    check(result.changes,'Choose a locked period in this company.')
+    return id
+  }
+  check(enabled,'Turn on People in Company setup first.')
+  const from=day(cmd.firstDay),through=day(cmd.lastDay)
+  check(from<=through && through<today,'Choose a completed period ending before today.')
+  editable(db,entityId,from,through)
+  const {people}=peopleState(db,actor)
+  const {csv,missing}=payrollReview(people,entityId,from,through)
+  check(csv,'Resolve open entries and shift exceptions and approve time or leave before locking.')
+  check(!missing.length || cmd.checked===true,'Check employees without approved records first.')
+  return db.prepare(`INSERT INTO payrollPeriods(entityId,firstDay,lastDay,actorId,created,reason,snapshot,decisionThrough,profileThrough)
+    VALUES(?,?,?,?,?,?,?,(SELECT max(id) FROM timeDecisions),?)`).run(entityId,from,through,actor.id,created,reason,JSON.stringify(csv),people.profiles.at(-1).id).lastInsertRowid
+}
+
+export function verifyPayroll(db) {
+  const invalid=()=>{throw Error('Payroll period or leave policy is inconsistent.')}
+  if (db.prepare("SELECT id FROM leaveAllowances WHERE accrual NOT IN ('annual','monthly') OR carryLimit NOT BETWEEN 0 AND 366").get()) invalid()
+  let records
+  for (const p of db.prepare(`SELECT p.*,u.role,r.role AS reviewer FROM payrollPeriods p JOIN users u ON u.id=p.actorId
+    LEFT JOIN users r ON r.id=p.reopenedBy ORDER BY p.id`).iterate()) {
+    if (p.role!=='owner' || !p.reason.trim() || day(p.firstDay)>day(p.lastDay) ||
+        p.reopened!==null && (p.reviewer!=='owner' || !p.reopenReason.trim())) invalid()
+    records??=peopleState(db,{role:'owner',entityId:null,id:p.actorId}).people
+    const people={...records,profiles:records.profiles.filter(e=>e.id<=p.profileThrough),today:p.lastDay}
+    // Replay approvals at lock time even if the period was later reopened and corrected.
+    const status=new Map()
+    for (const d of records.decisions) if (d.id<=p.decisionThrough) status.set(d.entryId,d.outcome)
+    const entries=records.entries.filter(e=>status.get(e.id)==='approved').map(e=>({...e,status:'approved'}))
+    const saved=payrollReview({...people,entries,shifts:[]},p.entityId,p.firstDay,p.lastDay).csv
+    if (!saved || JSON.stringify(saved)!==p.snapshot) invalid()
+    if (p.reopened!==null) continue
+    if (db.prepare(`SELECT id FROM payrollPeriods WHERE entityId=? AND id<? AND reopened IS NULL AND firstDay<=? AND lastDay>=?`)
+      .get(p.entityId,p.id,p.lastDay,p.firstDay)) invalid()
+    if (JSON.stringify(payrollReview(people,p.entityId,p.firstDay,p.lastDay).csv)!==p.snapshot) invalid()
+  }
+}
+
 function scope(actor) {
   return [Number(actor.role==='owner'),actor.entityId,actor.id]
 }
@@ -90,11 +156,12 @@ export function peopleState(db,actor) {
   const shifts=db.prepare('SELECT * FROM shiftCalendar WHERE ? OR (entityId=? AND userId=?) ORDER BY workDate,startMinute,id').all(...scope(actor))
   const reviews=db.prepare(`SELECT r.*,s.entityId FROM shiftReviews r JOIN shiftCalendar s ON s.id=r.shiftId
     WHERE ? OR (s.entityId=? AND s.userId=?) ORDER BY r.id`).all(...scope(actor))
-  const allowances=db.prepare(`SELECT a.*,e.userId,e.entityId FROM leaveAllowances a JOIN employees e ON e.id=a.profileId
+  const allowances=db.prepare(`SELECT a.*,e.userId,e.entityId,e.since FROM leaveAllowances a JOIN employees e ON e.id=a.profileId
     WHERE ? OR (e.entityId=? AND e.userId=?) ORDER BY a.id`).all(...scope(actor))
+  const periods=actor.role==='owner'?db.prepare('SELECT * FROM payrollPeriods ORDER BY id DESC').all():undefined
   const coverage=shiftCoverage(db,now)
   for (const s of shifts) Object.assign(s,coverage(s))
-  return {people:{profiles,entries,decisions,shifts,reviews,allowances,today:now.date,
+  return {people:{profiles,entries,decisions,shifts,reviews,allowances,periods,today:now.date,
     enabled:actor.role==='owner'?undefined:isEnabled(db,actor.entityId,'people')}}
 }
 
@@ -154,8 +221,11 @@ function plan(db,employee,cmd,ownerId,created) {
   if (cmd.type==='setAllowance') {
     const year=integer(cmd.year,'year',1,9999),days=integer(cmd.days,'leave days',0,366)
     check(validAllowance(year,cmd.activity,days,employee.since),'Check the leave type, start year and number of days in that year.')
-    return db.prepare(`INSERT INTO leaveAllowances(profileId,year,activity,days,reason,actorId,created)
-      VALUES(?,?,?,?,?,?,?)`).run(employee.id,year,cmd.activity,days,text(cmd.reason,'allowance reason'),ownerId,created).lastInsertRowid
+    const accrual=cmd.accrual===undefined?'annual':cmd.accrual
+    check(['monthly','annual'].includes(accrual),'Choose monthly or annual leave.')
+    const limit=integer(cmd.carryLimit===undefined?0:cmd.carryLimit,'carryover limit',0,366)
+    return db.prepare(`INSERT INTO leaveAllowances(profileId,year,activity,days,reason,actorId,created,accrual,carryLimit)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(employee.id,year,cmd.activity,days,text(cmd.reason,'allowance reason'),ownerId,created,accrual,limit).lastInsertRowid
   }
   const first=day(cmd.firstDay),last=day(cmd.lastDay)
   const start=minute(cmd.start),end=cmd.end==='24:00'?1440:minute(cmd.end)
@@ -168,6 +238,7 @@ function plan(db,employee,cmd,ownerId,created) {
     const d=new Date(time)
     if (!cmd.weekdays.includes(d.getUTCDay())) continue
     const date=d.toISOString().slice(0,10)
+    editable(db,employee.entityId,date)
     check(!conflict(db,employee.userId,date,start,end),'Another shift overlaps on '+date+'. No dates were added.')
     dates.push(date)
   }
@@ -186,10 +257,12 @@ export function peopleCommand(db,actor,cmd) {
   check(db.prepare('SELECT id FROM entities WHERE id=?').get(integer(entityId,'company')),'Choose a company.')
   const enabled=isEnabled(db,entityId,'people')
   const now=new Date(),created=now.toISOString(),{date,minute:current}=localTime(now)
+  if (type==='lockPayroll' || type==='reopenPayroll') return payroll(db,actor,cmd,created,date,enabled)
   if (type==='reviewShift') {
     if (!owner) deny()
     const shift=db.prepare('SELECT * FROM shiftCalendar WHERE id=? AND entityId=?').get(integer(cmd.shiftId,'shift'),entityId)
     check(shift && !shift.cancelled,'Choose a current shift for this company.')
+    editable(db,entityId,shift.workDate)
     const {status,lastDecisionId}=shiftCoverage(db,localTime(now))(shift)
     check(cmd.outcome==='cancelled' || (enabled && cmd.outcome==='reviewed' && ['Short','Missing'].includes(status)),
       'Review a missing or short shift with People enabled.')
@@ -199,6 +272,7 @@ export function peopleCommand(db,actor,cmd) {
   if (type==='timeDecision' || type==='clockOut') {
     const entry=db.prepare('SELECT * FROM timeStatus WHERE entityId=? AND id=?').get(entityId,integer(cmd.entryId,'time or leave entry'))
     if (!entry || (!owner && entry.userId!==actor.id)) deny()
+    editable(db,entityId,entry.firstDay,entry.lastDay)
     if (type==='timeDecision') {
       const {outcome}=cmd
       if (owner ? !['approved','rejected','voided'].includes(outcome) : outcome!=='withdrawn') deny()
@@ -247,6 +321,7 @@ export function peopleCommand(db,actor,cmd) {
   check(leave || clock || first<date || first===date && end<=current,'Enter only time already worked.')
   check(!db.prepare("SELECT 1 FROM timeStatus WHERE userId=? AND status='running'").get(actor.id),
     'Clock out or withdraw your open shift first.')
+  editable(db,entityId,first,last)
   check(!overlap(db,actor.id,first,last,start,end),'These dates or hours overlap an existing shift or leave request.')
   return db.prepare(`INSERT INTO timeEntries(profileId,actorId,kind,firstDay,lastDay,startMinute,endMinute,breakMinutes,activity,project,created,finished)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(employee.id,actor.id,leave?'leave':clock?'clock':'time',first,last,start,end,rest,

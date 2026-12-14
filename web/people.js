@@ -1,5 +1,6 @@
 export const peopleLabels={employee:'Employee profile',timeEntry:'Time entry',clockIn:'Clock-in',
   clockOut:'Clock-out',leaveRequest:'Leave request',timeDecision:'Decision',scheduleShift:'Schedule shifts',
+  lockPayroll:'Lock payroll period',reopenPayroll:'Reopen payroll period',
   reviewShift:'Shift decision',setAllowance:'Set leave allowance'}
 const leaveTypes=['Vacation','Personal','Other']
 const hm=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0')
@@ -38,7 +39,7 @@ export function leaveBalances(people,entityId) {
     return totals.get(key)
   }
   for (const a of people.allowances) if (a.entityId===entityId)
-    balance(a.userId,a.year,a.activity).allowed=a.days
+    balance(a.userId,a.year,a.activity).plan=a
   for (const e of people.entries) {
     if (e.entityId!==entityId || e.kind!=='leave' || !['approved','pending'].includes(e.status)) continue
     for (let year=+e.firstDay.slice(0,4);year<=+e.lastDay.slice(0,4);year++) {
@@ -47,7 +48,20 @@ export function leaveBalances(people,entityId) {
       balance(e.userId,year,e.activity)[e.status]+=days(first,last)
     }
   }
-  return [...totals.values()].sort((a,b)=>b.year-a.year || a.userId-b.userId)
+  const rows=[...totals.values()].sort((a,b)=>a.year-b.year)
+  const [current,month]=people.today.split('-').map(Number)
+  for (const b of rows) {
+    const a=b.plan
+    if (!a) continue
+    const [year,start,date]=a.since.split('-').map(Number)
+    const skipped=year===a.year?start-1+Number(date>1):0
+    const completed=a.year<current?12:a.year===current?month-1:0
+    b.earned=a.accrual==='monthly'?Math.floor(a.days*Math.max(0,completed-skipped)/12):a.days
+    const prior=totals.get([a.userId,a.year-1,a.activity].join('/'))
+    b.carried=a.year<=current && prior?.plan?Math.min(a.carryLimit,Math.max(0,prior.allowed-prior.approved)):0
+    b.allowed=b.earned+b.carried
+  }
+  return rows.sort((a,b)=>b.year-a.year || a.userId-b.userId)
 }
 
 export function payrollReview(people,entityId,from,through) {
@@ -90,6 +104,8 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
   const history=entries.filter(scoped)
   const shifts=data.people.shifts.filter(scoped)
   const allowances=data.people.allowances.filter(scoped)
+  const periods=owner?data.people.periods.filter(scoped):[]
+  const locked=(first,last=first)=>periods.some(p=>!p.reopened && p.firstDay<=last && p.lastDay>=first)
   const balances=leaveBalances(data.people,entityId)
   const running=history.find(e=>e.status==='running')
   const pending=history.filter(e=>e.status==='pending')
@@ -161,20 +177,26 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
       <details><summary>Today and upcoming (${upcoming.length})</summary>${list('upcoming shifts',shiftColumns,upcoming.map(shiftRow),'No upcoming shifts.')}</details>
       <details><summary>Past and cancelled shifts (${past.length})</summary>${list('past shifts',shiftColumns,past.map(shiftRow))}</details></section>
       <section><div class="bar"><h2>Leave balances</h2>${canPlan?action('setAllowance','Set leave allowance'):''}</div>
-      <p>Calendar days left after approvals. Pending requests are shown separately. A negative balance needs review.</p>
-      ${list('leave balances',[...(owner?['Employee']:[]),'Year','Leave type','#Allowed','#Approved','#Pending','#Left'],
-        balances.map(b=>[...(owner?[person(b.userId)]:[]),b.year,esc(b.activity),b.allowed ?? 'Not set',b.approved,b.pending,
+      <p>As of ${today}, days left = available from this year + carried over − approved. Pending requests are shown separately. A negative balance needs review.</p>
+      ${list('leave balances',[...(owner?['Employee']:[]),'Year','Leave type','#This year','#Carried','#Approved','#Pending','#Left'],
+        balances.map(b=>[...(owner?[person(b.userId)]:[]),b.year,esc(b.activity),b.earned ?? 'Not set',b.carried ?? '—',b.approved,b.pending,
           b.allowed===null?'—':b.allowed-b.approved]),'No allowances or leave requests yet.')}
       ${allowances.length?`<details><summary>Allowance history</summary>${list('allowances',
-        ['Saved',...(owner?['Employee']:[]),'Year','Type','#Days','Reason'],[...allowances].reverse().map(a=>[
-          new Date(a.created).toLocaleString(),...(owner?[person(a.userId)]:[]),a.year,esc(a.activity),a.days,esc(a.reason)]))}</details>`:''}</section>`
+        ['Saved',...(owner?['Employee']:[]),'Year','Type','#Annual days','Timing','#Carry-in cap','Reason'],[...allowances].reverse().map(a=>[
+          new Date(a.created).toLocaleString(),...(owner?[person(a.userId)]:[]),a.year,esc(a.activity),a.days,a.accrual,a.carryLimit,esc(a.reason)]))}</details>`:''}</section>`
   }
   function review() {
     const {from,through}=payPeriod
+    const lock=periods.find(p=>!p.reopened && p.firstDay<=through && p.lastDay>=from)
+    if (lock && (lock.firstDay!==from || lock.lastDay!==through))
+      return {error:'These dates overlap locked payroll time. Select '+period(lock)+' or choose dates outside that period.'}
+    if (lock) return {lock,csv:JSON.parse(lock.snapshot),missing:[]}
     return payrollReview(data.people,entityId,from,through)
   }
   function paySummary() {
-    const {error,rows,held,missing,csv,exceptions}=review()
+    const {error,rows,held,missing,csv,exceptions,lock}=review()
+    const download=action('pay','Download payroll time','','primary')+'<p id="pay-warning" role="alert"></p>'
+    if (lock) return '<p>Locked period #'+lock.id+'. This file uses the saved totals and names.</p>'+snapshot(lock)+download
     if (error) return `<p role="alert">${error}</p>`
     const links=ids=>ids.map(id=>action('view','#'+id,id,'','Review entry '+id)).join(' ')
     return list('pay period',['Employee','Worked','Leave days','Approved entries','Needs review'],rows.map(r=>[
@@ -185,13 +207,25 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
         list('pay period exceptions',shiftColumns,exceptions.map(shiftRow)):'')+
       (!held && rows.length && !csv?'<p>No approved records to download for these dates.</p>':'')+
       (csv && missing.length?`<p><label><input type="checkbox" id="pay-checked"> I checked ${missing.length} ${missing.length===1?'employee':'employees'} with no approved records. Leave them out of this file.</label></p>`:'')+
-      (csv?action('pay','Download payroll time','','primary')+'<p id="pay-warning" role="alert"></p>':'')
+      (csv && payPeriod.through<today?action('lockPayroll','Lock payroll period'):'')+
+      (csv?download:'')
+  }
+  function snapshot(p) {
+    const [header,...rows]=JSON.parse(p.snapshot)
+    return table(header.map(esc),rows.map(row=>row.map(value=>esc(String(value)))))
+  }
+  function lockHistory() {
+    if (!periods.length) return ''
+    return '<section><h2>Payroll period history</h2>'+list('payroll locks',['Period','Status','Locked by','Reason','Reopened by','Reason'],
+      periods.map(p=>[action('period','#'+p.id+' · '+period(p),p.id),p.reopened?'Reopened':'Locked',
+        '#'+p.actorId+' · '+new Date(p.created).toLocaleString(),esc(p.reason),
+        p.reopened?'#'+p.reopenedBy+' · '+new Date(p.reopened).toLocaleString():'—',esc(p.reopenReason || '—')]))+'</section>'
   }
   function payPanel() {
     if (payPeriod?.entityId!==entityId)
       payPeriod={entityId,from:today.slice(0,7)+'-01',through:today}
     return `<section><details ${payPeriod.expanded?'open':''}><summary>Prepare payroll time</summary>
-      <p>Only shifts on this calendar are checked for missing time. Compare with your schedule. This file counts approved minutes and calendar leave days. No pay or tax is calculated.</p>
+      <p>Lock a completed period ending before today to prevent changes. Only shifts on this calendar are checked for missing time. Compare with your schedule. This file counts approved minutes and calendar leave days. No pay or tax is calculated.</p>
       <div class="fields" id="pay-period">${dates('from','Pay period start',payPeriod.from,'max="'+today+'"')}
       ${dates('through','Pay period end',payPeriod.through,'max="'+today+'"')}</div>
       <div id="pay-summary">${paySummary()}</div></details></section>`
@@ -248,7 +282,7 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
       `<section><div class="bar"><h2>Time and leave to review</h2>${btn('reload','Refresh')}</div>${note}
       ${list('open shifts and requests',columns,reviewers.map(row),'No open shifts or pending requests.')}
       <details><summary>Review history (${past.length})</summary>${list('time decisions',columns,past.map(row))}</details></section>
-      ${enabled && roster.length?payPanel():''}
+      ${enabled && roster.length?payPanel():''}${lockHistory()}
       ${calendar()}
       <section><div class="bar"><h2>Approved attendance</h2><label>Month <input type="month" id="attendance-month" min="0001-01" max="9998-12" value="${month}"></label></div>
       <p>Export CSV includes this month’s approved minutes and calendar days of leave. It excludes notes and pay calculations.</p>
@@ -263,7 +297,24 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
     if (type==='today') return week(today)
     if (type==='previous' || type==='next') return week(weekDay(selectedWeek,type==='previous'?-7:7))
     let heading=peopleLabels[type],fields='',hint='',submit='Save'
-    if (type==='scheduleShift') {
+    if (type==='lockPayroll') {
+      const {csv,missing,lock}=review()
+      if (!csv || lock) return
+      if (missing.length && !document.querySelector('#pay-checked')?.checked) return payFile()
+      payPeriod.expanded=true
+      hint='Lock '+payPeriod.from+' through '+payPeriod.through+' for everyone in this company? Time, leave requests and shifts within these dates cannot change until reopened.'
+      fields=hidden('firstDay',payPeriod.from)+hidden('lastDay',payPeriod.through)+
+        (missing.length?hidden('checked','yes'):'')+input('reason','Reason for locking')
+      submit='Confirm lock'
+    } else if (type==='period') {
+      const p=periods.find(r=>r.id===id)
+      heading='Payroll #'+id+' · '+period(p)
+      if (p.reopened) return dialog(heading,'<p>Reopened. These totals are historical.</p>'+snapshot(p))
+      type='reopenPayroll'
+      hint='Reopen only for corrections. Keep the original export for your records. Review, lock again and replace any file used for payroll.'
+      fields=snapshot(p)+hidden('periodId',id)+input('reason','Reason for reopening')
+      submit='Reopen period'
+    } else if (type==='scheduleShift') {
       hint='Choose one day or repeat on selected weekdays for up to 366 days. Use local time and split overnight shifts at midnight. Scheduled time never adds hours to payroll.'
       fields=employeeField()+input('activity','Shift name')+
         `<div class="fields">${dates('firstDay','First day',selectedWeek)}${dates('lastDay','Last day',selectedWeek)}</div>
@@ -273,9 +324,11 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
         <label>End<input type="time" name="end" required value="16:30"></label></div>`+number('breakMinutes','Planned break (minutes)',30,0)
       submit='Save shifts'
     } else if (type==='setAllowance') {
-      hint='Enter the full allowance for this calendar year. It replaces the previous total for this type. History is saved. This is a planning guide, so an owner can still approve extra leave.'
+      hint='Set each year separately. Monthly leave earns one twelfth for each full month from the start date, rounded down on the running total. Carry in unused days from last year up to the cap. Zero means none. Saving replaces this year’s plan and keeps history.'
       fields=employeeField()+select('activity','Leave type',leaveTypes.map(v=>option(v,v)).join(''))+
-        number('year','Calendar year',today.slice(0,4))+number('days','Total days for the year','',0)+input('reason','Reason visible to employee and owner')
+        number('year','Calendar year',today.slice(0,4))+number('days','Total days for the year','',0)+
+        select('accrual','When days become available',option('annual','All at once')+option('monthly','After each full month'))+
+        number('carryLimit','Maximum days to bring from last year',0,0)+input('reason','Reason visible to employee and owner')
       submit='Save allowance'
     } else if (type==='shift') {
       const s=shifts.find(r=>r.id===id)
@@ -288,6 +341,7 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
         ${sameDay.length?'<p>Time and leave on this date</p>'+table(['Entry','Hours or days','Status'],
           sameDay.map(e=>[action('view',title(e),e.id),time(e),e.status])):'<p>No time or leave on this date.</p>'}
         ${log.length?table(['Saved','Decision','Reason'],log.map(r=>[new Date(r.created).toLocaleString(),r.outcome,esc(r.reason)])):''}`
+      if (locked(s.workDate)) return dialog(heading,detail+'<p>Payroll time is locked. Reopen the period before changing this shift.</p>')
       if (!owner || s.cancelled) return dialog(heading,detail)
       const canReview=enabled && ['Missing','Short'].includes(s.status)
       hint='Only approved work goes to payroll. Cancelling removes the plan and keeps actual entries. To reschedule, cancel here and create a new shift.'
@@ -320,6 +374,7 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
         <p>Submitted ${new Date(e.created).toLocaleString()}${e.finished?' · Clocked out '+new Date(e.finished).toLocaleString():''}</p>
         ${prior.length?table(['Recorded','By','Decision','Reason'],prior.map(d=>[new Date(d.created).toLocaleString(),
           d.actorId===e.userId?'Employee':'Owner',esc(d.outcome),esc(d.reason)])):''}`
+      if (locked(e.firstDay,e.lastDay)) return dialog(heading,review+'<p>Payroll time is locked. Reopen the period before changing this entry.</p>')
       const choices=owner?e.status==='approved'?[['voided','Void approval']]:
         enabled && e.status==='pending'?[['approved','Approve'],['rejected','Reject']]:
         enabled && e.status==='running'?[['rejected','Cancel open shift']]:[]:
