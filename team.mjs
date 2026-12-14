@@ -1,3 +1,4 @@
+import { saveCrm } from './crm.mjs'
 import { createHash } from 'node:crypto'
 import { check, integer, text } from './validation.mjs'
 import { userList, deny } from './identity.mjs'
@@ -173,7 +174,7 @@ function decide(db,actor,cmd) {
 
 function execute(db,actor,cmd,sample) {
   const {type,entityId}=cmd
-  if (sample && type==='modules' && Array.isArray(cmd.enabled) && cmd.enabled.includes('people')) deny('Use a practice books workspace for People.')
+  if (sample && type==='modules' && Array.isArray(cmd.enabled) && cmd.enabled.some(k=>['people','crm'].includes(k))) deny('Use a practice books workspace for People or CRM.')
   if (peopleTypes.includes(type)) {
     if (sample) deny()
     return {id:peopleCommand(db,actor,cmd)}
@@ -208,6 +209,11 @@ function execute(db,actor,cmd,sample) {
   }
   if (sourcingTypes.includes(type)) return {id:source(db,actor,cmd)}
   const allowedCommand=permitted(db,actor,cmd)
+  if (type.startsWith('crm')) {
+    if (sample || actor.role!=='owner') deny()
+    check(isEnabled(db,integer(entityId,'company'),'crm'),'Enable CRM in Company setup first.')
+    return {id:saveCrm(db,actor.login,cmd,quote=>post(db,quote))}
+  }
   const safe=type==='purchase' && cmd.offerId!=null ? selectOffer(db,actor,cmd) : allowedCommand
   if (['purchase','order','pay'].includes(type)) {
     const rules=rule(db,integer(entityId,'company'))

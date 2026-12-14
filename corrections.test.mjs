@@ -145,7 +145,7 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
     DROP VIEW requestStatus; DROP TABLE awards; DROP TABLE offerRates; DROP TABLE offers;
     DROP TABLE rfqs; DROP TABLE withdrawals; DROP TABLE requirements; DROP TABLE requisitions;
     DROP TRIGGER companyVersion; DROP TABLE companyVersions;
-    DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
+    DROP TABLE crmHistory; DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
     DROP TABLE decisions; DROP TABLE operations; DROP TABLE approvalRules; DROP TABLE teamLog;
     DROP VIEW activeStatements; DROP TABLE cleared; DROP TABLE statements;
     DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans;

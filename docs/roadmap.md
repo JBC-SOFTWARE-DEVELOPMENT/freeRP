@@ -10,6 +10,10 @@ Testing by a new operator on a separate machine, assistive technology review, ac
 
 An owner can reorder, receive by lot, match a supplier bill, record installments, sell for cash and issue materials to a job. Staff can share selected duties on the same trusted computer. Journal entries and stock history share the same transaction. Reports group by company, project, department, person tag or signed-in user. The sample database is separate. See [verified scope](evidence.md) and [workflow research](strengths.md).
 
+## Isolated CRM work
+
+[Practice CRM and support](../README.md#try-the-crm-development-branch) covers pipeline weighting, conversion to an existing Sales quote workflow, customer follow-ups and resolution deadlines. Verify a $35 opportunity at 25%, move it to 50%, convert once, resolve a linked case activity and check that disabling CRM preserves history. This branch needs a distinct migration before combining with parallel schema 22 work.
+
 ## First release track
 
 | Milestone | Scope | Acceptance check |

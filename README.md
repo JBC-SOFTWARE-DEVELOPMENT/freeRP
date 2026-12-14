@@ -6,6 +6,16 @@ A local, open-source ERP for small parts distributors and service shops. Follow 
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
+## Try the CRM development branch
+
+**Use a fresh practice workspace.** This branch uses its own schema 22. Keep its files separate from other development branches and regular books. Start with option **2** in the launcher. Choose **Open my books** in that practice copy, then create a fictional company. Only the owner can open CRM.
+
+1. Under **Company setup**, enable **CRM and customer support** and **Sales**. Add an inventory item priced at $3.50.
+2. Open **CRM → New opportunity**. Enter a title, customer and representative. Use ten units and keep the default 25% probability. The $35 opportunity contributes $8.75 to the forecast. Change the stage to Proposal for $17.50. For an estimate without products, remove all item lines and type a value.
+3. Choose **Convert to quote** on a product opportunity. Check quantities and prices. A single Sales quote is linked in both directions. Quoting does not mark the deal won or change stock. Use **Stage** to record the actual outcome. A loss needs a reason.
+4. Open a support case, then use **Log activity** on that row. Complete the follow-up, enter the resolution and print the case. These are local records. No message is sent. Default deadlines are 1, 2, 5 and 10 calendar days for critical, high, medium and low severity. Dates use UTC. Changing severity later keeps the agreed deadline.
+5. Search to narrow the tables and **Export CSV**. The pipeline and case reports cover the whole company. CRM change history identifies the signed-in owner. Rep and agent names are descriptive labels. Turning CRM off preserves read access to existing records. Owner JSON and backups contain private CRM history.
+
 ## Run it
 
 Use [Node.js](https://nodejs.org/) 24.2 or newer. Tested on Windows with Node 26.13.1. There are no npm packages to install or external services to configure.

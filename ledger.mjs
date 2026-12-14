@@ -19,7 +19,8 @@ import { initMaintenance, maintenanceTypes, maintenance, maintenanceState, verif
 import { initPayables, payablesTypes, payables, payablesState, isApOnHold } from './payables.mjs'
 import { initPeople } from './people.mjs'
 
-export const schemaVersion = 21
+import { initCrm, crmState } from './crm.mjs'
+export const schemaVersion = 22
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -142,6 +143,9 @@ export function init(db) {
     if (version<19) initMaintenance(db)
     if (version<20) initPayables(db)
     if (version<21) initPeople(db)
+    if (version<22) initCrm(db)
+    else if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='crmHistory'").get())
+      throw new Error('This database belongs to a different development branch. Use a separate CRM practice folder.')
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -196,6 +200,7 @@ export function state(db) {
     ...warehouseState(db),
     ...salesState(db),
     ...payablesState(db),
+    ...crmState(db),
     sales,
     contacts: db.prepare('SELECT * FROM contacts ORDER BY id').all(),
     changes: db.prepare('SELECT * FROM changes ORDER BY id').all().map(r => ({...r,previous:JSON.parse(r.previous)})),

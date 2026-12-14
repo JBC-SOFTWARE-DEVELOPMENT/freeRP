@@ -1,4 +1,5 @@
 import { teamDesk } from './team.js'
+import { crmDesk, crmCommand, crmLabels } from './crm.js'
 import { peopleDesk, peopleLabels } from './people.js'
 import { maintenanceDesk, serviceLabels } from './maintenance.js'
 import { lists } from './lists.js'
@@ -19,13 +20,14 @@ const $ = selector => document.querySelector(selector)
 const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
 const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', manufacturing: 'Manufacturing', jobs: 'Jobs', contacts:'Contacts',
-  team:'Team', people:'People', statements:'Statements', warehouse:'Warehouse', maintenance:'Maintenance', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
+  crm:'CRM', team:'Team', people:'People', statements:'Statements', warehouse:'Warehouse', maintenance:'Maintenance', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
 const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...payablesLabels, ...productionLabels, ...procurementLabels, ...jobLabels, ...warehouseLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
-  ...serviceLabels,...peopleLabels,requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
+  ...serviceLabels,...peopleLabels,...crmLabels,requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
 const paths = {
   people:'M8 11A4 4 0 1 1 8 3A4 4 0 1 1 8 11 M2 21V18A5 5 0 0 1 7 13H9 M17 13V17L20 18 M17 10A6 6 0 1 1 17 22A6 6 0 1 1 17 10',
+  crm:'M3 4H21V20H3Z M6 15L10 11L14 14L18 8',
   maintenance:'M4 4H20V21H4Z M9 2V6 M15 2V6 M4 9H20 M8 15L11 18L16 12',
   team:'M9 11a4 4 0 1 1 0-8 4 4 0 1 1 0 8 M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2 M16 4a4 4 0 0 1 0 7 M18 14a5 5 0 0 1 4 5v2',
   statements:'M3 21H21 M3 8L12 3L21 8H3 M5 11V18 M12 11V18 M19 11V18',
@@ -72,8 +74,8 @@ const order = id => orders.find(o => o.id === id)
 const company = id => data.entities.find(c => c.id === id)?.name
 const endpoint = () => '/api/v1/' + mode
 const headers = { 'X-freeRP': '1' }
-const modules = { people:'People, attendance and leave', purchasing:'Purchasing and supplier bills', sales:'Sales', manufacturing:'Manufacturing and work orders', maintenance:'Equipment maintenance', jobs:'Jobs', warehouse:'Warehouse transfers and counts', finance:'Bookkeeping and period close' }
-let showService, attendance
+const modules = { crm:'CRM and customer support', people:'People, attendance and leave', purchasing:'Purchasing and supplier bills', sales:'Sales', manufacturing:'Manufacturing and work orders', maintenance:'Equipment maintenance', jobs:'Jobs', warehouse:'Warehouse transfers and counts', finance:'Bookkeeping and period close' }
+let showService, attendance, crm
 let enabled
 const available = key => !Object.hasOwn(modules,key) || enabled.includes(key)
 
@@ -133,13 +135,13 @@ function render() {
   directory = [...people.values()].sort((a,b) => a.name.localeCompare(b.name))
   lineNumbers = new Map(data.purchaseOrders.filter(scoped).flatMap(p =>
     p.lines.map((id,n) => [id,'PO-M' + String(p.id).padStart(4,'0') + ' / ' + (n+1)])))
-  enabled = data.moduleChanges.findLast(scoped)?.enabled ?? Object.keys(modules).filter(k => !['manufacturing','maintenance','people'].includes(k))
+  enabled = data.moduleChanges.findLast(scoped)?.enabled ?? Object.keys(modules).filter(k => !['manufacturing','maintenance','people','crm'].includes(k))
   const waiting=data.people?.entries.filter(e=>scoped(e) && e.status==='pending').length
   const plans=data.servicePlans.filter(scoped)
   const today=new Date().toISOString().slice(0,10)
   const due=plans.filter(p=>p.due && p.due<=today).length
   const visible=key=>available(key==='bills'?'purchasing':key) || (key==='maintenance' && plans.length) ||
-    (key==='people' && data.people?.profiles.some(scoped))
+    (key==='crm' && data.crmHistory.some(scoped)) || (key==='people' && data.people?.profiles.some(scoped))
   if (!visible(page)) {
     page = 'inventory'
     history.replaceState(null,'','#inventory')
@@ -156,7 +158,7 @@ function render() {
     ${data.entities.map(c => option(c.id,c.name,c.id === entityId)).join('')}
     ${option('new','+ New company')}${option('switch',mode === 'sample' ? 'Open my books' : 'Try sample data')}
     </select>${icon('down')}</div>
-    <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','manufacturing','maintenance','jobs','contacts'].map(nav).join('')}
+    <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','crm','manufacturing','maintenance','jobs','contacts'].map(nav).join('')}
     <h2>Finance</h2>${['bills','ledger','reports','statements'].map(nav).join('')}
     ${team?nav('people')+nav('team'):''}</nav>
     <footer>${entityId ? btn('setup',icon('company') + 'Company setup') : ''}
@@ -181,6 +183,11 @@ function render() {
   else if (page==='people') {
     attendance=peopleDesk({data,actor,entityId,enabled:available('people'),btn,esc,input,number,select,option,stats,list:pagesOf.render,table,dialog,saveCsv:rows=>{csv=rows}})
     $('#body').innerHTML=attendance.render()
+  }
+  else if (page==='crm') {
+    crm=crmDesk({data,entityId,company,items,directory,btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,
+      money,number,input,select,dollars,sum,match,sub,enabled:available('crm'),canQuote:available('sales'),saveCsv:rows=>{csv=rows}})
+    crm.render()
   }
   else if (page==='maintenance') showService=maintenanceDesk({data,entityId,events,plans,enabled:available('maintenance'),today,
     btn,esc,option,dialog,input,number,select,stats,sum,money,badge,list:pagesOf.render,saveCsv:rows=>{csv=rows}})
@@ -507,6 +514,8 @@ function trace(id) {
     e.lot && 'Lot ' + e.lot, e.project, e.department, e.person]
   const stock = i ? sum(events.filter(r => r.itemId === i.id && r.id < id), r => r.movement) : 0
   const salesDoc = data.sales.find(r=>r.id===id)?.documentId
+  const opportunity=salesDoc && data.crmOpportunities.find(r=>r.quoteEventId===salesDoc)
+  if (opportunity) refs.push(opportunity.code+' · '+opportunity.title)
   const siblings = new Set(salesDoc ? data.sales.filter(r=>r.documentId===salesDoc).map(r=>r.id) : [])
   const linked = events.filter(r => r.id !== id && (r.id === e.sourceId || r.sourceId === id ||
     siblings.has(r.id) ||
@@ -795,7 +804,7 @@ function setupCompany() {
   dialog('Company setup',`<form data-type="modules">
     <p><b>${esc(company(entityId))}</b> · ${mode === 'sample' ? 'Sample data' : 'My books'}</p>
     <fieldset><legend>Which workflows do you use?</legend>
-      ${Object.entries(modules).filter(([key])=>key!=='people'||team).map(([key,name]) =>
+      ${Object.entries(modules).filter(([key])=>!['people','crm'].includes(key)||team).map(([key,name]) =>
         `<label><input type="checkbox" name="enabled" value="${key}" ${available(key) ? 'checked' : ''}> ${name}</label>`).join('')}
     </fieldset>
     <p>Turn off a workflow to stop new entries. Stock, history, corrections and reports stay available.${team?'':' People and staff sign-ins are available in My books.'}</p>
@@ -836,10 +845,11 @@ modal.onsubmit = async event => {
   const whForm=command.type.startsWith('wh-')
   const salesForm=command.type.startsWith('sales-')
   const finForm=command.type.startsWith('fin-')
+  const crmForm=command.type.startsWith('crm-')
   const apForm=command.type.startsWith('ap-')
-  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm || finForm || apForm) {
+  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm || finForm || apForm || crmForm) {
     try {
-      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : finForm ? financeCommand(form) : apForm ? payablesCommand(form) : buying.command(form))
+      Object.assign(command,crmForm?crmCommand(form):sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : finForm ? financeCommand(form) : apForm ? payablesCommand(form) : buying.command(form))
     } catch (error) {
       form.querySelector('[role=alert]').textContent = error.message
       return
@@ -1014,6 +1024,7 @@ document.onclick = event => {
   })
   else if (action === 'mrp-requisition' || Object.hasOwn(productionLabels,action)) (making ?? makeDesk()).open(action,id)
   else if (action.startsWith('job-')) workingJobs.action(action,id)
+  else if (action.startsWith('crm-')) crm.action(action,id)
   else if (action.startsWith('ap-')) paying.action(action,id)
   else if (action.startsWith('proc-')) buying.action(action,id)
   else if (action === 'backup') saveBackup(control)
@@ -1055,6 +1066,7 @@ document.oninput = event => {
   else if (page === 'contacts') contactRows()
   else if (page === 'reports') reports()
   else if (page === 'manufacturing') making.rows(Boolean(query.trim()))
+  else if (page==='crm') crm.rows()
   else if (page === 'bills') paying.rows()
   else transactionRows()
   announceResults()

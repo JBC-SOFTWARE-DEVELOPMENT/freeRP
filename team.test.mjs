@@ -654,3 +654,64 @@ test('accounts payable vouchers, holds, credits and payment runs enforce owner a
   assert.equal(d.apCredits[0].operator,'admin')
   assert.equal(d.paymentRuns[0].operator,'admin')
 })
+
+test('CRM owner conversion creates one scoped Sales document and restores verified history',async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const seller=await staff('rep','seller')
+  const {id:other}=await admin.send({type:'entity',name:'Other'})
+  await admin.send({...item,entityId})
+  const itemId=(await admin.read()).items[0].id
+  const setup={entityId,type:'modules',enabled:['crm','sales']}
+  const opp={entityId,type:'crmOppCreate',title:'Service kit',customer:'Delta',ownerRep:'Lee',
+    stage:'proposal',probability:50,source:'partner',expectedClose:'2025-03-01',
+    lines:[{itemId,qty:3,unitPrice:605},{itemId,qty:1,unitPrice:401}]}
+  await admin.send(opp,400)
+  await admin.send({...setup,entityId:other})
+  await admin.send({...opp,entityId:other},400)
+  await admin.send({...setup,enabled:['crm']})
+  await seller.send(opp,403)
+  await admin.send({...opp,probability:101},400)
+  const {id:opportunityId}=await admin.send(opp)
+  const convert={entityId,type:'crmOppConvert',opportunityId,postingDate:new Date().toISOString().slice(0,10),terms:30}
+  await admin.send(convert,400)
+  await admin.send(setup)
+  await admin.send({...convert,entityId:other},400)
+  const key=randomUUID(),{etag}=await admin.call('books')
+  const result=await admin.send(convert,201,etag,key)
+  assert.deepEqual(await admin.send(convert,201,etag,key),result)
+  await admin.send(convert,400)
+  const close={entityId,type:'crmOppStage',opportunityId,stage:'lost'}
+  await admin.send(close,400)
+  await admin.send({...close,lossReason:'Deferred'})
+  const ticket={entityId,type:'crmCaseCreate',customer:'Delta',subject:'Damage',description:'Split box',
+    category:'delivery',severity:'high',ownerRep:'Jo'}
+  const {id:caseId}=await admin.send(ticket)
+  const contact={entityId,type:'crmActivityCreate',kind:'call',subject:'Check delivery',ownerRep:'Lee',
+    customer:'Delta',caseId,opportunityId,dueDate:'2025-02-03'}
+  await admin.send({...contact,customer:'Other'},400)
+  const {id:activityId}=await admin.send(contact)
+  const finish={entityId,type:'crmActivityComplete',activityId,outcome:'Received'}
+  await admin.send(finish)
+  await admin.send(finish,400)
+  const update={entityId,type:'crmCaseUpdate',caseId,status:'resolved',severity:'high',ownerRep:'Jo'}
+  await admin.send(update,400)
+  await admin.send({...update,resolution:'Replaced'})
+  await admin.send({...setup,enabled:[]})
+  await admin.send(ticket,400)
+  const data=await admin.read()
+  assert.equal(data.crmCases[0].status,'resolved')
+  assert.equal(data.crmActivities[0].outcome,'Received')
+  assert.equal(data.crmHistory.length,7)
+  assert.ok(data.crmHistory.every(e=>e.operator==='admin'))
+  assert.equal(data.crmOpportunities[0].estimatedValue,2216)
+  assert.equal(data.crmOpportunities[0].probability,0)
+  assert.equal(data.events.filter(e=>e.type==='estimate').length,2)
+  assert.equal((await seller.read()).crmHistory,undefined)
+  const {result:{folder}}=await admin.call('backup',{},201)
+  const copy=await restore(folder,join(folder,'..','restored'))
+  const db=new DatabaseSync(join(copy,'books.sqlite'))
+  try {
+    db.exec("UPDATE salesDetails SET price=100 WHERE eventId="+data.crmOpportunities[0].quoteEventId)
+    await assert.rejects(backup(copy),/CRM quote mismatch/)
+  } finally {db.close()}
+})
