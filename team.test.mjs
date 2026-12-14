@@ -654,3 +654,27 @@ test('accounts payable vouchers, holds, credits and payment runs enforce owner a
   assert.equal(d.apCredits[0].operator,'admin')
   assert.equal(d.paymentRuns[0].operator,'admin')
 })
+
+test('treasury transfers, debt facilities and forecast memos restrict non-owners and stamp operator', { timeout: 30000 }, async t => {
+  const { admin, entityId, staff } = await server(t)
+  const bookkeeper = await staff('bk2', 'bookkeeper', 'A')
+  await admin.send({ type: 'account', entityId, kind: 'bank', name: 'Reserve' })
+  await admin.send({ type: 'opening', entityId, postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 100000 }, { account: 'Opening equity', credit: 100000 }] })
+
+  for (const denied of [
+    { type: 'treasuryTransfer', entityId, fromBank: 'Cash', toBank: 'Reserve', amount: 1000 },
+    { type: 'debtCreate', entityId, lender: 'Bank', facilityType: 'term_loan', bankAccount: 'Cash', principal: 50000, annualRateBps: 500, termMonths: 3, startDate: '2026-01-02' },
+    { type: 'forecastItemSave', entityId, direction: 'outflow', expectedDate: '2026-03-01', category: 'Rent', description: 'Q1', amount: 5000 }
+  ]) await bookkeeper.send(denied, 403)
+
+  await admin.send({ type: 'treasuryTransfer', entityId, fromBank: 'Cash', toBank: 'Reserve', amount: 25000, transferDate: '2026-01-02' })
+  const { id: facId } = await admin.send({ type: 'debtCreate', entityId, lender: 'Bank', facilityType: 'term_loan', bankAccount: 'Cash', principal: 60000, annualRateBps: 0, termMonths: 3, startDate: '2026-01-05' })
+  await bookkeeper.send({ type: 'debtPayment', entityId, facilityId: facId, postingDate: '2026-02-05' }, 403)
+  await admin.send({ type: 'debtPayment', entityId, facilityId: facId, postingDate: '2026-02-05' })
+  await admin.send({ type: 'forecastItemSave', entityId, direction: 'inflow', expectedDate: '2026-03-01', category: 'Tax', description: 'Rebate', amount: 2000 })
+
+  const d = await admin.read()
+  assert.equal(d.bankTransfers[0].operator, 'admin')
+  assert.equal(d.debtFacilities[0].operator, 'admin')
+  assert.equal(d.cashForecastItems[0].operator, 'admin')
+})

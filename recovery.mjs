@@ -16,6 +16,7 @@ import { verifySourcing } from './sourcing.mjs'
 import { verifyProcurement } from './procurement.mjs'
 import { verifyJobs } from './jobs.mjs'
 import { verifyPayables } from './payables.mjs'
+import { verifyTreasury, trSchemaVersion } from './treasury.mjs'
 import { unitChoices } from './web/units.js'
 
 const files = ['books.sqlite', 'sample.sqlite']
@@ -47,6 +48,7 @@ function inspect(path, full) {
     if (full && version >= 20) verifyPayables(db, version)
     if (full && version >= 19) verifyMaintenance(db)
     if (full && version >= 21) verifyPeople(db)
+    if (full && version >= trSchemaVersion) verifyTreasury(db, version)
     if (full && version >= 9) {
       for (const item of db.prepare("SELECT unit,pack,conversions FROM items WHERE conversions<>''").iterate()) unitChoices(item)
       if (db.prepare(`SELECT 1 FROM events WHERE (enteredUnit='' AND unitFactor<>1) OR

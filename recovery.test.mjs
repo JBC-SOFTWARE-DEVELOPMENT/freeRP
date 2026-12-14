@@ -528,7 +528,8 @@ test('upgrade a pre-maintenance register, restore a service payment and reject d
   const entityId=post(db,{type:'entity',name:'Practice'})
   const send=(type,fields)=>post(db,{type,entityId,postingDate:'2024-01-05',reason:'Inspection',...fields})
   const assetId=send('assetCreate',{name:'Van',code:'FA-V',cost:150000,lifeMonths:48})
-  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
+  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP TABLE cashForecastItems; DROP TABLE debtSchedules; DROP TABLE debtFacilities; DROP TABLE bankTransfers;
+    DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
     DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds; DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers; DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans; PRAGMA user_version=18`)
   await verify(await startupBackup(dir))
   init(db)
@@ -578,6 +579,8 @@ test('fixed assets, depreciation, recurring journals and pre-18 startupBackup ve
   for (const file of ['books.sqlite', 'sample.sqlite']) {
     const d = open(file, copy3)
     d.exec(`
+      DROP TABLE cashForecastItems; DROP TABLE debtSchedules; DROP TABLE debtFacilities; DROP TABLE bankTransfers;
+      DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
       DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans;
       DROP TABLE recurringRuns; DROP TABLE recurringTemplates; DROP TABLE assetDepreciations; DROP TABLE fixedAssets;
       DROP INDEX assetRole; ALTER TABLE accounts DROP COLUMN assetRole;
@@ -639,6 +642,7 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   for (const file of ['books.sqlite', 'sample.sqlite']) {
     const d = open(file, copy4)
     d.exec(`
+      DROP TABLE cashForecastItems; DROP TABLE debtSchedules; DROP TABLE debtFacilities; DROP TABLE bankTransfers;
       DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
       DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds;
       DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers;
@@ -652,4 +656,50 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   const pre20Snap = await startupBackup(copy4)
   assert.ok(pre20Snap)
   await verify(pre20Snap)
+})
+
+test('treasury transfers, debt amortization, forecast memos and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'TrRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('account', { kind: 'bank', name: 'Payroll Bank' })
+  send('opening', { postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 200000 }, { account: 'Opening equity', credit: 200000 }] })
+  send('treasuryTransfer', { fromBank: 'Cash', toBank: 'Payroll Bank', amount: 50000, transferDate: '2026-01-02' })
+  const facId = send('debtCreate', { lender: 'Metro', facilityType: 'term_loan', bankAccount: 'Cash', principal: 100000, annualRateBps: 600, termMonths: 6, startDate: '2026-01-05' })
+  send('debtPayment', { facilityId: facId, postingDate: '2026-02-05' })
+  send('forecastItemSave', { direction: 'inflow', expectedDate: '2026-04-01', category: 'Grant', description: 'Local grant', amount: 25000 })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'trcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: corrupted debt remainingPrincipal breaks GL parity
+  r1.prepare('UPDATE debtFacilities SET remainingPrincipal=0 WHERE id=?').run(facId)
+  await assert.rejects(backup(copy1), /principal balance|Debt & loans payable/)
+
+  // Tamper 2: deleted debt schedule row breaks term count invariant
+  const copy2 = await restore(snap, join(dir, 'trcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare('DELETE FROM debtSchedules WHERE facilityId=? AND installmentNo=6').run(facId)
+  await assert.rejects(backup(copy2), /term count/)
+
+  // Tamper 3: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy3 = await restore(snap, join(dir, 'trcopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE cashForecastItems; DROP TABLE debtSchedules; DROP TABLE debtFacilities; DROP TABLE bankTransfers;
+      PRAGMA user_version = 21;
+    `)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type IN ('treasuryTransfer','debtDraw','debtPayment'))").run()
+      d.prepare("DELETE FROM events WHERE type IN ('treasuryTransfer','debtDraw','debtPayment')").run()
+    }
+  }
+  const pre22Snap = await startupBackup(copy3)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
 })
