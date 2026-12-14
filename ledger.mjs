@@ -27,9 +27,10 @@ import { initQuality, verifyQuality, qualityTypes, quality, qualityState } from 
 import { initReceivables, verifyReceivables, receivablesTypes, receivables, receivablesState } from './receivables.mjs'
 import { initShipping, verifyShipping, shippingTypes, shipping, shippingState } from './shipping.mjs'
 import { initTreasury, verifyTreasury, treasuryTypes, treasury, treasuryState } from './treasury.mjs'
+import { initAssistant, verifyAssistant, assistantTypes, assistant as assistantPost, assistantState, assistantSchemaVersion } from './assistant.mjs'
 
 import { initCrm, verifyCrm, crmState } from './crm.mjs'
-export const schemaVersion = 26
+export const schemaVersion = assistantSchemaVersion
 
 // Each isolated v22 branch shipped exactly one of these layouts.
 const extensions=[
@@ -63,8 +64,12 @@ export function inspectExtensions(db,version) {
   for (const [,verify] of present) verify(db,version)
   if (calendar) verifyCalendar(db)
   if (tables.has('payrollPeriods')!==(version>=25)) throw Error('Unexpected payroll layout. Restore a verified backup.')
+  if (tables.has('aiProfiles')!==(version>=27) || tables.has('aiRuns')!==(version>=27)) {
+    throw Error('Unexpected AI assistant layout. Restore a verified backup.')
+  }
   if (version>=25) verifyPayroll(db)
   if (version>=26) verifyEmployment(db)
+  if (version>=27) verifyAssistant(db, version)
   return present
 }
 
@@ -203,6 +208,7 @@ export function init(db) {
     }
     if (version<25) initPayroll(db)
     if (version<26) initEmployment(db)
+    if (version<27) initAssistant(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -267,6 +273,7 @@ export function state(db) {
     ...receivablesState(db),
     ...shippingState(db),
     ...treasuryState(db),
+    ...assistantState(db),
     sales,
     contacts: db.prepare('SELECT * FROM contacts ORDER BY id').all(),
     changes: db.prepare('SELECT * FROM changes ORDER BY id').all().map(r => ({...r,previous:JSON.parse(r.previous)})),
@@ -320,6 +327,7 @@ export function post(db, command) {
         : command.type === 'freightSettle' ? 'That invoice reference already exists for this supplier.'
         : command.type === 'treasuryTransfer' ? 'That transfer number already exists in this company.'
         : command.type === 'debtCreate' ? 'That debt facility number already exists in this company.'
+        : command.type === 'aiProfileSave' ? 'An AI provider with that name already exists in this company.'
         : error.message.includes('items.barcode') ? 'That barcode already exists.' : 'This SKU already exists in that company.')
     throw error
   }
@@ -423,6 +431,7 @@ function record(db, cmd, quote, sameInvoice = false) {
   if (receivablesTypes.includes(type)) return receivables(db,cmd,journal)
   if (shippingTypes.includes(type)) return shipping(db,cmd,journal)
   if (treasuryTypes.includes(type)) return treasury(db,cmd,journal)
+  if (assistantTypes.includes(type)) return assistantPost(db,cmd)
   if (productionTypes.includes(type) || type==='cancelWork') return production(db,cmd,journal)
   if (jobTypes.includes(type)) return jobs(db,cmd,journal)
   if (salesTypes.includes(type)) return sales(db,cmd,journal)

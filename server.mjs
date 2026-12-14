@@ -9,6 +9,8 @@ import { identity, deny } from './identity.mjs'
 import { submit, revision, workspace, inbox } from './team.mjs'
 import { seed } from './sample.mjs'
 import { backup, startupBackup } from './recovery.mjs'
+import { decorateProfiles, runAiChat, saveAiKey, testAiProfile } from './assistant.mjs'
+import { isEnabled } from './modules.mjs'
 
 const dir = process.env.FREERP_HOME || join(homedir(), '.freerp')
 const copy = existsSync(join(dir,'.freerp-recovered')) ? 'Recovered copy' :
@@ -25,7 +27,7 @@ const files = new Map([['/', 'text/html'], ['/app.js', 'text/javascript'], ['/st
   ['/units.js','text/javascript'],
   ['/xlsx.js','text/javascript'],
   ['/statements.js','text/javascript'], ['/finance.js','text/javascript'],
-  ['/sales.js','text/javascript'], ['/payables.js','text/javascript'], ['/group.js','text/javascript'], ['/contracts.js','text/javascript'], ['/engineering.js','text/javascript'], ['/expenses.js','text/javascript'], ['/planning.js','text/javascript'], ['/quality.js','text/javascript'], ['/receivables.js','text/javascript'], ['/shipping.js','text/javascript'], ['/treasury.js','text/javascript'], ['/import.js','text/javascript'], ['/procurement.js','text/javascript'], ['/procurement.css','text/css']])
+  ['/sales.js','text/javascript'], ['/payables.js','text/javascript'], ['/group.js','text/javascript'], ['/contracts.js','text/javascript'], ['/engineering.js','text/javascript'], ['/expenses.js','text/javascript'], ['/planning.js','text/javascript'], ['/quality.js','text/javascript'], ['/receivables.js','text/javascript'], ['/shipping.js','text/javascript'], ['/treasury.js','text/javascript'], ['/assistant.js','text/javascript'], ['/import.js','text/javascript'], ['/procurement.js','text/javascript'], ['/procurement.css','text/css']])
 let books, demo, auth
 
 const server = createServer(async (req, res) => {
@@ -62,16 +64,20 @@ const server = createServer(async (req, res) => {
       return send(201, { folder: await backup(dir) })
     }
     const db = req.url === '/api/v1/sample' ? demo : req.url === '/api/v1/books' ? books : null
-    if (!db && !login) return send(404, 'Unknown route.')
-    if (req.method === 'GET') {
+    const aiRoute = ['/api/v1/ai/key', '/api/v1/ai/test', '/api/v1/ai/chat'].includes(req.url) ? req.url : null
+    if (!db && !login && !aiRoute) return send(404, 'Unknown route.')
+    if (req.method === 'GET' && !aiRoute) {
       const actor=auth.requireActor(req)
       db.exec('BEGIN')
       const data = workspace(db,actor,db===demo)
+      if (actor.role === 'owner' && Array.isArray(data.aiProfiles)) {
+        data.aiProfiles = decorateProfiles(data.aiProfiles, dir)
+      }
       res.setHeader('ETag', revision(db,actor))
       db.exec('COMMIT')
       return send(200, data)
     }
-    if (req.method !== 'POST') return send(405, 'Use GET or POST.')
+    if (req.method !== 'POST') return send(405, aiRoute ? 'Use POST.' : 'Use GET or POST.')
     if (req.headers['content-type'] !== 'application/json') return send(415, 'JSON required.')
     let body = ''
     req.setEncoding('utf8')
@@ -86,11 +92,38 @@ const server = createServer(async (req, res) => {
       return send(200,await auth.auth(req,res,command))
     }
     const actor=auth.requireActor(req)
-    return send(201,submit(db,actor,command,db===demo,req.headers))
+    if (aiRoute) {
+      if (actor.role !== 'owner') deny()
+      const targetDb = command?.mode === 'sample' ? demo : books
+      if (aiRoute === '/api/v1/ai/key') {
+        const profileId = Number(command?.profileId)
+        const entityId = Number(command?.entityId ?? -1)
+        const existing = Number.isSafeInteger(profileId) && Number.isSafeInteger(entityId)
+          ? targetDb.prepare('SELECT id FROM aiProfiles WHERE id=? AND entityId=?').get(profileId, entityId)
+          : null
+        if (!existing) return send(404, 'Unknown AI provider for this company.')
+        const info = saveAiKey(dir, profileId, command?.apiKey ?? '')
+        targetDb.exec('BEGIN IMMEDIATE')
+        targetDb.exec('UPDATE revision SET token = hex(randomblob(16))')
+        targetDb.exec('COMMIT')
+        return send(200, info)
+      }
+      const eid = Number(command?.entityId)
+      if (!Number.isSafeInteger(eid) || !isEnabled(targetDb, eid, 'assistant')) {
+        return send(400, 'Turn on the AI Assistant module in Company setup first.')
+      }
+      if (aiRoute === '/api/v1/ai/test') {
+        return send(200, await testAiProfile(targetDb, dir, actor, command?.entityId, command?.profileId))
+      }
+      return send(200, await runAiChat(targetDb, dir, actor, command))
+    }
+    const result = submit(db,actor,command,db===demo,req.headers)
+    if (command?.type === 'aiProfileDelete' && command?.profileId) saveAiKey(dir, command.profileId, '')
+    return send(201, result)
   } catch (error) {
     if (books.isTransaction) books.exec('ROLLBACK')
     if (demo.isTransaction) demo.exec('ROLLBACK')
-    if ([400,401,403,409,429].includes(error.status)) return send(error.status, error.message)
+    if ([400,401,403,409,429,502].includes(error.status)) return send(error.status, error.message)
     console.error(error.code || error.name)
     send(500, 'Database or server error. Reload to verify the last entry.')
   }

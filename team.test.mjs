@@ -1192,7 +1192,7 @@ test('treasury transfers, debt facilities and forecast memos restrict non-owners
 test('all ten extensions share one company, trace a CRM shipment and restore the same books',async t=>{
   const {admin,entityId,staff}=await server(t)
   const enabled=['people','purchasing','warehouse','finance','sales','manufacturing','quality','contracts','crm',
-    'shipping','treasury','consolidation','expenses','engineering','planning']
+    'shipping','treasury','consolidation','expenses','engineering','planning','assistant']
   const postingDate='2026-01-10'
   const send=async(type,fields)=> (await admin.send({entityId,type,...fields})).id
   await send('modules',{enabled})
@@ -1238,6 +1238,12 @@ test('all ten extensions share one company, trace a CRM shipment and restore the
   await send('expenseReimburse',{reportId,bankAccount:'Cash',amount:3000,postingDate})
   await send('account',{name:'Payroll bank',kind:'bank'})
   await send('treasuryTransfer',{fromBank:'Cash',toBank:'Payroll bank',amount:20000,transferDate:postingDate})
+  const aiProfileId=await send('aiProfileSave',{name:'Local Ollama',provider:'ollama',protocol:'openai_compat',endpointUrl:'http://127.0.0.1:11434/v1',model:'llama3.2'})
+  await admin.call('ai/key',{mode:'books',entityId,profileId:aiProfileId,apiKey:'sk-team-test-4321'},200)
+  await worker.call('ai/key',{mode:'books',entityId,profileId:aiProfileId,apiKey:'sk-hijack'},403)
+  await worker.call('ai/test',{mode:'books',entityId,profileId:aiProfileId},403)
+  await worker.call('ai/chat',{mode:'books',entityId,profileId:aiProfileId,prompt:'Hi'},403)
+  await worker.send({entityId,type:'aiProfileSave',name:'Evil',provider:'custom',protocol:'openai_compat',endpointUrl:'http://127.0.0.1:11434/v1',model:'m'},403)
   const data=await admin.read()
   assert.equal(data.lines.reduce((n,l)=>n+l.debit-l.credit,0),0)
   assert.equal(data.items.find(i=>i.id===itemId).qty,6)
@@ -1253,6 +1259,10 @@ test('all ten extensions share one company, trace a CRM shipment and restore the
     const owner=db.prepare("SELECT * FROM users WHERE role='owner'").get()
     assert.equal(data.people.shifts[0].status,'On leave')
     assert.deepEqual(JSON.parse(JSON.stringify(peopleState(db,owner).people)),data.people)
+    assert.equal(data.aiProfiles[0].operator,'admin')
+    assert.equal(data.aiProfiles[0].hasKey,true)
+    assert.equal(data.aiProfiles[0].keyHint,'4321')
+    assert.deepEqual(JSON.parse(JSON.stringify(recovered.aiProfiles)),data.aiProfiles.map(({hasKey:_,keyHint:__,...rest})=>rest))
     for (const key of ['lines','items','events','crmHistory','shipments','qmPlans','arInvoices','engDocuments',
       'bankTransfers','expenseReports','contractBills','consolGroups','forecastPlans']) {
       assert.ok(data[key].length,key)

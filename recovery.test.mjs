@@ -1,4 +1,5 @@
-const dropEmployment='DROP TABLE wageEstimates; DROP TABLE separations; ALTER TABLE leaveAllowances DROP COLUMN quarterAccrual; ALTER TABLE leaveAllowances DROP COLUMN fraction; ALTER TABLE leaveAllowances DROP COLUMN carryFraction;'
+const dropAssistant='DROP TABLE aiRuns; DROP TABLE aiProfiles;'
+const dropEmployment=dropAssistant+'DROP TABLE wageEstimates; DROP TABLE separations; ALTER TABLE leaveAllowances DROP COLUMN quarterAccrual; ALTER TABLE leaveAllowances DROP COLUMN fraction; ALTER TABLE leaveAllowances DROP COLUMN carryFraction;'
 const dropPayroll=dropEmployment+'DROP TABLE payrollPeriods; ALTER TABLE leaveAllowances DROP COLUMN carryLimit; ALTER TABLE leaveAllowances DROP COLUMN accrual;'
 const dropCalendar=dropPayroll+'DROP VIEW shiftCalendar; DROP TABLE shiftReviews; DROP TABLE shifts; DROP TABLE leaveAllowances;'
 const dropTen=`
@@ -1182,13 +1183,13 @@ for (const install of [initGroup,initContracts,initCrm,initEngineering,initExpen
     const books=open('books.sqlite',restored)
     open('sample.sqlite',restored)
     init(books)
-    assert.equal(books.prepare('PRAGMA user_version').get().user_version,26)
+    assert.equal(books.prepare('PRAGMA user_version').get().user_version,27)
     assert.deepEqual(state(books),original)
     await verify(await backup(restored))
   })
 }
 
-for (const [version,drop] of [[22,dropPayroll+dropTen],[23,dropCalendar],[24,dropPayroll],[25,dropEmployment]]) {
+for (const [version,drop] of [[22,dropPayroll+dropTen],[23,dropCalendar],[24,dropPayroll],[25,dropEmployment],[26,dropAssistant]]) {
   test('upgrade calendar layout from v'+version,async t=>{
     const {dir,open}=workspace(t)
     for (const file of ['books.sqlite','sample.sqlite']) open(file).exec(drop+' PRAGMA user_version='+version)
@@ -1196,7 +1197,7 @@ for (const [version,drop] of [[22,dropPayroll+dropTen],[23,dropCalendar],[24,dro
     const db=open('books.sqlite',restored)
     open('sample.sqlite',restored)
     init(db)
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version,26)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version,27)
     await verify(await backup(restored))
     db.exec('DROP TABLE leaveAllowances')
     await assert.rejects(async()=>verify(await backup(restored)),/Incomplete shift calendar/)
@@ -1222,4 +1223,26 @@ test('refuse a partial branch without modifying its remaining tables',t=>{
   assert.equal(db.prepare('PRAGMA user_version').get().user_version,22)
   assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='consolGroups'").get())
   assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='crmHistory'").get(),undefined)
+})
+
+test('backup, restore, and tamper check for AI assistant profiles without storing keys in SQLite', async t => {
+  const { dir, open } = workspace(t)
+  const db = open('books.sqlite')
+  open('sample.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'AI Corp' })
+  const profileId = post(db, {
+    entityId, type: 'aiProfileSave', name: 'Local Ollama', provider: 'ollama',
+    protocol: 'openai_compat', endpointUrl: 'http://127.0.0.1:11434/v1', model: 'llama3.2'
+  })
+  const { saveAiKey } = await import('./assistant.mjs')
+  saveAiKey(dir, profileId, 'sk-never-in-backup-9999')
+
+  const snap = await backup(dir)
+  const copy = await restore(snap, join(dir, 'aicopy'))
+  const restored = open('books.sqlite', copy)
+  assert.deepEqual(state(restored).aiProfiles, state(db).aiProfiles)
+  assert.doesNotMatch(JSON.stringify(state(restored)), /sk-never-in-backup-9999/)
+
+  restored.prepare("UPDATE aiProfiles SET endpointUrl='https://169.254.169.254/v1', allowExternal=1 WHERE id=?").run(profileId)
+  await assert.rejects(backup(copy), /Blocked internal/)
 })
