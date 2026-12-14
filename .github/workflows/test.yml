@@ -17,3 +17,55 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: node --test
+  clean-archive-drill:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Separate-folder archive install, 30-day pilot drill, and startup check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path ([IO.Path]::GetTempPath()) ("freerp-ci-" + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          try {
+            $zip = Join-Path $stage 'freeRP-ci.zip'
+            $appDir = Join-Path $stage 'extracted'
+            $dataDir = Join-Path $stage 'freerp-home'
+            git archive --format=zip --prefix=freeRP/ -o $zip HEAD
+            Expand-Archive -Path $zip -DestinationPath $appDir
+            $root = Join-Path $appDir 'freeRP'
+            Push-Location $root
+            try {
+              node pilot-pack.mjs
+              if ($LASTEXITCODE -ne 0) { throw "pilot-pack.mjs failed" }
+              $env:PORT = '4399'
+              $env:FREERP_HOME = $dataDir
+              $proc = Start-Process -FilePath 'node' -ArgumentList 'server.mjs' -PassThru -NoNewWindow
+              try {
+                $ok = $false
+                for ($i = 0; $i -lt 30; $i++) {
+                  Start-Sleep -Milliseconds 500
+                  try {
+                    $r = Invoke-WebRequest -Uri 'http://127.0.0.1:4399/' -UseBasicParsing
+                    if ($r.StatusCode -eq 200 -and (Test-Path (Join-Path $dataDir 'setup-code.txt'))) { $ok = $true; break }
+                  } catch {}
+                }
+                if (-not $ok) { throw 'Clean archive server startup check timed out' }
+              } finally {
+                if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+              }
+            } finally {
+              Pop-Location
+            }
+          } finally {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage
+          }
