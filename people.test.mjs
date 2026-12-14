@@ -1,9 +1,34 @@
+import { states } from './states2026.mjs'
+import { estimateTaxes } from './wages.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { init,post } from './ledger.mjs'
 import { peopleCommand,peopleState,verifyPeople } from './people.mjs'
 import { approvedRegister, payrollReview, leaveBalances } from './web/people.js'
+
+test('2026 single wage estimates across all 50 states, federal bands and annual caps',()=>{
+  const codes='AK AL AR AZ CA CO CT DE FL GA HI IA ID IL IN KS KY LA MA MD ME MI MN MO MS MT NC ND NE NH NJ NM NV NY OH OK OR PA RI SC SD TN TX UT VA VT WA WI WV WY'.split(' ')
+  assert.deepEqual(Object.keys(states).sort(),codes)
+  const noIncome='AK FL NH NV SD TN TX WA WY'.split(' ')
+  for (const code of codes) {
+    const t=estimateTaxes(100000,0,code,52,2400)
+    assert.deepEqual([t.federal,t.social,t.medicare,t.additional],[7808,6200,1450,0])
+    assert.equal(estimateTaxes(200000,0,code,52,2400).stateIncome===0,noIncome.includes(code),code)
+    assert.ok(Number.isSafeInteger(t.stateIncome) && t.stateIncome>=0,code)
+    for (const [,value] of t.programs) assert.ok(Number.isSafeInteger(value) && value>0,code)
+    for (const [floor] of states[code].rates) {
+      const gross=Math.ceil((floor+states[code].deduction)*100/26)
+      assert.ok(estimateTaxes(gross+1,0,code,26,0).stateIncome>=estimateTaxes(gross,0,code,26,0).stateIncome,code)
+    }
+  }
+  assert.equal(estimateTaxes(100000,0,'ND',52,2400).stateIncome,0)
+  assert.equal(estimateTaxes(100000,0,'PA',52,2400).stateIncome,3070)
+  assert.equal(estimateTaxes(100000,0,'CA',52,2400).programs[0][1],1300)
+  assert.equal(estimateTaxes(100000,18400000,'FL',52,0).social,3100)
+  assert.equal(estimateTaxes(100000,19950000,'FL',52,0).additional,450)
+  assert.equal(estimateTaxes(100000,18450000,'AK',52,0).programs[0][1],0)
+})
 
 test('whole monthly accrual uses full months, year boundaries, carry caps and approved leave only',()=>{
   const base={entityId:1,userId:7,activity:'Vacation',since:'2023-02-10',accrual:'monthly',days:15,carryLimit:4}
@@ -16,6 +41,9 @@ test('whole monthly accrual uses full months, year boundaries, carry caps and ap
   assert.equal(at('2024-01-01').carried,3)
   assert.equal(at('2024-02-29').allowed,4)
   assert.equal(at('2024-03-01').allowed,5)
+  people.allowances[1].quarterAccrual=1
+  assert.equal(at('2024-03-01').allowed,5.5)
+  people.allowances[1].quarterAccrual=0
   assert.equal(at('2025-01-01',2025).carried,4)
   people.entries[0].status='pending'
   assert.equal(at('2024-01-01').carried,4)
@@ -31,7 +59,7 @@ test('pay period clips leave, flags missing or unresolved time, and exports only
     startMinute:480,endMinute:900,breakMinutes:20,activity:'Private',id:1}
   const people={profiles:[profile,{...profile,name:'Alison'},{...profile,userId:6},{...profile,userId:7,since:'2024-03-02'},
     {...profile,userId:8,entityId:2}],today:'2024-03-04',entries:[
-    work,{...work,id:2,kind:'leave',firstDay:'2024-03-01',lastDay:'2024-03-03'},
+    work,{...work,id:2,kind:'leave',startMinute:0,endMinute:1440,breakMinutes:0,firstDay:'2024-03-01',lastDay:'2024-03-03'},
     {...work,id:3,status:'voided'},{...work,id:4,entityId:2,userId:8,status:'running'},
     {...work,id:5,status:'pending',firstDay:'2024-02-28',lastDay:'2024-02-28'}]}
   const report=(from='2024-02-29',to='2024-03-01')=>payrollReview(people,1,from,to)

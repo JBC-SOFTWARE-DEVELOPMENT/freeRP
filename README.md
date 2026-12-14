@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.27.0 · Local integrated preview · [MIT license](LICENSE)**
+**0.28.0 · Local integrated preview · [MIT code](LICENSE) · [CC BY 4.0 tax data](docs/payroll.md#data-and-licensing)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 
@@ -209,7 +209,11 @@ Use a new **practice workspace** with fictional people. Choose **Open my books**
 
 For live attendance use **Clock in**, then **Clock out** after at least one working minute. Signing out keeps a shift open. The server uses local wall time to the minute. Shifts end at midnight at the latest. Record later hours separately. Check daylight-saving transitions manually. Leave and work cannot overlap. A pending request holds those dates until it is resolved.
 
-**Privacy and limits.** The owner can see all company records. Staff can only see their own People records. The general JSON download excludes the People section unless you tick the private records box. It still contains staff accounts and other business history. Backups include everything. Store all exports privately. This is an attendance summary. It does not calculate wages, overtime, leave entitlements, withholding or payroll filings.
+**Privacy and limits.** The owner can see all company records. Staff can only see their own People records. The general JSON download excludes the People section unless you tick the private records box. It still contains staff accounts and other business history. Backups include everything. Store all exports privately. Private exports include wage estimates. Keep them with the owner. Attendance summaries exclude pay. See [practice payroll](docs/payroll.md) for supported calculations and limitations.
+
+### Fractional leave, employment end dates and US wages
+
+[Try a half day](docs/payroll.md#try-a-half-day), [record a last employment day](docs/payroll.md#end-employment) and [estimate a weekly or biweekly paycheck](docs/payroll.md#estimate-a-paycheck) from locked time. Estimates cover 2026 single-filer examples in all 50 states. State income uses annual brackets. Some source data is provisional. Check the assumptions before comparing results. This preview does not issue payroll or file taxes.
 
 ### Plan shifts and leave
 
@@ -310,10 +314,12 @@ GET `/api/v1/books` for the current user's workspace. Only the owner can use `/a
 | timeEntry | Staff send entityId, firstDay, start and end in HH:MM (24:00 ends at midnight), activity, optional breakMinutes and project |
 | scheduleShift | Owner sends entityId, userId, firstDay, lastDay, weekdays (Sunday 0 through Saturday 6), start, end, breakMinutes and activity |
 | reviewShift | Owner sends entityId, shiftId, outcome (reviewed or cancelled) and reason |
-| setAllowance | Owner sends entityId, userId, activity, year, days and reason. Optional accrual is annual or monthly. Optional carryLimit is 0 to 366 days |
+| setAllowance | Owner sends entityId, userId, activity, year, days and reason. Optional accrual is annual, monthly or monthlyQuarter. Days and carryLimit use quarter-day increments |
 | lockPayroll | Owner sends entityId, firstDay, lastDay, reason and checked=true if employees without approved records were reviewed |
 | reopenPayroll | Owner sends entityId, periodId and reason |
-| leaveRequest | Staff send entityId, firstDay, lastDay and activity for the leave type |
+| leaveRequest | Staff send entityId, firstDay, lastDay and activity for the leave type. For a single date send quarters (1 to 3) and start (HH:MM) for partial days |
+| separate | Owner sends entityId, userId, lastDay, policy (review, forfeit or cancel) and reason |
+| estimateWages | Owner sends entityId, periodId, userId, payDate, state (two-letter code), rate (hourly cents), ytd (prior cents), paid (leave minutes), override (combined state and local cents or null) and reason |
 | timeDecision | entityId, entryId, reason and outcome. Staff can submit withdrawn. The owner can submit approved, rejected or voided |
 | servicePlan | entityId, assetId, reason (task), due, intervalDays (0 for once, up to 3650), optional postingDate and person. Returns the plan entry ID |
 | serviceDone | entityId, eventId of plan, reason, postingDate, optional person, downtime in minutes and amount in cents. Positive amounts require expense and bank account names |

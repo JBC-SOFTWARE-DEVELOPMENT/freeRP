@@ -1,4 +1,5 @@
-const dropPayroll='DROP TABLE payrollPeriods; ALTER TABLE leaveAllowances DROP COLUMN carryLimit; ALTER TABLE leaveAllowances DROP COLUMN accrual;'
+const dropEmployment='DROP TABLE wageEstimates; DROP TABLE separations; ALTER TABLE leaveAllowances DROP COLUMN quarterAccrual; ALTER TABLE leaveAllowances DROP COLUMN fraction; ALTER TABLE leaveAllowances DROP COLUMN carryFraction;'
+const dropPayroll=dropEmployment+'DROP TABLE payrollPeriods; ALTER TABLE leaveAllowances DROP COLUMN carryLimit; ALTER TABLE leaveAllowances DROP COLUMN accrual;'
 const dropCalendar=dropPayroll+'DROP VIEW shiftCalendar; DROP TABLE shiftReviews; DROP TABLE shifts; DROP TABLE leaveAllowances;'
 const dropTen=`
     DROP TABLE icEliminationLines; DROP TABLE icEliminations; DROP TABLE consolMaps; DROP TABLE consolMembers; DROP TABLE consolGroups;
@@ -1181,13 +1182,13 @@ for (const install of [initGroup,initContracts,initCrm,initEngineering,initExpen
     const books=open('books.sqlite',restored)
     open('sample.sqlite',restored)
     init(books)
-    assert.equal(books.prepare('PRAGMA user_version').get().user_version,25)
+    assert.equal(books.prepare('PRAGMA user_version').get().user_version,26)
     assert.deepEqual(state(books),original)
     await verify(await backup(restored))
   })
 }
 
-for (const [version,drop] of [[22,dropPayroll+dropTen],[23,dropCalendar],[24,dropPayroll]]) {
+for (const [version,drop] of [[22,dropPayroll+dropTen],[23,dropCalendar],[24,dropPayroll],[25,dropEmployment]]) {
   test('upgrade calendar layout from v'+version,async t=>{
     const {dir,open}=workspace(t)
     for (const file of ['books.sqlite','sample.sqlite']) open(file).exec(drop+' PRAGMA user_version='+version)
@@ -1195,7 +1196,7 @@ for (const [version,drop] of [[22,dropPayroll+dropTen],[23,dropCalendar],[24,dro
     const db=open('books.sqlite',restored)
     open('sample.sqlite',restored)
     init(db)
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version,25)
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version,26)
     await verify(await backup(restored))
     db.exec('DROP TABLE leaveAllowances')
     await assert.rejects(async()=>verify(await backup(restored)),/Incomplete shift calendar/)

@@ -1,10 +1,12 @@
+import { calculateWages } from './wages.mjs'
+import { states } from './states2026.mjs'
 import { payrollReview } from './web/people.js'
 import { deny } from './identity.mjs'
 import { check, integer, text } from './validation.mjs'
 import { day } from './finance.mjs'
 import { isEnabled } from './modules.mjs'
 
-export const peopleTypes=['employee','timeEntry','clockIn','clockOut','leaveRequest','timeDecision','scheduleShift','reviewShift','setAllowance','lockPayroll','reopenPayroll']
+export const peopleTypes=['employee','timeEntry','clockIn','clockOut','leaveRequest','timeDecision','scheduleShift','reviewShift','setAllowance','lockPayroll','reopenPayroll','separate','estimateWages']
 
 export function initPeople(db) {
   db.exec(`CREATE TABLE employees(
@@ -68,6 +70,75 @@ export function initPayroll(db) {
     ) STRICT;
     UPDATE revision SET token=hex(randomblob(16));
     PRAGMA user_version=25`)
+}
+
+export function initEmployment(db) {
+  db.exec(`ALTER TABLE leaveAllowances ADD COLUMN fraction INTEGER NOT NULL DEFAULT 0 CHECK(fraction BETWEEN 0 AND 3);
+    ALTER TABLE leaveAllowances ADD COLUMN carryFraction INTEGER NOT NULL DEFAULT 0 CHECK(carryFraction BETWEEN 0 AND 3);
+    ALTER TABLE leaveAllowances ADD COLUMN quarterAccrual INTEGER NOT NULL DEFAULT 0 CHECK(quarterAccrual IN (0,1));
+    CREATE TABLE separations(
+      id INTEGER PRIMARY KEY,profileId INTEGER NOT NULL REFERENCES employees,lastDay TEXT NOT NULL,
+      policy TEXT NOT NULL CHECK(policy IN ('review','forfeit','cancel')),reason TEXT NOT NULL,
+      actorId INTEGER NOT NULL REFERENCES users,created TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE wageEstimates(
+      id INTEGER PRIMARY KEY,periodId INTEGER NOT NULL REFERENCES payrollPeriods,actorId INTEGER NOT NULL REFERENCES users,
+      created TEXT NOT NULL,details TEXT NOT NULL
+    ) STRICT;
+    UPDATE revision SET token=hex(randomblob(16));
+    PRAGMA user_version=26`)
+}
+
+function endOfService(db,userId) {
+  const end=db.prepare(`SELECT s.* FROM separations s JOIN employees e ON e.id=s.profileId
+    WHERE e.userId=? ORDER BY s.id DESC LIMIT 1`).get(userId)
+  return end?.policy==='cancel'?undefined:end?.lastDay
+}
+
+function checkEnd(db,userId,last) {
+  check((endOfService(db,userId) ?? '9999-12-31')>=last,'Choose dates on or before the last employment day.')
+}
+
+function clearAfter(db,userId,last) {
+  check(!db.prepare(`SELECT id FROM timeStatus WHERE userId=? AND status IN ('running','pending','approved') AND lastDay>?`).get(userId,last) &&
+    !db.prepare('SELECT id FROM shiftCalendar WHERE userId=? AND workDate>? AND NOT cancelled').get(userId,last),
+    'Finish open time and resolve later shifts, time or leave before ending employment.')
+}
+
+function separate(db,actor,cmd,created,enabled) {
+  if (actor.role!=='owner') deny()
+  const userId=integer(cmd.userId,'employee')
+  const profile=db.prepare('SELECT * FROM employees WHERE userId=? AND entityId=? ORDER BY id DESC LIMIT 1').get(userId,cmd.entityId)
+  check(profile,'Choose an employee in this company.')
+  const prior=endOfService(db,userId),cancel=cmd.policy==='cancel'
+  check(cancel?prior:enabled && !prior && ['review','forfeit'].includes(cmd.policy),'Check the current employment status and People setting.')
+  const last=cancel?prior:day(cmd.lastDay)
+  check(last>=profile.since,'Choose a last day on or after the hire date.')
+  editable(db,cmd.entityId,last,'9999-12-31')
+  if (!cancel) {
+    check(!db.prepare("SELECT id FROM timeStatus WHERE userId=? AND status='running'").get(userId),'Finish open time first.')
+    clearAfter(db,userId,last)
+  }
+  return db.prepare('INSERT INTO separations(profileId,lastDay,policy,reason,actorId,created) VALUES(?,?,?,?,?,?)')
+    .run(profile.id,last,cmd.policy,text(cmd.reason,'employment change reason'),actor.id,created).lastInsertRowid
+}
+
+export function verifyEmployment(db) {
+  const invalid=()=>{throw Error('Employment or wage history is inconsistent.')}
+  const ends=new Map()
+  for (const s of db.prepare(`SELECT s.*,u.role,e.userId,e.since FROM separations s JOIN employees e ON e.id=s.profileId
+    JOIN users u ON u.id=s.actorId ORDER BY s.id`).iterate()) {
+    const prior=ends.get(s.userId)
+    if (s.role!=='owner' || !s.reason.trim() || day(s.lastDay)<s.since ||
+        (s.policy==='cancel'?prior!==s.lastDay:prior)) invalid()
+    if (s.policy==='cancel') ends.delete(s.userId)
+    else ends.set(s.userId,s.lastDay)
+  }
+  for (const [id,last] of ends) clearAfter(db,id,last)
+  for (const w of db.prepare('SELECT w.*,u.role FROM wageEstimates w JOIN users u ON u.id=w.actorId').iterate()) {
+    const period=db.prepare('SELECT * FROM payrollPeriods WHERE id=?').get(w.periodId)
+    if (w.role!=='owner' || JSON.stringify(calculateWages(db,period,JSON.parse(w.details)))!==w.details) invalid()
+  }
 }
 
 function editable(db,entityId,from,through=from) {
@@ -134,9 +205,10 @@ export function peopleInbox(db,actor) {
   const calendar=db.prepare(`SELECT
     coalesce(sum((SELECT count(*) FROM shifts WHERE profileId=e.id)),0) AS planned,
     coalesce(sum((SELECT count(*) FROM shiftReviews r JOIN shifts s ON s.id=r.shiftId WHERE s.profileId=e.id)),0) AS checked,
+    coalesce(sum((SELECT count(*) FROM separations WHERE profileId=e.id)),0) AS ended,
     coalesce(sum((SELECT count(*) FROM leaveAllowances WHERE profileId=e.id)),0) AS allocated
     FROM employees e WHERE ? OR (entityId=? AND userId=?)`).get(...scope(actor))
-  return [profile.n,counts.n,counts.ended,counts.reviewed,calendar.planned,calendar.checked,calendar.allocated,
+  return [profile.n,counts.n,counts.ended,counts.reviewed,calendar.planned,calendar.checked,calendar.allocated,calendar.ended,
     actor.role==='owner'?'':+isEnabled(db,actor.entityId,'people')].join('/')
 }
 
@@ -159,9 +231,19 @@ export function peopleState(db,actor) {
   const allowances=db.prepare(`SELECT a.*,e.userId,e.entityId,e.since FROM leaveAllowances a JOIN employees e ON e.id=a.profileId
     WHERE ? OR (e.entityId=? AND e.userId=?) ORDER BY a.id`).all(...scope(actor))
   const periods=actor.role==='owner'?db.prepare('SELECT * FROM payrollPeriods ORDER BY id DESC').all():undefined
+  const modern=db.prepare('PRAGMA user_version').get().user_version>=26
+  const separations=modern?db.prepare(`SELECT s.*,e.userId,e.entityId FROM separations s JOIN employees e ON e.id=s.profileId
+    WHERE ? OR (e.entityId=? AND e.userId=?) ORDER BY s.id`).all(...scope(actor)):[]
+  for (const a of allowances) {
+    a.days+=(a.fraction ?? 0)/4
+    a.carryLimit+=(a.carryFraction ?? 0)/4
+  }
+  const wages=modern && periods?db.prepare(`SELECT w.*,p.entityId FROM wageEstimates w JOIN payrollPeriods p ON p.id=w.periodId
+    ORDER BY w.id DESC`).all().map(w=>({...w,details:JSON.parse(w.details)})):undefined
+  const jurisdictions=periods?Object.entries(states).map(([code,s])=>[code,s.name]):undefined
   const coverage=shiftCoverage(db,now)
   for (const s of shifts) Object.assign(s,coverage(s))
-  return {people:{profiles,entries,decisions,shifts,reviews,allowances,periods,today:now.date,
+  return {people:{profiles,entries,decisions,shifts,reviews,allowances,periods,separations,wages,jurisdictions,today:now.date,
     enabled:actor.role==='owner'?undefined:isEnabled(db,actor.entityId,'people')}}
 }
 
@@ -173,6 +255,8 @@ function minute(value) {
 function validSpan(first,last,start,end,rest,leave) {
   day(first)
   day(last)
+  if (leave && (start!==0 || end!==1440))
+    return first===last && start>=0 && end<=1440 && [120,240,360].includes(end-start) && !rest
   if (leave) return last>=first && Date.parse(last)-Date.parse(first)<366*86400000 && start===0 && end===1440 && !rest
   return last===first && start>=0 && start<1440 && rest>=0 && (end===null?!rest:end<=1440 && end-start>rest)
 }
@@ -189,19 +273,20 @@ function shiftCoverage(db,now) {
   const prior=db.prepare('SELECT lastDecisionId FROM shiftReviews WHERE shiftId=? ORDER BY id DESC LIMIT 1')
   return s=>{
     if (s.cancelled) return {status:'Cancelled'}
-    let worked=0,leave=false,pending=false,lastDecisionId=null
+    let worked=0,leave=0,pending=false,lastDecisionId=null
     for (const e of entries.iterate(s.userId,s.workDate,s.workDate,s.endMinute,s.startMinute)) {
       if (e.status==='pending' || e.status==='running') pending=true
       if (e.status!=='approved' && e.status!=='voided') continue
       if (e.decision>lastDecisionId) lastDecisionId=e.decision
       if (e.status==='voided') continue
-      if (e.kind==='leave') leave=true
+      if (e.kind==='leave') leave+=Math.min(s.endMinute,e.endMinute)-Math.max(s.startMinute,e.startMinute)
       // A break has no exact time. Count only minutes certain to fall in this shift.
       else worked+=Math.max(0,Math.min(s.endMinute,e.endMinute)-Math.max(s.startMinute,e.startMinute)-e.breakMinutes)
     }
     const future=s.workDate>now.date || s.workDate===now.date && s.endMinute>now.minute
-    const status=leave?'On leave':pending?'Pending':worked>=s.endMinute-s.startMinute-s.breakMinutes?'Covered':
-      future?'Scheduled':prior.get(s.id)?.lastDecisionId===lastDecisionId?'Reviewed':worked?'Short':'Missing'
+    const required=s.endMinute-s.startMinute-s.breakMinutes
+    const status=pending?'Pending':leave>=required?'On leave':worked+leave>=required?'Covered':
+      future?'Scheduled':prior.get(s.id)?.lastDecisionId===lastDecisionId?'Reviewed':worked+leave?'Short':'Missing'
     return {status,worked,lastDecisionId}
   }
 }
@@ -219,13 +304,17 @@ function validAllowance(year,activity,days,since) {
 
 function plan(db,employee,cmd,ownerId,created) {
   if (cmd.type==='setAllowance') {
-    const year=integer(cmd.year,'year',1,9999),days=integer(cmd.days,'leave days',0,366)
+    const year=integer(cmd.year,'year',1,9999),days=cmd.days
+    const limit=cmd.carryLimit===undefined?0:cmd.carryLimit
+    for (const n of [days,limit]) check(typeof n==='number' && Number.isInteger(n*4) && n>=0 && n<=366,'Use whole or quarter days, up to 366.')
+    checkEnd(db,employee.userId,String(year).padStart(4,'0')+'-01-01')
     check(validAllowance(year,cmd.activity,days,employee.since),'Check the leave type, start year and number of days in that year.')
     const accrual=cmd.accrual===undefined?'annual':cmd.accrual
-    check(['monthly','annual'].includes(accrual),'Choose monthly or annual leave.')
-    const limit=integer(cmd.carryLimit===undefined?0:cmd.carryLimit,'carryover limit',0,366)
-    return db.prepare(`INSERT INTO leaveAllowances(profileId,year,activity,days,reason,actorId,created,accrual,carryLimit)
-      VALUES(?,?,?,?,?,?,?,?,?)`).run(employee.id,year,cmd.activity,days,text(cmd.reason,'allowance reason'),ownerId,created,accrual,limit).lastInsertRowid
+    check(['monthly','annual','monthlyQuarter'].includes(accrual),'Choose monthly or annual leave.')
+    const quarters=accrual==='monthlyQuarter' || (accrual==='monthly' && !Number.isInteger(days))
+    return db.prepare(`INSERT INTO leaveAllowances(profileId,year,activity,days,reason,actorId,created,accrual,carryLimit,fraction,carryFraction,quarterAccrual)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(employee.id,year,cmd.activity,Math.floor(days),text(cmd.reason,'allowance reason'),ownerId,
+        created,quarters?'monthly':accrual,Math.floor(limit),days*4%4,limit*4%4,Number(quarters)).lastInsertRowid
   }
   const first=day(cmd.firstDay),last=day(cmd.lastDay)
   const start=minute(cmd.start),end=cmd.end==='24:00'?1440:minute(cmd.end)
@@ -238,6 +327,7 @@ function plan(db,employee,cmd,ownerId,created) {
     const d=new Date(time)
     if (!cmd.weekdays.includes(d.getUTCDay())) continue
     const date=d.toISOString().slice(0,10)
+    checkEnd(db,employee.userId,date)
     editable(db,employee.entityId,date)
     check(!conflict(db,employee.userId,date,start,end),'Another shift overlaps on '+date+'. No dates were added.')
     dates.push(date)
@@ -257,6 +347,17 @@ export function peopleCommand(db,actor,cmd) {
   check(db.prepare('SELECT id FROM entities WHERE id=?').get(integer(entityId,'company')),'Choose a company.')
   const enabled=isEnabled(db,entityId,'people')
   const now=new Date(),created=now.toISOString(),{date,minute:current}=localTime(now)
+  if (type==='separate') return separate(db,actor,cmd,created,enabled)
+  if (type==='estimateWages') {
+    if (!owner) deny()
+    check(enabled,'Turn on People first.')
+    const p=db.prepare('SELECT * FROM payrollPeriods WHERE id=? AND entityId=? AND reopened IS NULL')
+      .get(integer(cmd.periodId,'period'),entityId)
+    check(p,'Choose a locked period in this company.')
+    const details=calculateWages(db,p,cmd)
+    return db.prepare('INSERT INTO wageEstimates(periodId,actorId,created,details) VALUES(?,?,?,?)')
+      .run(p.id,actor.id,created,JSON.stringify(details)).lastInsertRowid
+  }
   if (type==='lockPayroll' || type==='reopenPayroll') return payroll(db,actor,cmd,created,date,enabled)
   if (type==='reviewShift') {
     if (!owner) deny()
@@ -313,11 +414,13 @@ export function peopleCommand(db,actor,cmd) {
   const leave=type==='leaveRequest',clock=type==='clockIn'
   const first=clock?date:day(cmd.firstDay)
   const last=leave?day(cmd.lastDay):first
-  const start=leave?0:clock?current:minute(cmd.start)
-  const end=clock?null:leave || cmd.end==='24:00'?1440:minute(cmd.end)
+  const quarters=leave && cmd.quarters!==undefined?integer(cmd.quarters,'quarters of a day',1,4):4
+  const start=leave && quarters===4?0:clock?current:minute(cmd.start)
+  const end=clock?null:leave?(quarters===4?1440:start+120*quarters):cmd.end==='24:00'?1440:minute(cmd.end)
+  checkEnd(db,actor.id,last)
   const rest=leave || clock?0:integer(cmd.breakMinutes ?? 0,'break minutes',0,1439)
   check(first>=employee.since,'Choose a date on or after your start date.')
-  check(validSpan(first,last,start,end,rest,leave),leave?'Choose 1 to 366 calendar days.':'End after the start and allow at least one working minute after breaks.')
+  check(validSpan(first,last,start,end,rest,leave),leave?'Use one date for partial leave ending by midnight, or 1 to 366 full days.':'End after the start and allow at least one working minute after breaks.')
   check(leave || clock || first<date || first===date && end<=current,'Enter only time already worked.')
   check(!db.prepare("SELECT 1 FROM timeStatus WHERE userId=? AND status='running'").get(actor.id),
     'Clock out or withdraw your open shift first.')
@@ -355,7 +458,7 @@ export function verifyCalendar(db) {
   db.prepare('SELECT id FROM shiftCalendar LIMIT 1').get()
   for (const a of db.prepare(`SELECT a.*,u.role,e.since FROM leaveAllowances a JOIN users u ON u.id=a.actorId
     JOIN employees e ON e.id=a.profileId`).iterate())
-    if (!validAllowance(a.year,a.activity,a.days,a.since) || a.role!=='owner' || !a.reason.trim()) invalid()
+    if (!validAllowance(a.year,a.activity,a.days+(a.fraction ?? 0)/4,a.since) || a.carryLimit+(a.carryFraction ?? 0)/4>366 || a.role!=='owner' || !a.reason.trim()) invalid()
   for (const s of db.prepare('SELECT s.*,u.role FROM shiftCalendar s JOIN users u ON s.actorId=u.id').iterate())
     if (s.role!=='owner' || s.workDate<s.since || !s.activity.trim() ||
       !validSpan(s.workDate,s.workDate,s.startMinute,s.endMinute,s.breakMinutes,false) ||

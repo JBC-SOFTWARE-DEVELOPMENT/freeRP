@@ -1,4 +1,4 @@
-export const peopleLabels={employee:'Employee profile',timeEntry:'Time entry',clockIn:'Clock-in',
+export const peopleLabels={separate:'Employment end date',estimateWages:'Estimate wages · 2026 US',employee:'Employee profile',timeEntry:'Time entry',clockIn:'Clock-in',
   clockOut:'Clock-out',leaveRequest:'Leave request',timeDecision:'Decision',scheduleShift:'Schedule shifts',
   lockPayroll:'Lock payroll period',reopenPayroll:'Reopen payroll period',
   reviewShift:'Shift decision',setAllowance:'Set leave allowance'}
@@ -6,6 +6,7 @@ const leaveTypes=['Vacation','Personal','Other']
 const hm=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0')
 const duration=n=>Math.floor(n/60)+'h '+n%60+'m'
 const days=(first,last)=>(Date.parse(last)-Date.parse(first))/86400000+1
+const leaveDays=(e,first=e.firstDay,last=e.lastDay)=>e.firstDay===e.lastDay && e.endMinute-e.startMinute<1440?(e.endMinute-e.startMinute)/480:days(first,last)
 const period=e=>e.firstDay===e.lastDay?e.firstDay:e.firstDay+' – '+e.lastDay
 const minutes=e=>e.endMinute-e.startMinute-e.breakMinutes
 
@@ -25,7 +26,7 @@ function approvedBetween(entries,entityId,from,through) {
     if (e.entityId!==entityId || e.status!=='approved' || e.firstDay>through || e.lastDay<from) continue
     const first=e.firstDay<from?from:e.firstDay,last=e.lastDay>through?through:e.lastDay
     const leave=e.kind==='leave'
-    result.push({entry:e.id,userId:e.userId,name:e.name,first,last,work:leave?0:minutes(e),leave:leave?days(first,last):0,
+    result.push({entry:e.id,userId:e.userId,name:e.name,first,last,work:leave?0:minutes(e),leave:leave?leaveDays(e,first,last):0,
       project:leave?'':e.project})
   }
   return result
@@ -45,21 +46,31 @@ export function leaveBalances(people,entityId) {
     for (let year=+e.firstDay.slice(0,4);year<=+e.lastDay.slice(0,4);year++) {
       const y=String(year).padStart(4,'0')
       const first=e.firstDay<y+'-01-01'?y+'-01-01':e.firstDay,last=e.lastDay>y+'-12-31'?y+'-12-31':e.lastDay
-      balance(e.userId,year,e.activity)[e.status]+=days(first,last)
+      balance(e.userId,year,e.activity)[e.status]+=leaveDays(e,first,last)
     }
   }
   const rows=[...totals.values()].sort((a,b)=>a.year-b.year)
+  const ends=new Map((people.separations ?? []).filter(s=>s.entityId===entityId).map(s=>[s.userId,s.policy==='cancel'?null:s]))
   const [current,month]=people.today.split('-').map(Number)
   for (const b of rows) {
     const a=b.plan
     if (!a) continue
     const [year,start,date]=a.since.split('-').map(Number)
     const skipped=year===a.year?start-1+Number(date>1):0
-    const completed=a.year<current?12:a.year===current?month-1:0
-    b.earned=a.accrual==='monthly'?Math.floor(a.days*Math.max(0,completed-skipped)/12):a.days
+    const end=ends.get(b.userId)
+    const finalYear=end?Number(end.lastDay.slice(0,4)):Infinity
+    const cutoff=a.year===finalYear?Number(end.lastDay.slice(5,7))-Number(end.lastDay!==monthEnd(end.lastDay.slice(0,7))):12
+    const completed=Math.min(cutoff,a.year<current?12:a.year===current?month-1:0)
+    const unit=a.quarterAccrual?4:1
+    b.earned=a.year>finalYear?0:a.accrual==='monthly'?Math.floor(a.days*unit*Math.max(0,completed-skipped)/12)/unit:a.days
     const prior=totals.get([a.userId,a.year-1,a.activity].join('/'))
-    b.carried=a.year<=current && prior?.plan?Math.min(a.carryLimit,Math.max(0,prior.allowed-prior.approved)):0
+    b.carried=a.year<=finalYear && a.year<=current && prior?.plan?Math.min(a.carryLimit,Math.max(0,prior.allowed-prior.approved)):0
     b.allowed=b.earned+b.carried
+    if (a.year===finalYear && end.lastDay<people.today) {
+      b.final=b.allowed-b.approved
+      b.policy=end.policy
+      if (end.policy==='forfeit') b.allowed=Math.min(b.allowed,b.approved)
+    }
   }
   return rows.sort((a,b)=>b.year-a.year || a.userId-b.userId)
 }
@@ -85,7 +96,8 @@ export function payrollReview(people,entityId,from,through) {
   const exceptions=(people.shifts ?? []).filter(s=>s.entityId===entityId && s.workDate>=from && s.workDate<=through &&
     ['Missing','Short','Scheduled'].includes(s.status))
   const held=rows.some(r=>r.open.length) || exceptions.length>0
-  const missing=rows.filter(r=>!r.approved.length)
+  const ends=new Map((people.separations ?? []).filter(s=>s.entityId===entityId).map(s=>[s.userId,s.policy==='cancel'?null:s.lastDay]))
+  const missing=rows.filter(r=>!r.approved.length && (!ends.get(r.id) || ends.get(r.id)>=from))
   const csv=[['Company ID','From','Through','Employee ID','Employee','Worked minutes','Leave calendar days','Approved entries']]
   for (const r of rows) if (r.approved.length)
     csv.push([entityId,from,through,r.id,r.name,r.work,r.leave,r.approved.map(id=>'#'+id).join(' ')])
@@ -104,6 +116,9 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
   const history=entries.filter(scoped)
   const shifts=data.people.shifts.filter(scoped)
   const allowances=data.people.allowances.filter(scoped)
+  const separations=data.people.separations.filter(scoped)
+  const ends=new Map(separations.map(s=>[s.userId,s.policy==='cancel'?null:s]))
+  const wages=owner?data.people.wages.filter(scoped):[]
   const periods=owner?data.people.periods.filter(scoped):[]
   const locked=(first,last=first)=>periods.some(p=>!p.reopened && p.firstDay<=last && p.lastDay>=first)
   const balances=leaveBalances(data.people,entityId)
@@ -113,7 +128,7 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
   const dates=(key,label,value,limit='')=>`<label>${label}<input name="${key}" type="date" required value="${value}" ${limit}></label>`
   const hidden=(key,id)=>`<input type="hidden" name="${key}" value="${id}">`
   const description=e=>e.kind==='leave'?'Leave':e.kind==='clock'?'Clock':'Time'
-  const time=e=>e.kind==='leave'?days(e.firstDay,e.lastDay)+' calendar days':
+  const time=e=>e.kind==='leave'?leaveDays(e)+' calendar days'+(leaveDays(e)<1?' · '+hm(e.startMinute)+' – '+hm(e.endMinute):''):
     hm(e.startMinute)+' – '+(e.endMinute===null?'In progress':hm(e.endMinute)+' · '+duration(minutes(e)))
   const title=e=>description(e)+' #'+e.id
   const row=e=>[action('view',title(e),e.id,'',e.name+' · '+period(e)),...(owner?[esc(e.name)]:[]),
@@ -146,7 +161,7 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
         current.get(s.userId).name+' · '+s.workDate+' · '+s.activity)+'<small>'+esc(s.activity)+' · '+s.status+'</small>')
     for (const e of history) if (e.kind==='leave' && e.status==='approved')
       for (const day of days) if (e.firstDay<=day && day<=e.lastDay)
-        add(e.userId,day,action('view','Approved leave',e.id,'',current.get(e.userId).name+' · '+day))
+        add(e.userId,day,action('view',leaveDays(e)<1?'Leave '+hm(e.startMinute)+' – '+hm(e.endMinute):'Approved leave',e.id,'',current.get(e.userId).name+' · '+day))
     const labels=['Mon','Tue','Wed','Thu','Fri','Sat','Sun']
     return '<p role="status">'+monday+' – '+days[6]+'</p>'+
       list('weekly shifts',['Employee',...days.map((d,i)=>labels[i]+' '+d.slice(5))],
@@ -178,12 +193,14 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
       <details><summary>Past and cancelled shifts (${past.length})</summary>${list('past shifts',shiftColumns,past.map(shiftRow))}</details></section>
       <section><div class="bar"><h2>Leave balances</h2>${canPlan?action('setAllowance','Set leave allowance'):''}</div>
       <p>As of ${today}, days left = available from this year + carried over − approved. Pending requests are shown separately. A negative balance needs review.</p>
-      ${list('leave balances',[...(owner?['Employee']:[]),'Year','Leave type','#This year','#Carried','#Approved','#Pending','#Left'],
+      ${list('leave balances',[...(owner?['Employee']:[]),'Year','Leave type','#This year','#Carried','#Approved','#Pending','#Left','At exit'],
         balances.map(b=>[...(owner?[person(b.userId)]:[]),b.year,esc(b.activity),b.earned ?? 'Not set',b.carried ?? '—',b.approved,b.pending,
-          b.allowed===null?'—':b.allowed-b.approved]),'No allowances or leave requests yet.')}
+          b.allowed===null?'—':b.allowed-b.approved,b.policy?b.final+' · '+b.policy:'—']),'No allowances or leave requests yet.')}
+      ${separations.length?'<details><summary>Employment end history</summary>'+table(['Employee','Last day','Policy','Reason','Saved'],
+        separations.map(s=>[person(s.userId),s.lastDay,s.policy,esc(s.reason),new Date(s.created).toLocaleString()]))+'</details>':''}
       ${allowances.length?`<details><summary>Allowance history</summary>${list('allowances',
         ['Saved',...(owner?['Employee']:[]),'Year','Type','#Annual days','Timing','#Carry-in cap','Reason'],[...allowances].reverse().map(a=>[
-          new Date(a.created).toLocaleString(),...(owner?[person(a.userId)]:[]),a.year,esc(a.activity),a.days,a.accrual,a.carryLimit,esc(a.reason)]))}</details>`:''}</section>`
+          new Date(a.created).toLocaleString(),...(owner?[person(a.userId)]:[]),a.year,esc(a.activity),a.days,a.quarterAccrual?'Monthly, quarter days':a.accrual,a.carryLimit,esc(a.reason)]))}</details>`:''}</section>`
   }
   function review() {
     const {from,through}=payPeriod
@@ -216,16 +233,34 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
   }
   function lockHistory() {
     if (!periods.length) return ''
-    return '<section><h2>Payroll period history</h2>'+list('payroll locks',['Period','Status','Locked by','Reason','Reopened by','Reason'],
-      periods.map(p=>[action('period','#'+p.id+' · '+period(p),p.id),p.reopened?'Reopened':'Locked',
+    return '<section><h2>Payroll period history</h2>'+list('payroll locks',['Period','Wages','Status','Locked by','Reason','Reopened by','Reason'],
+      periods.map(p=>[action('period','#'+p.id+' · '+period(p),p.id),
+        (enabled && !p.reopened && [7,14].includes(days(p.firstDay,p.lastDay)) && p.lastDay<'2027'?
+          action('estimateWages','Estimate wages',p.id):''),p.reopened?'Reopened':'Locked',
         '#'+p.actorId+' · '+new Date(p.created).toLocaleString(),esc(p.reason),
         p.reopened?'#'+p.reopenedBy+' · '+new Date(p.reopened).toLocaleString():'—',esc(p.reopenReason || '—')]))+'</section>'
+  }
+  function wageHistory() {
+    if (!wages.length) return ''
+    const usd=cents=>'$'+(cents/100).toFixed(2)
+    return '<section><h2>Wage estimates · practice only</h2><p>2026 single filer. State income estimates use annual brackets, not payroll tables. Selected employee programs only. Local taxes excluded unless replaced. No filing, posting or payment.</p>'+
+      wages.map(({id,details:w,periodId,actorId,created},i)=>{
+        const p=periods.find(p=>p.id===periodId)
+        return `<details ${i?'':'open'}><summary>#${id} · ${esc(w.name)} · ${w.state} · ${w.payDate} · Estimated net ${usd(w.net)}${p.reopened?' · Reopened, historical only':''}</summary>
+          <p>Lock #${periodId} · ${period(p)} · Entries ${esc(w.entries)} · ${usd(w.rate)}/hour · Prior wages ${usd(w.ytd)} · Worked by week ${w.weekly.map(duration).join(', ')}</p>
+          ${table(['Item','Amount'],[['Regular '+duration(w.regular),w.regularPay],['Overtime '+duration(w.overtime),w.overtimePay],
+            ['Leave '+duration(w.paid),w.leavePay],['Gross',w.gross],['Federal income',w.federal],['Social Security',w.social],
+            ['Medicare',w.medicare],['Additional Medicare',w.additional],...(w.override===null?
+              [['State income estimate'+(w.provisional?' (provisional)':''),w.stateIncome],...w.programs]:[['Owner-entered state and local total',w.override]]),
+            ['Estimated net',w.net]].map(([name,value])=>[esc(name),usd(value)]))}
+          <p>Owner #${actorId} · ${new Date(created).toLocaleString()} · ${esc(w.reason)}</p></details>`
+      }).join('')+'</section>'
   }
   function payPanel() {
     if (payPeriod?.entityId!==entityId)
       payPeriod={entityId,from:today.slice(0,7)+'-01',through:today}
     return `<section><details ${payPeriod.expanded?'open':''}><summary>Prepare payroll time</summary>
-      <p>Lock a completed period ending before today to prevent changes. Only shifts on this calendar are checked for missing time. Compare with your schedule. This file counts approved minutes and calendar leave days. No pay or tax is calculated.</p>
+      <p>Lock a completed period ending before today to prevent changes. Only shifts on this calendar are checked for missing time. Compare with your schedule. This file counts approved minutes and calendar leave days. For a US wage estimate, lock one or two complete workweeks and choose Estimate wages in period history.</p>
       <div class="fields" id="pay-period">${dates('from','Pay period start',payPeriod.from,'max="'+today+'"')}
       ${dates('through','Pay period end',payPeriod.through,'max="'+today+'"')}</div>
       <div id="pay-summary">${paySummary()}</div></details></section>`
@@ -250,10 +285,11 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
     if (!owner) {
       const profile=current.get(actor.id)
       if (!profile) return ''
+      const end=ends.get(actor.id)
       const buttons=running?action('clockOut','Clock out',running.id,'primary'):
-        action('clockIn','Clock in','','primary')+action('timeEntry','Enter time')+action('leaveRequest','Request leave')
+        (end && end.lastDay<today?'':action('clockIn','Clock in','','primary'))+action('timeEntry','Enter time')+action('leaveRequest','Request leave')
       return `<section><div class="bar"><h2>My time and leave</h2><div class="actions">${enabled?buttons:''}</div></div>
-        <p>${esc(profile.name)} · ${esc(profile.title || 'Employee')} · Since ${profile.since}</p>${note}
+        <p>${esc(profile.name)} · ${esc(profile.title || 'Employee')} · Since ${profile.since}${end?' · Last day '+end.lastDay:''}</p>${note}
         ${running?'<p>Clocked in '+running.firstDay+' at '+hm(running.startMinute)+' · '+esc(running.activity)+'</p>':''}
         ${list('my time and leave',columns,history.map(row),'No shifts or requests yet.')}</section>${calendar()}`
     }
@@ -274,7 +310,7 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
     const reviewers=history.filter(e=>e.status==='pending'||e.status==='running')
     const roster=[...current.values()].map(p=>{
       const u=users.get(p.userId)
-      return [action('employee',esc(p.name),p.userId),esc(u.login),esc(p.title),esc(u.department),p.since,u.disabled?'Disabled':'Active']
+      return [action('employee',esc(p.name),p.userId),esc(u.login),esc(p.title),esc(u.department),p.since,u.disabled?'Disabled':'Active',ends.get(p.userId)?action('separate','Undo end '+ends.get(p.userId).lastDay,p.userId):enabled?action('separate','End employment',p.userId):'—']
     })
     const past=history.filter(e=>!['pending','running'].includes(e.status))
     return stats([['Employees',roster.length],['Clocked in',reviewers.length-pending.length],['To review',pending.length],
@@ -282,7 +318,7 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
       `<section><div class="bar"><h2>Time and leave to review</h2>${btn('reload','Refresh')}</div>${note}
       ${list('open shifts and requests',columns,reviewers.map(row),'No open shifts or pending requests.')}
       <details><summary>Review history (${past.length})</summary>${list('time decisions',columns,past.map(row))}</details></section>
-      ${enabled && roster.length?payPanel():''}${lockHistory()}
+      ${enabled && roster.length?payPanel():''}${lockHistory()}${wageHistory()}
       ${calendar()}
       <section><div class="bar"><h2>Approved attendance</h2><label>Month <input type="month" id="attendance-month" min="0001-01" max="9998-12" value="${month}"></label></div>
       <p>Export CSV includes this month’s approved minutes and calendar days of leave. It excludes notes and pay calculations.</p>
@@ -290,14 +326,33 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
         [esc(current.get(id).name),t.dates.size,duration(t.work),t.leave]),'No approved entries in this month.')}</section>
       <section><div class="bar"><h2>Employees</h2>${enabled && add?action('employee','Add employee','','primary'):''}</div>
       <p>Use <a href="#team">Team → Add staff</a> to create a sign-in. Choose Employee for time and leave only. Link the account here.</p>
-      ${list('employees',['Employee','Account','Job title','Department','Start date','Access'],roster,'No employees linked yet.')}</section>`
+      ${list('employees',['Employee','Account','Job title','Department','Start date','Access','Employment'],roster,'No employees linked yet.')}</section>`
   }
 
   function show(type,id) {
     if (type==='today') return week(today)
     if (type==='previous' || type==='next') return week(weekDay(selectedWeek,type==='previous'?-7:7))
     let heading=peopleLabels[type],fields='',hint='',submit='Save'
-    if (type==='lockPayroll') {
+    if (type==='separate') {
+      const end=ends.get(id)
+      hint=current.get(id).name+' · '+(end?'Undo the end date and restore accrual. The original stays in history.':
+        'Last day counts. Later work and leave stop. Review final pay separately. Only forfeit if permitted. Disable sign-in separately in Team.')
+      fields=hidden('userId',id)+(end?hidden('policy','cancel'):dates('lastDay','Last employment day',today)+
+        select('policy','Unused leave after last day',option('review','Preserve for final pay review')+option('forfeit','Forfeit unused days')))+
+        input('reason','Reason visible to employee and owner')
+      submit=end?'Undo end date':'Save end date'
+    } else if (type==='estimateWages') {
+      const p=periods.find(p=>p.id===id)
+      hint='Practice only. Period starts on your workweek boundary. One hourly rate, overtime after 40 worked hours per week, single filer with no W-4 adjustments. State estimates use annual brackets. Check local rules and final pay separately.'
+      fields=hidden('periodId',id)+select('userId','Employee',JSON.parse(p.snapshot).slice(1).map(r=>option(r[3],r[4]+' · '+r[3])).join(''))+
+        select('state','Work and residence state',option('','Choose a state')+data.people.jurisdictions.map(([code,name])=>option(code,name)).join(''))+
+        dates('payDate','Payday',p.lastDay<'2026-01-01'?'2026-01-01':p.lastDay,'min="2026-01-01" max="2026-12-31"')+
+        number('rate','Hourly wage ($)','',0.01,0.01)+number('ytd','Taxable wages already paid in 2026 ($)','',0,0.01)+
+        number('paid','Approved leave minutes to pay',0,0)+
+        '<label>Verified total state and local deductions ($, optional replacement)<input name="override" type="number" min="0" step="0.01"></label>'+
+        input('reason','Calculation note or source of replacement')
+      submit='Save estimate'
+    } else if (type==='lockPayroll') {
       const {csv,missing,lock}=review()
       if (!csv || lock) return
       if (missing.length && !document.querySelector('#pay-checked')?.checked) return payFile()
@@ -324,11 +379,11 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
         <label>End<input type="time" name="end" required value="16:30"></label></div>`+number('breakMinutes','Planned break (minutes)',30,0)
       submit='Save shifts'
     } else if (type==='setAllowance') {
-      hint='Set each year separately. Monthly leave earns one twelfth for each full month from the start date, rounded down on the running total. Carry in unused days from last year up to the cap. Zero means none. Saving replaces this year’s plan and keeps history.'
+      hint='Set each year separately. Monthly leave earns one twelfth for each full month from the start date, rounded down on the running total. Fractional annual amounts use quarter-day rounding. Carry in unused days from last year up to the cap. Zero means none. Saving replaces this year’s plan and keeps history.'
       fields=employeeField()+select('activity','Leave type',leaveTypes.map(v=>option(v,v)).join(''))+
-        number('year','Calendar year',today.slice(0,4))+number('days','Total days for the year','',0)+
-        select('accrual','When days become available',option('annual','All at once')+option('monthly','After each full month'))+
-        number('carryLimit','Maximum days to bring from last year',0,0)+input('reason','Reason visible to employee and owner')
+        number('year','Calendar year',today.slice(0,4))+number('days','Total days for the year','',0,0.25)+
+        select('accrual','When days become available',option('annual','All at once')+option('monthly','After each full month')+option('monthlyQuarter','Monthly in quarter days'))+
+        number('carryLimit','Maximum days to bring from last year',0,0,0.25)+input('reason','Reason visible to employee and owner')
       submit='Save allowance'
     } else if (type==='shift') {
       const s=shifts.find(r=>r.id===id)
@@ -387,7 +442,10 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
     } else if (type==='leaveRequest') {
       fields=dates('firstDay','First day',today)+dates('lastDay','Last day',today)+
         select('activity','Leave type',leaveTypes.map(v=>option(v,v)).join(''))
-      hint='Request whole calendar days including the last day. Include weekends only if intended.'
+      fields+=select('quarters','Length',option(4,'Full calendar days')+option(1,'Quarter day · 2 hours')+
+        option(2,'Half day · 4 hours')+option(3,'Three quarters · 6 hours'))+
+        '<label>Start for partial leave<input type="time" name="start" value="08:00"></label>'
+      hint='For partial leave choose the same date twice. Fractions use an eight-hour day. Whole days include the last date and weekends.'
       submit='Submit request'
     } else {
       const rest=number('breakMinutes','Unworked break (minutes)',0,0)

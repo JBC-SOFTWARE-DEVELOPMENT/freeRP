@@ -1,5 +1,17 @@
 # Local preview releases
 
+## 0.28.0 · Partial leave, employment end dates and practice wages
+
+[Practice payroll](payroll.md) covers 2026 single-filer estimates for all 50 states. Review the data attribution and limitations before using the examples. [Upgrade on a copy](recovery.md#upgrade-to-the-integrated-preview) to schema 26. No payment or tax filing occurs.
+
+REA reviewed public Frappe HR documentation for [leave applications](https://docs.frappe.io/hr/leave-application), [employee separation](https://docs.frappe.io/hr/employee-separation) and [salary slips](https://docs.frappe.io/hr/salary-slip). The guides show half-day requests, a last employment date and separate gross and net amounts. The eight-hour basis, explicit policy choice and saved practice estimates are freeRP decisions. No live HR or payroll accounts were accessed.
+
+Capture IDs in order
+
+- ev_6a58bf6331de0564fb8652d13d673396f0f53914df9802da9cfbfe5064190449
+- ev_1d4ed61f3b2091a92beac2ecac69edd3220fd879f644d1a93245e63c58da0bc2
+- ev_2189bbcb1932e180784d17538024dad5ac15f5cbb29e034ad4ceea36b6a9629b
+
 ## 0.27.0 · Earned leave and payroll locks
 
 Schema 25 keeps previous grants annual with zero carryover. Owners can [set up monthly accrual](../README.md#earn-leave-monthly-and-carry-unused-days-forward) and [lock completed payroll time](../README.md#lock-a-payroll-period). Backup checks replay the approvals behind each saved file, including reopened periods. [Upgrade on a copy](recovery.md#upgrade-to-the-integrated-preview).

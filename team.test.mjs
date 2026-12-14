@@ -68,6 +68,74 @@ async function server(t) {
 
 const item={type:'item',name:'Coupling',sku:'C1',qty:1,min:2,target:5,pack:1,cost:500,price:800,supplier:'Depot'}
 
+test('partial leave, last day, locked weekly overtime and private state estimates survive recovery',async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const employee=await staff('casey','employee')
+  const userId=(await admin.read()).users.find(u=>u.login==='casey').id
+  const read=async()=> (await admin.read()).people
+  const enable={type:'modules',entityId,enabled:['people']}
+  await admin.send(enable)
+  await admin.send({type:'employee',entityId,userId,name:'Casey',since:'2025-01-01'})
+  const plan={type:'setAllowance',entityId,userId,activity:'Vacation',year:2025,days:10.25,reason:'Policy'}
+  await admin.send(plan)
+  await admin.send({...plan,days:0.1},400)
+  await admin.send({...plan,year:2026,days:12.5,carryLimit:2.25,accrual:'monthly'})
+  const firstDay='2026-01-05'
+  const shift={type:'scheduleShift',entityId,userId,firstDay,lastDay:firstDay,start:'08:00',end:'16:00',weekdays:[1],activity:'Store'}
+  await admin.send(shift)
+  const request={type:'leaveRequest',entityId,firstDay,lastDay:firstDay,quarters:2,start:'08:00',activity:'Vacation'}
+  await employee.send({...request,lastDay:'2026-01-06'},400)
+  await employee.send({...request,start:'21:00'},400)
+  const approve=async cmd=>{
+    const {id}=await employee.send(cmd)
+    await admin.send({type:'timeDecision',entityId,entryId:id,outcome:'approved',reason:'Reviewed'})
+  }
+  await approve(request)
+  assert.equal((await read()).shifts[0].status,'Short')
+  const time={type:'timeEntry',entityId,firstDay,start:'08:00',end:'16:00',activity:'Stock'}
+  await employee.send(time,400)
+  await approve({...time,start:'12:00'})
+  assert.equal((await read()).shifts[0].status,'Covered')
+  for (const d of ['06','07','08','09','10','12']) await approve({...time,firstDay:'2026-01-'+d})
+  const end={type:'separate',entityId,userId,lastDay:'2026-01-31',policy:'review',reason:'Contract finished'}
+  await employee.send(end,403)
+  await admin.send({...end,lastDay:'2026-01-10'},400)
+  await admin.send(end)
+  const balance=async()=>leaveBalances(await read(),entityId)[0]
+  const b=await balance()
+  assert.deepEqual([b.earned,b.carried,b.approved,b.final],[1,2.25,0.5,2.75])
+  await employee.send({...time,firstDay:'2026-02-01'},400)
+  await admin.send({...shift,firstDay:'2026-02-02',lastDay:'2026-02-02'},400)
+  await admin.send({...end,policy:'cancel'})
+  await admin.send({...end,policy:'forfeit'})
+  assert.equal((await balance()).allowed,0.5)
+  const {id:periodId}=await admin.send({type:'lockPayroll',entityId,firstDay,lastDay:'2026-01-18',reason:'Final'})
+  const wage={type:'estimateWages',entityId,userId,periodId,payDate:'2026-01-20',state:'PA',rate:2500,ytd:0,paid:240,override:null,reason:'Preview'}
+  await employee.send(wage,403)
+  for (const fields of [{state:'ZZ'},{paid:241},{rate:0},{payDate:'2027-01-01'},{override:-1},{ytd:-1}])
+    await admin.send({...wage,...fields},400)
+  await admin.send(wage)
+  assert.equal((await employee.read()).people.wages,undefined)
+  const w=(await read()).wages[0].details
+  assert.deepEqual([w.weekly,w.regular,w.overtime,w.gross],[[2640,480],2880,240,145000])
+  assert.equal(w.net,w.gross-w.federal-w.social-w.medicare-w.additional-w.stateTotal)
+  await admin.send({...wage,override:0})
+  assert.equal((await read()).wages[0].details.stateTotal,0)
+  await admin.send({...enable,enabled:[]})
+  await admin.send(wage,400)
+  await admin.send({...plan,year:2026},400)
+  const {result:{folder}}=await admin.call('backup',{},201)
+  const copy=await restore(folder,join(folder,'..','payroll'))
+  const db=new DatabaseSync(join(copy,'books.sqlite'))
+  try {
+    db.exec("UPDATE wageEstimates SET details=json_set(details,'$.net',1)")
+    await assert.rejects(backup(copy),/wage history/)
+  } finally {db.close()}
+  await admin.send({type:'reopenPayroll',entityId,periodId,reason:'Fix'})
+  await admin.send(enable)
+  await admin.send(wage,400)
+})
+
 test('private calendars block missed shifts until reviewed, preserve allowance revisions and recheck voided time',async t=>{
   const {admin,entityId,staff}=await server(t)
   const worker=await staff('jan','employee'),other=await staff('june','employee')
