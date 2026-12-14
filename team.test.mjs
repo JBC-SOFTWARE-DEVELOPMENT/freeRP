@@ -654,3 +654,34 @@ test('accounts payable vouchers, holds, credits and payment runs enforce owner a
   assert.equal(d.apCredits[0].operator,'admin')
   assert.equal(d.paymentRuns[0].operator,'admin')
 })
+
+test('service contracts, installed base and warranty claims enforce owner-only access and stamp operator',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const seller=await staff('sell3','seller','A')
+  await admin.send({type:'opening',entityId,postingDate:'2026-01-01',reason:'Seed',lines:[{account:'Cash',debit:50000},{account:'Opening equity',credit:50000}]})
+  await admin.send({type:'modules',entityId,enabled:['finance','contracts']})
+
+  await seller.send({type:'installedUnit',entityId,customer:'Acme',model:'Pump-1',installDate:'2026-01-01'},403)
+  const {id:unitId}=await admin.send({type:'installedUnit',entityId,customer:'Acme',model:'Pump-1',installDate:'2026-01-01',warrantyEnd:'2026-02-01'})
+
+  await seller.send({type:'serviceContract',entityId,customer:'Acme',title:'No',startDate:'2026-01-01',endDate:'2026-12-31',frequency:'monthly',periodAmount:1000},403)
+  const {id:contractId}=await admin.send({type:'serviceContract',entityId,customer:'Acme',title:'Care',startDate:'2026-01-01',endDate:'2026-12-31',frequency:'monthly',periodAmount:5000,deferRevenue:true,units:[{unitId}]})
+
+  await seller.send({type:'contractBill',entityId,contractId},403)
+  const {id:billId}=await admin.send({type:'contractBill',entityId,contractId,postingDate:'2026-01-05'})
+  await seller.send({type:'contractCollect',entityId,billId},403)
+  await admin.send({type:'contractCollect',entityId,billId,postingDate:'2026-01-06'})
+  await seller.send({type:'contractRecognize',entityId,billId,amount:5000,reason:'Jan'},403)
+  await admin.send({type:'contractRecognize',entityId,billId,amount:5000,postingDate:'2026-01-31',reason:'Jan'})
+
+  await seller.send({type:'warrantyClaim',entityId,unitId,issue:'No'},403)
+  const {id:claimId}=await admin.send({type:'warrantyClaim',entityId,unitId,claimDate:'2026-03-01',issue:'Vibration'})
+  await seller.send({type:'warrantyClaimUpdate',entityId,claimId,status:'completed',resolution:'No'},403)
+  await admin.send({type:'warrantyClaimUpdate',entityId,claimId,status:'completed',resolution:'Replaced mount',costAmount:1200,fundingAccount:'Cash',postingDate:'2026-03-02'})
+
+  const d=await admin.read()
+  assert.equal(d.installedUnits[0].operator,'admin')
+  assert.equal(d.serviceContracts[0].operator,'admin')
+  assert.equal(d.contractBills[0].operator,'admin')
+  assert.equal(d.warrantyClaims[0].operator,'admin')
+})

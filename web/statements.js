@@ -85,7 +85,7 @@ export function statements(data,entityId,period) {
       }
       if (shape==='simple') row.journalId=source.id
       row.activity=categories.get(row.journalId) ?? 'review'
-    } else row.activity=['assetCreate','assetDispose'].includes(source.type)?'investing':['sale','collect','refund','receive','pay','apVoucherPay','jobPay','jobCost','serviceDone'].includes(source.type)?'operating':'review'
+    } else row.activity=['assetCreate','assetDispose'].includes(source.type)?'investing':['sale','collect','refund','receive','pay','apVoucherPay','jobPay','jobCost','serviceDone','contractCollect','warrantyCost'].includes(source.type)?'operating':'review'
     const flow=flows.find(f=>f.key===row.activity)
     if (delta>0) flow.inflow+=delta
     else flow.outflow-=delta

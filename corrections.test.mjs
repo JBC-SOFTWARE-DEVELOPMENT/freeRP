@@ -150,6 +150,8 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
     DROP VIEW activeStatements; DROP TABLE cleared; DROP TABLE statements;
     DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans;
     DROP TABLE recurringRuns; DROP TABLE recurringTemplates; DROP TABLE assetDepreciations; DROP TABLE fixedAssets;
+    DROP TABLE warrantyClaims; DROP TABLE contractBills; DROP TABLE contractUnits; DROP TABLE serviceContracts; DROP TABLE installedUnits;
+    DROP INDEX contractRole; ALTER TABLE accounts DROP COLUMN contractRole;
     DROP INDEX assetRole; ALTER TABLE accounts DROP COLUMN assetRole;
     DROP TABLE periods; DROP TABLE accounts; DROP TABLE budgets;
     DROP VIEW billBalances; ALTER TABLE bills DROP COLUMN due;

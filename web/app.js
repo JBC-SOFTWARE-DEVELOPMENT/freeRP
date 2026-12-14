@@ -9,6 +9,7 @@ import { financeDesk, financeLabels, journalLines, financeCommand } from './fina
 import { cashLabels } from './statements.js'
 import { salesDesk, salesLabels, salesCommand } from './sales.js'
 import { payablesDesk, payablesLabels, payablesCommand } from './payables.js'
+import { contractsDesk, contractLabels, contractsCommand } from './contracts.js'
 import { procurement, procurementLabels } from './procurement.js'
 import { jobsDesk, jobLabels, jobCommand } from './jobs.js'
 import { warehouseDesk, warehouseLabels, warehouseCommand } from './warehouse.js'
@@ -18,9 +19,9 @@ import { productionDesk, productionLabels, productionCommand, workSummary, effec
 const $ = selector => document.querySelector(selector)
 const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
-const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', manufacturing: 'Manufacturing', jobs: 'Jobs', contacts:'Contacts',
+const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', manufacturing: 'Manufacturing', jobs: 'Jobs', contracts: 'Contracts', contacts:'Contacts',
   team:'Team', people:'People', statements:'Statements', warehouse:'Warehouse', maintenance:'Maintenance', bills: 'Supplier bills', ledger: 'Ledger', reports: 'Reports' }
-const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...payablesLabels, ...productionLabels, ...procurementLabels, ...jobLabels, ...warehouseLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
+const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...payablesLabels, ...contractLabels, ...productionLabels, ...procurementLabels, ...jobLabels, ...warehouseLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
   ...serviceLabels,...peopleLabels,requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
@@ -37,6 +38,7 @@ const paths = {
   sales: 'M4 2 7 4 10 2 13 4 16 2 20 4V22L16 20 13 22 10 20 7 22 4 20Z M8 9H16 M8 13H13',
   manufacturing: 'M3 21V10L9 14V10L15 14V5H21V21H3 M7 17H9 M13 17H15',
   jobs: 'M3 6H21Q23 6 23 8V19Q23 21 21 21H3Q1 21 1 19V8Q1 6 3 6 M8 6V3H16V6 M1 12H23 M12 12V14',
+  contracts: 'M6 2H15L20 7V22H6Z M15 2V7H20 M9 13H17 M9 17H14',
   bills: 'M5 2H14L20 8V22H5Z M14 2V8H20 M9 12H16 M9 16H16',
   ledger: 'M2 4Q8 2 12 6Q16 2 22 4V20Q16 18 12 22Q8 18 2 20Z M12 6V22',
   reports: 'M4 21V14 M11 21V8 M18 21V3', down: 'M6 9 12 15 18 9', right: 'M9 5 16 12 9 19',
@@ -64,7 +66,7 @@ const option = (value, label, selected) => `<option value="${esc(value)}" ${sele
 let mode = localStorage.getItem('mode') === 'books' ? 'books' : 'sample'
 let entityId = Number(localStorage.getItem('company-' + mode))
 let page = 'inventory', filter = 'All items', query = '', group = 'account', all = false
-let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, paying, making, workingJobs, storing, lineNumbers, directory, requests
+let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, paying, contracting, making, workingJobs, storing, lineNumbers, directory, requests
 const pagesOf=lists(table)
 const itemIndex=new Map()
 const item = id => itemIndex.get(id)
@@ -72,7 +74,7 @@ const order = id => orders.find(o => o.id === id)
 const company = id => data.entities.find(c => c.id === id)?.name
 const endpoint = () => '/api/v1/' + mode
 const headers = { 'X-freeRP': '1' }
-const modules = { people:'People, attendance and leave', purchasing:'Purchasing and supplier bills', sales:'Sales', manufacturing:'Manufacturing and work orders', maintenance:'Equipment maintenance', jobs:'Jobs', warehouse:'Warehouse transfers and counts', finance:'Bookkeeping and period close' }
+const modules = { people:'People, attendance and leave', purchasing:'Purchasing and supplier bills', sales:'Sales', manufacturing:'Manufacturing and work orders', maintenance:'Equipment maintenance', jobs:'Jobs', contracts:'Service contracts & warranties', warehouse:'Warehouse transfers and counts', finance:'Bookkeeping and period close' }
 let showService, attendance
 let enabled
 const available = key => !Object.hasOwn(modules,key) || enabled.includes(key)
@@ -133,12 +135,13 @@ function render() {
   directory = [...people.values()].sort((a,b) => a.name.localeCompare(b.name))
   lineNumbers = new Map(data.purchaseOrders.filter(scoped).flatMap(p =>
     p.lines.map((id,n) => [id,'PO-M' + String(p.id).padStart(4,'0') + ' / ' + (n+1)])))
-  enabled = data.moduleChanges.findLast(scoped)?.enabled ?? Object.keys(modules).filter(k => !['manufacturing','maintenance','people'].includes(k))
+  enabled = data.moduleChanges.findLast(scoped)?.enabled ?? Object.keys(modules).filter(k => !['manufacturing','maintenance','people','contracts'].includes(k))
   const waiting=data.people?.entries.filter(e=>scoped(e) && e.status==='pending').length
   const plans=data.servicePlans.filter(scoped)
   const today=new Date().toISOString().slice(0,10)
   const due=plans.filter(p=>p.due && p.due<=today).length
   const visible=key=>available(key==='bills'?'purchasing':key) || (key==='maintenance' && plans.length) ||
+    (key==='contracts' && (data.serviceContracts?.some(scoped) || data.installedUnits?.some(scoped) || data.warrantyClaims?.some(scoped))) ||
     (key==='people' && data.people?.profiles.some(scoped))
   if (!visible(page)) {
     page = 'inventory'
@@ -156,7 +159,7 @@ function render() {
     ${data.entities.map(c => option(c.id,c.name,c.id === entityId)).join('')}
     ${option('new','+ New company')}${option('switch',mode === 'sample' ? 'Open my books' : 'Try sample data')}
     </select>${icon('down')}</div>
-    <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','manufacturing','maintenance','jobs','contacts'].map(nav).join('')}
+    <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','manufacturing','maintenance','jobs','contracts','contacts'].map(nav).join('')}
     <h2>Finance</h2>${['bills','ledger','reports','statements'].map(nav).join('')}
     ${team?nav('people')+nav('team'):''}</nav>
     <footer>${entityId ? btn('setup',icon('company') + 'Company setup') : ''}
@@ -170,6 +173,7 @@ function render() {
     <h1 tabindex="-1">${pages[page]}</h1>${entityId && page!=='team' ? btn('csv',icon('download') + 'Export CSV') +
       (page === 'inventory' ? btn('import','Import CSV or Excel') : '') +
       (page === 'manufacturing' ? btn('bom','New bill of materials') : '') +
+      (page === 'contracts' && available('contracts') ? btn('sc-unit','Register unit') + btn('sc-contract',icon('plus') + 'New contract','','primary') : '') +
       (action ? btn(action[0],icon('plus') + action[1],'','primary') : '') : ''}</header>
     <div id="body"></div>`
   if (!entityId) {
@@ -205,6 +209,10 @@ function render() {
   else if (page === 'bills') {
     paying = payablesDesk({data,entityId,company,events,orders,bills,directory,accounts:data.accounts.filter(a=>!a.entityId||a.entityId===entityId),btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,money,number,input,select,dollars,sum,match,po,saveCsv:rows=>{csv=rows}})
     paying.render()
+  }
+  else if (page === 'contracts') {
+    contracting = contractsDesk({data,entityId,company,items,directory,accounts:data.accounts.filter(a=>!a.entityId||a.entityId===entityId),enabled:available('contracts'),btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,money,number,input,select,dollars,match,sub,saveCsv:rows=>{csv=rows}})
+    contracting.render()
   }
   else if (page === 'reports') reports()
   else transactions()
@@ -837,9 +845,10 @@ modal.onsubmit = async event => {
   const salesForm=command.type.startsWith('sales-')
   const finForm=command.type.startsWith('fin-')
   const apForm=command.type.startsWith('ap-')
-  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm || finForm || apForm) {
+  const scForm=command.type.startsWith('sc-')
+  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm || finForm || apForm || scForm) {
     try {
-      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : finForm ? financeCommand(form) : apForm ? payablesCommand(form) : buying.command(form))
+      Object.assign(command,sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : finForm ? financeCommand(form) : apForm ? payablesCommand(form) : scForm ? contractsCommand(form) : buying.command(form))
     } catch (error) {
       form.querySelector('[role=alert]').textContent = error.message
       return
@@ -1015,6 +1024,7 @@ document.onclick = event => {
   else if (action === 'mrp-requisition' || Object.hasOwn(productionLabels,action)) (making ?? makeDesk()).open(action,id)
   else if (action.startsWith('job-')) workingJobs.action(action,id)
   else if (action.startsWith('ap-')) paying.action(action,id)
+  else if (action.startsWith('sc-')) contracting.action(action,id)
   else if (action.startsWith('proc-')) buying.action(action,id)
   else if (action === 'backup') saveBackup(control)
   else if (action === 'purchasing') { modal.close(); location.hash = action }
@@ -1056,6 +1066,7 @@ document.oninput = event => {
   else if (page === 'reports') reports()
   else if (page === 'manufacturing') making.rows(Boolean(query.trim()))
   else if (page === 'bills') paying.rows()
+  else if (page === 'contracts') contracting.rows()
   else transactionRows()
   announceResults()
 }

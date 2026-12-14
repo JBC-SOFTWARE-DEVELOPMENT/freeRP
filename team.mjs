@@ -269,6 +269,10 @@ export function submit(db,actor,cmd,sample,headers) {
     if (cmd.type==='apHold') db.prepare('UPDATE apHolds SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='apCredit') db.prepare('UPDATE apCredits SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='apPaymentRun') db.prepare('UPDATE paymentRuns SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='installedUnit') db.prepare('UPDATE installedUnits SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='serviceContract' || cmd.type==='contractStatus') db.prepare('UPDATE serviceContracts SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='contractBill') db.prepare('UPDATE contractBills SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='warrantyClaim' || cmd.type==='warrantyClaimUpdate') db.prepare('UPDATE warrantyClaims SET operator=? WHERE id=?').run(actor.login,result.id)
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId
