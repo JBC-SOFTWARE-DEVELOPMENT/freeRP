@@ -16,6 +16,7 @@ import { receivablesTypes } from './receivables.mjs'
 import { shippingTypes } from './shipping.mjs'
 import { treasuryTypes } from './treasury.mjs'
 import { taxTypes } from './tax.mjs'
+import { assistantTypes } from './assistant.mjs'
 
 const workflows = {
   finance: financeTypes,
@@ -25,6 +26,7 @@ const workflows = {
   shipping: shippingTypes,
   treasury: treasuryTypes,
   tax: taxTypes,
+  assistant: assistantTypes,
   manufacturing: productionTypes,
   maintenance: maintenanceTypes,
   consolidation: groupTypes,

@@ -20,6 +20,7 @@ import { receivablesDesk, receivablesLabels, receivablesCommand } from './receiv
 import { shippingDesk, shippingLabels, shippingCommand } from './shipping.js'
 import { treasuryDesk, treasuryLabels, treasuryCommand } from './treasury.js'
 import { taxDesk, taxLabels, taxCommand } from './tax.js'
+import { assistantDesk, assistantLabels, assistantCommand } from './assistant.js'
 import { procurement, procurementLabels } from './procurement.js'
 import { jobsDesk, jobLabels, jobCommand } from './jobs.js'
 import { warehouseDesk, warehouseLabels, warehouseCommand } from './warehouse.js'
@@ -30,8 +31,8 @@ const $ = selector => document.querySelector(selector)
 const main = $('main'), modal = $('dialog')
 modal.onclose = () => { if (!modal.open) modal.replaceChildren() }
 const pages = { inventory: 'Inventory', purchasing: 'Purchasing', sales: 'Sales', engineering: 'Engineering', planning: 'Planning', shipping: 'Shipping', manufacturing: 'Manufacturing', quality: 'Quality', maintenance: 'Maintenance', jobs: 'Jobs', contracts: 'Contracts', contacts:'Contacts',
-  crm:'CRM', team:'Team', people:'People', statements:'Statements', consolidation:'Consolidation', warehouse:'Warehouse', bills: 'Supplier bills', expenses: 'Expenses', receivables: 'Receivables', treasury: 'Treasury', tax: 'Tax & 1099', ledger: 'Ledger', reports: 'Reports' }
-const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...payablesLabels, ...groupLabels, ...contractLabels, ...engineeringLabels, ...expenseLabels, ...planningLabels, ...qualityLabels, ...receivablesLabels, ...shippingLabels, ...treasuryLabels, ...taxLabels, ...productionLabels, ...procurementLabels, ...jobLabels, ...warehouseLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
+  crm:'CRM', assistant:'AI Assistant', team:'Team', people:'People', statements:'Statements', consolidation:'Consolidation', warehouse:'Warehouse', bills: 'Supplier bills', expenses: 'Expenses', receivables: 'Receivables', treasury: 'Treasury', tax: 'Tax & 1099', ledger: 'Ledger', reports: 'Reports' }
+const labels = { ...financeLabels,assign:'Task',resolve:'Task update',rules:'Approval rules',decision:'Decision',close:'Period close', ...salesLabels, ...payablesLabels, ...groupLabels, ...contractLabels, ...engineeringLabels, ...expenseLabels, ...planningLabels, ...qualityLabels, ...receivablesLabels, ...shippingLabels, ...treasuryLabels, ...taxLabels, ...assistantLabels, ...productionLabels, ...procurementLabels, ...jobLabels, ...warehouseLabels, import:'Catalog import', match:'Supplier invoice', purchase:'Purchase order', quote:'Supplier quote', modules:'Company setup', item: 'Opening stock', order: 'Purchase order', receive: 'Receipt', sale: 'Sale',
   ...serviceLabels,...peopleLabels,...crmLabels,requisition:'Requisition',rfq:'Quote request',offer:'Offer',withdraw:'Withdrawal',
   bin:'Storage bin',transfer:'Transfer',count:'Stock count',
   contact:'Contact', editItem:'Item update', issue: 'Job issue', bill: 'Supplier bill', pay: 'Payment', cancel: 'Cancellation', reverse: 'Reversal', return: 'Return' }
@@ -60,6 +61,7 @@ const paths = {
   receivables: 'M4 4H20V20H4Z M4 9H20 M9 14H15 M12 11V17',
   treasury: 'M3 21H21 M4 17H20 M6 13V17 M12 10V17 M18 7V17 M3 10L12 4L21 10',
   tax: 'M4 3H20V21L16 19L12 21L8 19L4 21Z M9 8L15 14 M9.5 14A.5 .5 0 1 1 8.5 14 M15.5 8A.5 .5 0 1 1 14.5 8',
+  assistant: 'M12 2L14.5 9.5L22 12L14.5 14.5L12 22L9.5 14.5L2 12L9.5 9.5Z',
   ledger: 'M2 4Q8 2 12 6Q16 2 22 4V20Q16 18 12 22Q8 18 2 20Z M12 6V22',
   reports: 'M4 21V14 M11 21V8 M18 21V3', down: 'M6 9 12 15 18 9', right: 'M9 5 16 12 9 19',
   download: 'M12 2V15 M7 10 12 15 17 10 M3 15V21H21V15',
@@ -86,7 +88,7 @@ const option = (value, label, selected) => `<option value="${esc(value)}" ${sele
 let mode = localStorage.getItem('mode') === 'books' ? 'books' : 'sample'
 let entityId = Number(localStorage.getItem('company-' + mode))
 let page = 'inventory', filter = 'All items', query = '', group = 'account', all = false
-let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, paying, consolidating, contracting, plm, expDesk, pln, qc, collecting, dispatching, treas, taxView, making, workingJobs, storing, lineNumbers, directory, requests
+let actor, team, data, version, items, orders, bills, events, csv, timer, books, buying, selling, paying, consolidating, contracting, plm, expDesk, pln, qc, collecting, dispatching, treas, taxView, aiView, making, workingJobs, storing, lineNumbers, directory, requests
 const pagesOf=lists(table)
 const itemIndex=new Map()
 const item = id => itemIndex.get(id)
@@ -94,7 +96,7 @@ const order = id => orders.find(o => o.id === id)
 const company = id => data.entities.find(c => c.id === id)?.name
 const endpoint = () => '/api/v1/' + mode
 const headers = { 'X-freeRP': '1' }
-const modules = { crm:'CRM and customer support', people:'People, attendance and leave', purchasing:'Purchasing and supplier bills', sales:'Sales', engineering:'Engineering change orders, revisions and documents', expenses:'Travel & expense reports and card clearing', planning:'Demand planning, forecasting and MPS', shipping:'Transportation, handling units and landed cost', treasury:'Treasury, liquidity forecast and debt', tax:'Tax codes, exemptions, returns and 1099-NEC', manufacturing:'Manufacturing and work orders', consolidation:'Multi-currency & group consolidation', quality:'Quality inspections and CAPA', maintenance:'Equipment maintenance', jobs:'Jobs', contracts:'Service contracts & warranties', warehouse:'Warehouse transfers and counts', finance:'Bookkeeping and period close' }
+const modules = { crm:'CRM and customer support', people:'People, attendance and leave', purchasing:'Purchasing and supplier bills', sales:'Sales', engineering:'Engineering change orders, revisions and documents', expenses:'Travel & expense reports and card clearing', planning:'Demand planning, forecasting and MPS', shipping:'Transportation, handling units and landed cost', treasury:'Treasury, liquidity forecast and debt', tax:'Tax codes, exemptions, returns and 1099-NEC', assistant:'Bring-Your-Own-AI productivity assistant', manufacturing:'Manufacturing and work orders', consolidation:'Multi-currency & group consolidation', quality:'Quality inspections and CAPA', maintenance:'Equipment maintenance', jobs:'Jobs', contracts:'Service contracts & warranties', warehouse:'Warehouse transfers and counts', finance:'Bookkeeping and period close' }
 let showService, attendance, crm
 let enabled
 const available = key => !Object.hasOwn(modules,key) || enabled.includes(key)
@@ -172,6 +174,7 @@ function render() {
     (key==='shipping' && ((data.shipments ?? []).some(scoped) || (data.landedCosts ?? []).some(scoped))) ||
     (key==='treasury' && ((data.debtFacilities ?? []).some(scoped) || (data.bankTransfers ?? []).some(scoped) || (data.cashForecastItems ?? []).some(scoped))) ||
     (key==='tax' && ((data.taxCodes ?? []).some(scoped) || (data.taxReturns ?? []).some(scoped) || (data.vendorTaxProfiles ?? []).some(scoped))) ||
+    (key==='assistant' && ((data.aiProfiles ?? []).some(scoped) || (data.aiRuns ?? []).some(scoped))) ||
     (key==='crm' && data.crmHistory.some(scoped)) || (key==='people' && data.people?.profiles.some(scoped))
   if (!visible(page)) {
     page = 'inventory'
@@ -190,7 +193,7 @@ function render() {
     ${data.entities.map(c => option(c.id,c.name,c.id === entityId)).join('')}
     ${option('new','+ New company')}${option('switch',mode === 'sample' ? 'Open my books' : 'Try sample data')}
     </select>${icon('down')}</div>
-    <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','crm','engineering','planning','shipping','manufacturing','quality','maintenance','jobs','contracts','contacts'].map(nav).join('')}
+    <nav><h2>Workspace</h2>${['inventory','warehouse','purchasing','sales','crm','engineering','planning','shipping','manufacturing','quality','maintenance','jobs','contracts','contacts','assistant'].map(nav).join('')}
     <h2>Finance</h2>${['bills','expenses','receivables','treasury','tax','ledger','reports','statements','consolidation'].map(nav).join('')}
     ${team?nav('people')+nav('team'):''}</nav>
     <footer>${entityId ? btn('setup',icon('company') + 'Company setup') : ''}
@@ -288,6 +291,10 @@ function render() {
   else if (page === 'tax') {
     taxView = taxDesk({data,entityId,company,events,directory,accounts:data.accounts.filter(a=>!a.entityId||a.entityId===entityId),btn,badge,stats,table,list:pagesOf.render,search,esc,option,dialog,money,number,input,select,sum,match,sub,saveCsv:rows=>{csv=rows},enabled:available('tax')})
     taxView.render()
+  }
+  else if (page === 'assistant') {
+    aiView = assistantDesk({data,entityId,company,enabled:available('assistant'),mode,headers,load,btn,badge,stats,table,search,esc,option,dialog,number,input,select,match})
+    aiView.render()
   }
   else if (page === 'reports') reports()
   else transactions()
@@ -934,9 +941,10 @@ modal.onsubmit = async event => {
   const trForm=command.type.startsWith('tr-')
   const payrollForm=['estimateWages','saveComp','recordRegister','voidRegister'].includes(command.type)
   const taxForm=command.type.startsWith('tax-')
-  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm || finForm || apForm || gcForm || scForm || crmForm || ecmForm || expForm || plnForm || qmForm || arForm || tmForm || trForm || payrollForm || taxForm) {
+  const aiForm=['aiProfileSave','aiProfileDelete','ai-key-save'].includes(command.type)
+  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm || finForm || apForm || gcForm || scForm || crmForm || ecmForm || expForm || plnForm || qmForm || arForm || tmForm || trForm || payrollForm || taxForm || aiForm) {
     try {
-      Object.assign(command,payrollForm?peopleCommand(form):crmForm?crmCommand(form):sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : finForm ? financeCommand(form) : apForm ? payablesCommand(form) : gcForm ? groupCommand(form) : scForm ? contractsCommand(form) : ecmForm ? engineeringCommand(form) : expForm ? expenseCommand(form) : plnForm ? planningCommand(form) : qmForm ? qualityCommand(form) : arForm ? receivablesCommand(form) : tmForm ? shippingCommand(form) : trForm ? treasuryCommand(form) : taxForm ? taxCommand(form) : buying.command(form))
+      Object.assign(command,payrollForm?peopleCommand(form):crmForm?crmCommand(form):sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : finForm ? financeCommand(form) : apForm ? payablesCommand(form) : gcForm ? groupCommand(form) : scForm ? contractsCommand(form) : ecmForm ? engineeringCommand(form) : expForm ? expenseCommand(form) : plnForm ? planningCommand(form) : qmForm ? qualityCommand(form) : arForm ? receivablesCommand(form) : tmForm ? shippingCommand(form) : trForm ? treasuryCommand(form) : taxForm ? taxCommand(form) : aiForm ? assistantCommand(form) : buying.command(form))
     } catch (error) {
       form.querySelector('[role=alert]').textContent = error.message
       return
@@ -978,6 +986,29 @@ modal.onsubmit = async event => {
         <div class="actions">${btn('close','Done','','primary')}</div>`)
       return
     }
+    if (command.type === 'ai-key-save') {
+      const keyRes = await fetch('/api/v1/ai/key', {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, entityId, profileId: command.profileId, apiKey: command.apiKey })
+      })
+      const keyResult = await keyRes.json()
+      if (!keyRes.ok) {
+        form.querySelector('[role=alert]').textContent = keyResult
+        return
+      }
+      modal.close()
+      await load()
+      clearTimeout(timer)
+      $('#notice').textContent = keyResult.hasKey ? 'API key saved locally' : 'API key cleared'
+      timer = setTimeout(() => $('#notice').textContent = '', 3000)
+      return
+    }
+    let pendingAiKey = ''
+    if (command.type === 'aiProfileSave') {
+      pendingAiKey = String(command.apiKey ?? '').trim()
+      delete command.apiKey
+    }
     const body=JSON.stringify(command)
     if (form.previousBody!==body) {
       form.previousBody=body
@@ -990,6 +1021,17 @@ modal.onsubmit = async event => {
     if (!res.ok) {
       form.querySelector('[role=alert]').textContent = result
       return
+    }
+    if (pendingAiKey) {
+      const keyRes = await fetch('/api/v1/ai/key', {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, entityId, profileId: result.id, apiKey: pendingAiKey })
+      })
+      if (!keyRes.ok) {
+        form.querySelector('[role=alert]').textContent = await keyRes.json()
+        return
+      }
     }
     modal.close()
     if (command.type==='scheduleShift') attendance?.week(command.firstDay)
@@ -1128,6 +1170,7 @@ document.onclick = event => {
   else if (action.startsWith('tm-')) dispatching.action(action,id)
   else if (action.startsWith('tr-')) treas.action(action,id)
   else if (action.startsWith('tax-')) taxView.action(action,id)
+  else if (action.startsWith('ai-')) aiView.action(action,id,control.dataset.id)
   else if (action.startsWith('proc-')) buying.action(action,id)
   else if (action === 'backup') saveBackup(control)
   else if (action === 'purchasing') { modal.close(); location.hash = action }
@@ -1179,6 +1222,7 @@ document.oninput = event => {
   else if (page === 'shipping') dispatching.rows()
   else if (page === 'treasury') treas.rows()
   else if (page === 'tax') taxView.rows()
+  else if (page === 'assistant') aiView.rows()
   else transactionRows()
   announceResults()
 }
