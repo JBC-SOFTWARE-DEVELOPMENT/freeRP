@@ -155,6 +155,8 @@ test('upgrade populated 0.1 tables, retain journal and lots, then reopen without
     DROP VIEW billBalances; ALTER TABLE bills DROP COLUMN due;
     DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds;
     DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers;
+    DROP TABLE icEliminationLines; DROP TABLE icEliminations; DROP TABLE consolMaps; DROP TABLE consolMembers; DROP TABLE consolGroups;
+    DROP TABLE fxRates; DROP TABLE entityCurrencies;
     DROP VIEW lots; DROP VIEW history; DROP VIEW orderStatus;
     DROP TABLE rmaLines; DROP TABLE rmas; DROP TABLE priceLists; DROP TABLE salesHolds; DROP TABLE customerCredit;
     DROP VIEW salesLines; DROP VIEW reservations; DROP VIEW salesFlow; DROP TABLE salesDetails;

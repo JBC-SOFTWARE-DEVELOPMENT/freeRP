@@ -528,7 +528,9 @@ test('upgrade a pre-maintenance register, restore a service payment and reject d
   const entityId=post(db,{type:'entity',name:'Practice'})
   const send=(type,fields)=>post(db,{type,entityId,postingDate:'2024-01-05',reason:'Inspection',...fields})
   const assetId=send('assetCreate',{name:'Van',code:'FA-V',cost:150000,lifeMonths:48})
-  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
+  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP TABLE icEliminationLines; DROP TABLE icEliminations; DROP TABLE consolMaps; DROP TABLE consolMembers; DROP TABLE consolGroups;
+    DROP TABLE fxRates; DROP TABLE entityCurrencies;
+    DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
     DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds; DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers; DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans; PRAGMA user_version=18`)
   await verify(await startupBackup(dir))
   init(db)
@@ -652,4 +654,56 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   const pre20Snap = await startupBackup(copy4)
   assert.ok(pre20Snap)
   await verify(pre20Snap)
+})
+
+test('group consolidation FX rates, groups, mappings, eliminations and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'ParentCo' })
+  const subId = post(db, { type: 'entity', name: 'SubCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('modules', { enabled: ['finance', 'consolidation'] })
+  send('entityCurrency', { targetEntityId: entityId, currency: 'USD' })
+  send('entityCurrency', { targetEntityId: subId, currency: 'EUR' })
+  send('fxRate', { fromCurrency: 'EUR', toCurrency: 'USD', effectiveDate: '2026-01-31', closingRate: 1100000 })
+  const groupId = send('consolGroup', {
+    name: 'Global', reportingCurrency: 'USD',
+    members: [{ memberEntityId: entityId, ownershipPct: 100, method: 'full' }, { memberEntityId: subId, ownershipPct: 80, method: 'full' }]
+  })
+  send('consolMap', { groupId, memberEntityId: subId, sourceAccount: 'Local Sales', groupAccount: 'Sales' })
+  const elimId = send('icElimination', {
+    groupId, period: '2026-01', category: 'ic_sales_cogs', description: 'IC elim',
+    lines: [{ account: 'Sales', kind: 'income', debit: 1000, credit: 0 }, { account: 'Cost of goods sold', kind: 'expense', debit: 0, credit: 1000 }]
+  })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'gccopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: unbalanced elimination
+  r1.prepare('UPDATE icEliminationLines SET debit=2000 WHERE eliminationId=? AND debit>0').run(elimId)
+  await assert.rejects(backup(copy1), /does not balance/)
+
+  // Tamper 2: invalid currency length
+  const copy2 = await restore(snap, join(dir, 'gccopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare('UPDATE consolGroups SET notes=? WHERE id=?').run('Tamper', groupId)
+  r2.prepare('DELETE FROM consolMembers WHERE groupId=? AND memberEntityId=?').run(groupId, subId)
+  await assert.rejects(backup(copy2), /non-member/)
+
+  // Tamper 3: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy3 = await restore(snap, join(dir, 'gccopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE icEliminationLines; DROP TABLE icEliminations; DROP TABLE consolMaps; DROP TABLE consolMembers; DROP TABLE consolGroups;
+      DROP TABLE fxRates; DROP TABLE entityCurrencies;
+      PRAGMA user_version = 21;
+    `)
+  }
+  const pre22Snap = await startupBackup(copy3)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
 })

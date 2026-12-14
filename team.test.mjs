@@ -654,3 +654,35 @@ test('accounts payable vouchers, holds, credits and payment runs enforce owner a
   assert.equal(d.apCredits[0].operator,'admin')
   assert.equal(d.paymentRuns[0].operator,'admin')
 })
+
+test('group consolidation enforces owner-only access and stamps operator across FX, groups, mappings and eliminations',{timeout:30000},async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const bookkeeper=await staff('bk3','bookkeeper','A')
+  const {id:subId}=await admin.send({type:'entity',name:'Euro Unit'})
+  await admin.send({type:'modules',entityId,enabled:['finance','consolidation']})
+
+  await bookkeeper.send({type:'entityCurrency',entityId,currency:'USD'},403)
+  await admin.send({type:'entityCurrency',entityId,targetEntityId:entityId,currency:'USD'})
+  await admin.send({type:'entityCurrency',entityId,targetEntityId:subId,currency:'EUR'})
+
+  await bookkeeper.send({type:'fxRate',entityId,fromCurrency:'EUR',toCurrency:'USD',effectiveDate:'2026-01-31',closingRate:1100000},403)
+  await admin.send({type:'fxRate',entityId,fromCurrency:'EUR',toCurrency:'USD',effectiveDate:'2026-01-31',closingRate:1100000})
+
+  const members=[{memberEntityId:entityId,ownershipPct:100,method:'full'},{memberEntityId:subId,ownershipPct:80,method:'full'}]
+  await bookkeeper.send({type:'consolGroup',entityId,name:'Blocked',reportingCurrency:'USD',members},403)
+  const {id:groupId}=await admin.send({type:'consolGroup',entityId,name:'Euro Group',reportingCurrency:'USD',members})
+
+  await bookkeeper.send({type:'consolMap',entityId,groupId,memberEntityId:subId,sourceAccount:'Sales',groupAccount:'Group Sales'},403)
+  await admin.send({type:'consolMap',entityId,groupId,memberEntityId:subId,sourceAccount:'Sales',groupAccount:'Group Sales'})
+
+  const lines=[{account:'Sales',kind:'income',debit:100,credit:0},{account:'Cost of goods sold',kind:'expense',debit:0,credit:100}]
+  await bookkeeper.send({type:'icElimination',entityId,groupId,period:'2026-01',category:'ic_sales_cogs',description:'No',lines},403)
+  await admin.send({type:'icElimination',entityId,groupId,period:'2026-01',category:'ic_sales_cogs',description:'Elim',lines})
+
+  const d=await admin.read()
+  assert.equal(d.entityCurrencies[0].operator,'admin')
+  assert.equal(d.fxRates[0].operator,'admin')
+  assert.equal(d.consolGroups[0].operator,'admin')
+  assert.equal(d.consolMaps[0].operator,'admin')
+  assert.equal(d.icEliminations[0].operator,'admin')
+})

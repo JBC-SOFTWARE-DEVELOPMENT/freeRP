@@ -269,6 +269,11 @@ export function submit(db,actor,cmd,sample,headers) {
     if (cmd.type==='apHold') db.prepare('UPDATE apHolds SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='apCredit') db.prepare('UPDATE apCredits SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='apPaymentRun') db.prepare('UPDATE paymentRuns SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='entityCurrency') db.prepare('UPDATE entityCurrencies SET operator=? WHERE entityId=?').run(actor.login,result.id)
+    if (cmd.type==='fxRate') db.prepare('UPDATE fxRates SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='consolGroup') db.prepare('UPDATE consolGroups SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='consolMap' && !cmd.delete) db.prepare('UPDATE consolMaps SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='icElimination' || cmd.type==='icEliminationVoid') db.prepare('UPDATE icEliminations SET operator=? WHERE id=?').run(actor.login,result.id)
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId
