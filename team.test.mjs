@@ -654,3 +654,43 @@ test('accounts payable vouchers, holds, credits and payment runs enforce owner a
   assert.equal(d.apCredits[0].operator,'admin')
   assert.equal(d.paymentRuns[0].operator,'admin')
 })
+
+test('transportation shipments, handling units, landed costs and clearing settlements stamp operator and restrict non-owners', { timeout: 30000 }, async t => {
+  const { admin, entityId, staff } = await server(t)
+  const seller = await staff('sel1', 'seller', '')
+  await admin.send({ type: 'opening', entityId, postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 200000 }, { account: 'Opening equity', credit: 200000 }] })
+
+  const { id: itemId } = await admin.send({ type: 'item', entityId, sku: 'TM-AUTH', name: 'Module', supplier: 'Sup', qty: 0, min: 1, target: 10, pack: 1, cost: 1000, price: 2000, costing: 'average', postingDate: '2026-01-05' })
+  const { id: orderId } = await admin.send({ type: 'order', entityId, itemId, qty: 10, postingDate: '2026-01-10' })
+  const { id: recId } = await admin.send({ type: 'receive', entityId, orderId, qty: 10, postingDate: '2026-02-01' })
+  const { id: estId } = await admin.send({ type: 'estimate', entityId, party: 'Client', itemId, qty: 4, price: 2000, postingDate: '2026-02-01' })
+  const { bins } = await admin.read()
+  const binId = bins.find(b => b.entityId === entityId).id
+  const { id: resId } = await admin.send({ type: 'reserve', entityId, eventId: estId, postingDate: '2026-02-01', lines: [{ eventId: estId, qty: 4, binId }] })
+  const { id: shipEv } = await admin.send({ type: 'ship', entityId, eventId: resId, postingDate: '2026-02-02', lines: [{ eventId: resId, qty: 4 }] })
+
+  for (const denied of [
+    { type: 'shipmentCreate', entityId, shipEventIds: [shipEv] },
+    { type: 'landedCost', entityId, carrier: 'Broker', ref: 'LC-DENY', costType: 'duty', basis: 'equal', totalAmount: 500, lines: [{ receiptEventId: recId }] }
+  ]) await seller.send(denied, 403)
+
+  const { id: shpId } = await admin.send({ type: 'shipmentCreate', entityId, carrier: 'Speedy', plannedShipDate: '2026-02-02', shipEventIds: [shipEv] })
+  await seller.send({ type: 'shipmentDispatch', entityId, shipmentId: shpId, carrier: 'No' }, 403)
+
+  const beforeState = await admin.read()
+  const slId = beforeState.shipmentLines.find(l => l.shipmentId === shpId).id
+  await admin.send({ type: 'shipmentPack', entityId, shipmentId: shpId, packages: [{ huCode: 'HU-AUTH', packagingType: 'carton', tareWeight: 2, grossWeight: 20, items: [{ shipmentLineId: slId, qty: 4 }] }] })
+  await admin.send({ type: 'shipmentDispatch', entityId, shipmentId: shpId, carrier: 'Speedy', tracking: 'TRK-1', dispatchedDate: '2026-02-02' })
+  await admin.send({ type: 'shipmentDeliver', entityId, shipmentId: shpId, deliveredDate: '2026-02-03', podSigner: 'Receiver' })
+
+  const { id: lcId } = await admin.send({ type: 'landedCost', entityId, carrier: 'Broker', ref: 'LC-OK', costType: 'duty', basis: 'equal', totalAmount: 800, postingDate: '2026-02-03', lines: [{ receiptEventId: recId }] })
+  await seller.send({ type: 'freightSettle', entityId, landedCostId: lcId, mode: 'bank', bankAccount: 'Cash', amount: 800 }, 403)
+  await admin.send({ type: 'freightSettle', entityId, landedCostId: lcId, mode: 'ap', supplier: 'Broker', ref: 'BRK-99', amount: 800, postingDate: '2026-02-04' })
+
+  const d = await admin.read()
+  assert.equal(d.shipments[0].operator, 'admin')
+  assert.equal(d.handlingUnits[0].operator, 'admin')
+  assert.equal(d.landedCosts[0].operator, 'admin')
+  assert.equal(d.freightSettlements[0].operator, 'admin')
+  assert.equal(d.apVouchers[0].operator, 'admin')
+})

@@ -366,6 +366,10 @@ export function sales(db,cmd,journal) {
   }
   const first=sources[0]
   if (type==='ship') check(!isSalesOrderOnHold(db,first.documentId),'This sales order is on hold. Release the hold before shipping.')
+  if (type==='unship' && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shipmentLines'").get()) {
+    for (const r of sources) check(!db.prepare("SELECT 1 FROM shipmentLines l JOIN shipments s ON s.id=l.shipmentId WHERE l.shipEventId=? AND s.status<>'cancelled'").get(r.id),
+      'Cancel the transport shipment before unshipping this dispatch.')
+  }
   for (const r of sources) {
     check(parents[type].includes(r.type),'Choose a matching sales record in this company.')
     check(['party','terms','department','project'].every(k=>r[k]===first[k]),

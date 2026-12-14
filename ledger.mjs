@@ -18,8 +18,9 @@ import { initMaintenance, maintenanceTypes, maintenance, maintenanceState, verif
 
 import { initPayables, payablesTypes, payables, payablesState, isApOnHold } from './payables.mjs'
 import { initPeople } from './people.mjs'
+import { initShipping, shippingTypes, tmSchemaVersion, shipping, shippingState } from './shipping.mjs'
 
-export const schemaVersion = 21
+export const schemaVersion = tmSchemaVersion
 
 const firstSchema = `
     CREATE TABLE IF NOT EXISTS entities (
@@ -142,6 +143,7 @@ export function init(db) {
     if (version<19) initMaintenance(db)
     if (version<20) initPayables(db)
     if (version<21) initPeople(db)
+    if (version<tmSchemaVersion) initShipping(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {
@@ -196,6 +198,7 @@ export function state(db) {
     ...warehouseState(db),
     ...salesState(db),
     ...payablesState(db),
+    ...shippingState(db),
     sales,
     contacts: db.prepare('SELECT * FROM contacts ORDER BY id').all(),
     changes: db.prepare('SELECT * FROM changes ORDER BY id').all().map(r => ({...r,previous:JSON.parse(r.previous)})),
@@ -225,6 +228,10 @@ export function post(db, command) {
         : command.type === 'recurringSave' ? 'That recurring template name already exists in this company.'
         : command.type === 'apVoucher' ? 'That supplier invoice reference already exists.'
         : command.type === 'apCredit' ? 'That credit memo reference already exists for this supplier.'
+        : command.type === 'shipmentCreate' ? 'That shipment number already exists in this company.'
+        : command.type === 'shipmentPack' ? 'Each handling unit code on a shipment must be unique.'
+        : command.type === 'landedCost' ? (error.message.includes('voucherNo') ? 'That landed cost voucher number already exists.' : 'That freight or customs reference already exists for this carrier.')
+        : command.type === 'freightSettle' ? 'That invoice reference already exists for this supplier.'
         : error.message.includes('items.barcode') ? 'That barcode already exists.' : 'This SKU already exists in that company.')
     throw error
   }
@@ -319,6 +326,7 @@ function record(db, cmd, quote, sameInvoice = false) {
   if (type==='close') verifyMaintenance(db)
   if (financeTypes.includes(type)) return finance(db,cmd,journal)
   if (payablesTypes.includes(type)) return payables(db,cmd,journal)
+  if (shippingTypes.includes(type)) return shipping(db,cmd,journal)
   if (productionTypes.includes(type) || type==='cancelWork') return production(db,cmd,journal)
   if (jobTypes.includes(type)) return jobs(db,cmd,journal)
   if (salesTypes.includes(type)) return sales(db,cmd,journal)

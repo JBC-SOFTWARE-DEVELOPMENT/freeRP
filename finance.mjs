@@ -7,7 +7,7 @@ export const financeTypes = ['account','journal','classifyCash','opening','budge
 const defaults = {
   bank:['Cash'],
   asset:['Accounts receivable','Inventory','Shipped not invoiced'],
-  liability:['Accounts payable','Received not billed','Sales tax payable'],
+  liability:['Accounts payable','Received not billed','Sales tax payable','Freight & duty clearing'],
   equity:['Opening equity'],
   income:['Sales'],
   expense:['Cost of goods sold','Job costs','Purchase price variance','Stock adjustments']
@@ -18,7 +18,7 @@ const assetRoles = {
   expense: { label: 'Depreciation expense', kind: 'expense' },
   disposal: { label: 'Gain or loss on asset disposal', kind: 'expense' }
 }
-const protectedAccounts = new Set(['Accounts payable','Accounts receivable','Inventory','Shipped not invoiced','Received not billed'])
+const protectedAccounts = new Set(['Accounts payable','Accounts receivable','Inventory','Shipped not invoiced','Received not billed','Freight & duty clearing'])
 
 export function initFinanceV2(db) {
   db.exec(`

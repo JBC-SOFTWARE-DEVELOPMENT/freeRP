@@ -528,7 +528,8 @@ test('upgrade a pre-maintenance register, restore a service payment and reject d
   const entityId=post(db,{type:'entity',name:'Practice'})
   const send=(type,fields)=>post(db,{type,entityId,postingDate:'2024-01-05',reason:'Inspection',...fields})
   const assetId=send('assetCreate',{name:'Van',code:'FA-V',cost:150000,lifeMonths:48})
-  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
+  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP TABLE freightSettlements; DROP TABLE landedCostLines; DROP TABLE landedCosts; DROP TABLE handlingUnitItems; DROP TABLE handlingUnits; DROP TABLE shipmentLines; DROP TABLE shipments;
+    DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
     DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds; DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers; DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans; PRAGMA user_version=18`)
   await verify(await startupBackup(dir))
   init(db)
@@ -578,6 +579,8 @@ test('fixed assets, depreciation, recurring journals and pre-18 startupBackup ve
   for (const file of ['books.sqlite', 'sample.sqlite']) {
     const d = open(file, copy3)
     d.exec(`
+      DROP TABLE freightSettlements; DROP TABLE landedCostLines; DROP TABLE landedCosts; DROP TABLE handlingUnitItems; DROP TABLE handlingUnits; DROP TABLE shipmentLines; DROP TABLE shipments;
+      DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
       DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans;
       DROP TABLE recurringRuns; DROP TABLE recurringTemplates; DROP TABLE assetDepreciations; DROP TABLE fixedAssets;
       DROP INDEX assetRole; ALTER TABLE accounts DROP COLUMN assetRole;
@@ -639,6 +642,7 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   for (const file of ['books.sqlite', 'sample.sqlite']) {
     const d = open(file, copy4)
     d.exec(`
+      DROP TABLE freightSettlements; DROP TABLE landedCostLines; DROP TABLE landedCosts; DROP TABLE handlingUnitItems; DROP TABLE handlingUnits; DROP TABLE shipmentLines; DROP TABLE shipments;
       DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
       DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds;
       DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers;
@@ -652,4 +656,61 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   const pre20Snap = await startupBackup(copy4)
   assert.ok(pre20Snap)
   await verify(pre20Snap)
+})
+
+test('transportation shipments, handling units, landed costs and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'TmRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('opening', { postingDate: '2026-01-01', reason: 'Seed', lines: [{ account: 'Cash', debit: 200000 }, { account: 'Opening equity', credit: 200000 }] })
+  const itemId = send('item', { sku: 'TM-1', name: 'Pump', supplier: 'Sup', qty: 0, min: 1, target: 10, pack: 1, cost: 1000, price: 2000, costing: 'average', postingDate: '2026-01-05' })
+  const ord = send('order', { itemId, qty: 10, postingDate: '2026-01-10' })
+  const rec = send('receive', { orderId: ord, qty: 10, postingDate: '2026-02-01' })
+  const binId = db.prepare('SELECT id FROM bins WHERE entityId=? LIMIT 1').get(entityId).id
+  const est = send('estimate', { party: 'Metro', itemId, qty: 4, price: 2000, postingDate: '2026-02-01' })
+  const res = send('reserve', { eventId: est, postingDate: '2026-02-01', lines: [{ eventId: est, qty: 4, binId }] })
+  const shpEv = send('ship', { eventId: res, postingDate: '2026-02-02', lines: [{ eventId: res, qty: 4 }] })
+  const shpId = send('shipmentCreate', { carrier: 'FastCo', plannedShipDate: '2026-02-02', shipEventIds: [shpEv] })
+  const slId = db.prepare('SELECT id FROM shipmentLines WHERE shipmentId=?').get(shpId).id
+  send('shipmentPack', { shipmentId: shpId, packages: [{ huCode: 'HU-1', packagingType: 'pallet', tareWeight: 10, grossWeight: 60, items: [{ shipmentLineId: slId, qty: 4 }] }] })
+  send('shipmentDispatch', { shipmentId: shpId, carrier: 'FastCo', tracking: 'T1', dispatchedDate: '2026-02-02' })
+  send('shipmentDeliver', { shipmentId: shpId, deliveredDate: '2026-02-03', podSigner: 'A. Buyer' })
+  const lcId = send('landedCost', { carrier: 'PortCo', ref: 'LC-9', costType: 'freight', basis: 'equal', totalAmount: 1000, postingDate: '2026-02-03', lines: [{ receiptEventId: rec }] })
+  send('freightSettle', { landedCostId: lcId, mode: 'bank', bankAccount: 'Cash', amount: 1000, postingDate: '2026-02-04' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'tmcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: corrupt shipment packageCount
+  r1.prepare('UPDATE shipments SET packageCount=9 WHERE id=?').run(shpId)
+  await assert.rejects(backup(copy1), /package count or gross weight/)
+
+  // Tamper 2: corrupt landed cost settled balance
+  const copy2 = await restore(snap, join(dir, 'tmcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare('UPDATE landedCosts SET settled=0 WHERE id=?').run(lcId)
+  await assert.rejects(backup(copy2), /clearing settlement balance|Freight & duty clearing/)
+
+  // Tamper 3: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy3 = await restore(snap, join(dir, 'tmcopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE freightSettlements; DROP TABLE landedCostLines; DROP TABLE landedCosts;
+      DROP TABLE handlingUnitItems; DROP TABLE handlingUnits; DROP TABLE shipmentLines; DROP TABLE shipments;
+      PRAGMA user_version = 21;
+    `)
+    if (file === 'books.sqlite') {
+      d.prepare("DELETE FROM moves WHERE eventId IN (SELECT id FROM events WHERE type='landedCost')").run()
+      d.prepare("DELETE FROM lines WHERE eventId IN (SELECT id FROM events WHERE type IN ('landedCost','freightSettle'))").run()
+      d.prepare("DELETE FROM events WHERE type IN ('landedCost','freightSettle')").run()
+    }
+  }
+  const pre22Snap = await startupBackup(copy3)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
 })
