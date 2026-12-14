@@ -1,6 +1,6 @@
 import { teamDesk } from './team.js'
 import { crmDesk, crmCommand, crmLabels } from './crm.js'
-import { peopleDesk, peopleLabels } from './people.js'
+import { peopleDesk, peopleLabels, peopleCommand } from './people.js'
 import { maintenanceDesk, serviceLabels } from './maintenance.js'
 import { lists } from './lists.js'
 import { sourcing } from './sourcing.js'
@@ -214,7 +214,7 @@ function render() {
   }
   if (page === 'inventory') inventory()
   else if (page==='people') {
-    attendance=peopleDesk({data,actor,entityId,enabled:available('people'),btn,esc,input,number,select,option,stats,list:pagesOf.render,table,dialog,saveCsv:rows=>{csv=rows}})
+    attendance=peopleDesk({data,actor,entityId,enabled:available('people'),company,btn,esc,input,number,select,option,stats,list:pagesOf.render,table,dialog,saveCsv:rows=>{csv=rows}})
     $('#body').innerHTML=attendance.render()
   }
   else if (page==='crm') {
@@ -925,9 +925,10 @@ modal.onsubmit = async event => {
   const arForm=command.type.startsWith('ar-')
   const tmForm=command.type.startsWith('tm-')
   const trForm=command.type.startsWith('tr-')
-  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm || finForm || apForm || gcForm || scForm || crmForm || ecmForm || expForm || plnForm || qmForm || arForm || tmForm || trForm) {
+  const payrollForm=['estimateWages','saveComp','recordRegister','voidRegister'].includes(command.type)
+  if (sourcingForm || command.type === 'import' || command.type.startsWith('proc-') || prodForm || jobForm || whForm || salesForm || finForm || apForm || gcForm || scForm || crmForm || ecmForm || expForm || plnForm || qmForm || arForm || tmForm || trForm || payrollForm) {
     try {
-      Object.assign(command,crmForm?crmCommand(form):sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : finForm ? financeCommand(form) : apForm ? payablesCommand(form) : gcForm ? groupCommand(form) : scForm ? contractsCommand(form) : ecmForm ? engineeringCommand(form) : expForm ? expenseCommand(form) : plnForm ? planningCommand(form) : qmForm ? qualityCommand(form) : arForm ? receivablesCommand(form) : tmForm ? shippingCommand(form) : trForm ? treasuryCommand(form) : buying.command(form))
+      Object.assign(command,payrollForm?peopleCommand(form):crmForm?crmCommand(form):sourcingForm?requests.command(form):command.type === 'import' ? catalogCommand(form) : prodForm ? productionCommand(form) : jobForm ? jobCommand(form) : whForm ? warehouseCommand(form) : salesForm ? salesCommand(form) : finForm ? financeCommand(form) : apForm ? payablesCommand(form) : gcForm ? groupCommand(form) : scForm ? contractsCommand(form) : ecmForm ? engineeringCommand(form) : expForm ? expenseCommand(form) : plnForm ? planningCommand(form) : qmForm ? qualityCommand(form) : arForm ? receivablesCommand(form) : tmForm ? shippingCommand(form) : trForm ? treasuryCommand(form) : buying.command(form))
     } catch (error) {
       form.querySelector('[role=alert]').textContent = error.message
       return
@@ -946,10 +947,6 @@ modal.onsubmit = async event => {
   if (fields.has('postingDate')) command.postingDate=fields.get('postingDate')
   if (command.type==='scheduleShift') command.weekdays=fields.getAll('weekdays').map(Number)
   if (command.type==='leaveRequest') command.quarters=Number(command.quarters)
-  if (command.type==='estimateWages') {
-    for (const key of ['rate','ytd','override']) command[key]=command[key]===''?null:Math.round(Number(command[key])*100)
-    command.paid=Number(command.paid)
-  }
   if (command.type==='setAllowance') Object.assign(command,{year:Number(command.year),days:Number(command.days),carryLimit:Number(command.carryLimit)})
   if (command.type==='lockPayroll') command.checked=command.checked==='yes'
   if (['timeEntry','scheduleShift'].includes(command.type) && command.end==='00:00') command.end='24:00'

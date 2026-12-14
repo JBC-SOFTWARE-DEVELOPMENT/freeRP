@@ -17,7 +17,7 @@ import { initJobs, jobs, jobState, jobTypes, jobIssueContext, linkJobMaterial } 
 import { initMaintenance, maintenanceTypes, maintenance, maintenanceState, verifyMaintenance } from './maintenance.mjs'
 
 import { initPayables, payablesTypes, payables, payablesState, isApOnHold } from './payables.mjs'
-import { initPeople, initCalendar, verifyCalendar, initPayroll, verifyPayroll, initEmployment, verifyEmployment } from './people.mjs'
+import { initPeople, initCalendar, verifyCalendar, initPayroll, verifyPayroll, initEmployment, verifyEmployment, initPayrollV2, verifyPayrollV2 } from './people.mjs'
 import { initGroup, verifyGroup, groupTypes, group, groupState } from './group.mjs'
 import { initContracts, verifyContracts, contractTypes, contracts, contractState } from './contracts.mjs'
 import { initEngineering, verifyEngineering, engineeringTypes, engineering, engineeringState } from './engineering.mjs'
@@ -29,7 +29,7 @@ import { initShipping, verifyShipping, shippingTypes, shipping, shippingState } 
 import { initTreasury, verifyTreasury, treasuryTypes, treasury, treasuryState } from './treasury.mjs'
 
 import { initCrm, verifyCrm, crmState } from './crm.mjs'
-export const schemaVersion = 26
+export const schemaVersion = 27
 
 // Each isolated v22 branch shipped exactly one of these layouts.
 const extensions=[
@@ -65,6 +65,9 @@ export function inspectExtensions(db,version) {
   if (tables.has('payrollPeriods')!==(version>=25)) throw Error('Unexpected payroll layout. Restore a verified backup.')
   if (version>=25) verifyPayroll(db)
   if (version>=26) verifyEmployment(db)
+  if (tables.has('payrollRegisters')!==(version>=27) || tables.has('employeeComp')!==(version>=27))
+    throw Error('Unexpected payroll layout. Restore a verified backup.')
+  if (version>=27) verifyPayrollV2(db)
   return present
 }
 
@@ -203,6 +206,7 @@ export function init(db) {
     }
     if (version<25) initPayroll(db)
     if (version<26) initEmployment(db)
+    if (version<27) initPayrollV2(db)
     if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('A database reference is invalid.')
     db.exec('COMMIT')
   } catch (error) {

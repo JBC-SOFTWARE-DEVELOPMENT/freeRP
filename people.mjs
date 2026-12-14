@@ -6,7 +6,7 @@ import { check, integer, text } from './validation.mjs'
 import { day } from './finance.mjs'
 import { isEnabled } from './modules.mjs'
 
-export const peopleTypes=['employee','timeEntry','clockIn','clockOut','leaveRequest','timeDecision','scheduleShift','reviewShift','setAllowance','lockPayroll','reopenPayroll','separate','estimateWages']
+export const peopleTypes=['employee','timeEntry','clockIn','clockOut','leaveRequest','timeDecision','scheduleShift','reviewShift','setAllowance','lockPayroll','reopenPayroll','separate','estimateWages','saveComp','recordRegister','voidRegister']
 
 export function initPeople(db) {
   db.exec(`CREATE TABLE employees(
@@ -87,6 +87,63 @@ export function initEmployment(db) {
     ) STRICT;
     UPDATE revision SET token=hex(randomblob(16));
     PRAGMA user_version=26`)
+}
+
+export function initPayrollV2(db) {
+  db.exec(`CREATE TABLE employeeComp(
+      id INTEGER PRIMARY KEY,profileId INTEGER NOT NULL REFERENCES employees,
+      payBasis TEXT NOT NULL CHECK(payBasis IN ('hourly','salaried')),
+      baseRate INTEGER NOT NULL CHECK(baseRate BETWEEN 1 AND 100000000),
+      activityRates TEXT NOT NULL DEFAULT '{}',
+      filingStatus TEXT NOT NULL CHECK(filingStatus IN ('single','married','hoh')),
+      step2 INTEGER NOT NULL CHECK(step2 IN (0,1)),
+      step3 INTEGER NOT NULL CHECK(step3 BETWEEN 0 AND 100000000),
+      step4a INTEGER NOT NULL CHECK(step4a BETWEEN 0 AND 1000000000),
+      step4b INTEGER NOT NULL CHECK(step4b BETWEEN 0 AND 1000000000),
+      step4c INTEGER NOT NULL CHECK(step4c BETWEEN 0 AND 100000000),
+      state TEXT NOT NULL,reason TEXT NOT NULL,actorId INTEGER NOT NULL REFERENCES users,created TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX compHistory ON employeeComp(profileId,id);
+    CREATE TABLE payrollRegisters(
+      id INTEGER PRIMARY KEY,entityId INTEGER NOT NULL REFERENCES entities,
+      periodId INTEGER NOT NULL REFERENCES payrollPeriods,estimateId INTEGER NOT NULL REFERENCES wageEstimates,
+      userId INTEGER NOT NULL REFERENCES users,taxYear INTEGER NOT NULL CHECK(taxYear BETWEEN 2026 AND 9999),
+      payDate TEXT NOT NULL,gross INTEGER NOT NULL CHECK(gross >= 0),net INTEGER NOT NULL CHECK(net >= 0),
+      reason TEXT NOT NULL,actorId INTEGER NOT NULL REFERENCES users,created TEXT NOT NULL,
+      voidedBy INTEGER REFERENCES users,voidedAt TEXT,voidReason TEXT,
+      CHECK((voidedBy IS NULL)=(voidedAt IS NULL) AND (voidedAt IS NULL)=(voidReason IS NULL))
+    ) STRICT;
+    CREATE INDEX registerLookup ON payrollRegisters(entityId,userId,taxYear,payDate);
+    CREATE UNIQUE INDEX activeRegister ON payrollRegisters(periodId,userId) WHERE voidedAt IS NULL;
+    UPDATE revision SET token=hex(randomblob(16));
+    PRAGMA user_version=27`)
+}
+
+export function verifyPayrollV2(db) {
+  const invalid=()=>{throw Error('Compensation or payroll register history is inconsistent.')}
+  db.prepare('SELECT id FROM employeeComp LIMIT 1').get()
+  db.prepare('SELECT id FROM payrollRegisters LIMIT 1').get()
+  for (const c of db.prepare('SELECT c.*,u.role FROM employeeComp c JOIN users u ON u.id=c.actorId').iterate()) {
+    if (c.role!=='owner' || !c.reason.trim() || !Object.hasOwn(states,c.state) ||
+        (c.payBasis==='hourly' && c.baseRate>1000000)) invalid()
+    let parsed
+    try { parsed=JSON.parse(c.activityRates) } catch { invalid() }
+    if (!parsed || typeof parsed!=='object' || Array.isArray(parsed)) invalid()
+    for (const [k,v] of Object.entries(parsed)) {
+      if (typeof k!=='string' || !k.trim() || !Number.isSafeInteger(v) || v<1 || v>1000000) invalid()
+    }
+  }
+  for (const r of db.prepare(`SELECT r.*,u.role,v.role AS voider,w.periodId AS estPeriod,w.details,p.entityId AS periodEntity
+      FROM payrollRegisters r JOIN users u ON u.id=r.actorId
+      LEFT JOIN users v ON v.id=r.voidedBy
+      JOIN wageEstimates w ON w.id=r.estimateId
+      JOIN payrollPeriods p ON p.id=r.periodId`).iterate()) {
+    const d=JSON.parse(r.details)
+    if (r.role!=='owner' || !r.reason.trim() || r.estPeriod!==r.periodId || r.periodEntity!==r.entityId ||
+        d.userId!==r.userId || d.payDate!==r.payDate || Number(r.payDate.slice(0,4))!==r.taxYear ||
+        d.gross!==r.gross || d.net!==r.net ||
+        (r.voidedAt!==null && (r.voider!=='owner' || !r.voidReason.trim()))) invalid()
+  }
 }
 
 function endOfService(db,userId) {
@@ -232,6 +289,7 @@ export function peopleState(db,actor) {
     WHERE ? OR (e.entityId=? AND e.userId=?) ORDER BY a.id`).all(...scope(actor))
   const periods=actor.role==='owner'?db.prepare('SELECT * FROM payrollPeriods ORDER BY id DESC').all():undefined
   const modern=db.prepare('PRAGMA user_version').get().user_version>=26
+  const v27=db.prepare('PRAGMA user_version').get().user_version>=27
   const separations=modern?db.prepare(`SELECT s.*,e.userId,e.entityId FROM separations s JOIN employees e ON e.id=s.profileId
     WHERE ? OR (e.entityId=? AND e.userId=?) ORDER BY s.id`).all(...scope(actor)):[]
   for (const a of allowances) {
@@ -240,10 +298,13 @@ export function peopleState(db,actor) {
   }
   const wages=modern && periods?db.prepare(`SELECT w.*,p.entityId FROM wageEstimates w JOIN payrollPeriods p ON p.id=w.periodId
     ORDER BY w.id DESC`).all().map(w=>({...w,details:JSON.parse(w.details)})):undefined
+  const comp=v27 && periods?db.prepare(`SELECT c.*,e.userId,e.entityId FROM employeeComp c JOIN employees e ON e.id=c.profileId
+    ORDER BY c.id`).all().map(c=>({...c,step2:Boolean(c.step2),activityRates:JSON.parse(c.activityRates)})):undefined
+  const registers=v27 && periods?db.prepare('SELECT * FROM payrollRegisters ORDER BY id DESC').all():undefined
   const jurisdictions=periods?Object.entries(states).map(([code,s])=>[code,s.name]):undefined
   const coverage=shiftCoverage(db,now)
   for (const s of shifts) Object.assign(s,coverage(s))
-  return {people:{profiles,entries,decisions,shifts,reviews,allowances,periods,separations,wages,jurisdictions,today:now.date,
+  return {people:{profiles,entries,decisions,shifts,reviews,allowances,periods,separations,wages,comp,registers,jurisdictions,today:now.date,
     enabled:actor.role==='owner'?undefined:isEnabled(db,actor.entityId,'people')}}
 }
 
@@ -357,6 +418,58 @@ export function peopleCommand(db,actor,cmd) {
     const details=calculateWages(db,p,cmd)
     return db.prepare('INSERT INTO wageEstimates(periodId,actorId,created,details) VALUES(?,?,?,?)')
       .run(p.id,actor.id,created,JSON.stringify(details)).lastInsertRowid
+  }
+  if (type==='saveComp') {
+    if (!owner) deny()
+    check(enabled,'Turn on People first.')
+    const userId=integer(cmd.userId,'employee')
+    const profile=db.prepare('SELECT * FROM employees WHERE userId=? AND entityId=? ORDER BY id DESC LIMIT 1').get(userId,entityId)
+    check(profile,'Choose an employee in this company.')
+    const payBasis=cmd.payBasis ?? 'hourly'
+    check(['hourly','salaried'].includes(payBasis),'Choose hourly or salaried pay basis.')
+    const baseRate=integer(cmd.baseRate,payBasis==='hourly'?'hourly cents':'annual salary cents',1,payBasis==='hourly'?1000000:100000000)
+    const rawRates=cmd.activityRates ?? {}
+    check(rawRates && typeof rawRates==='object' && !Array.isArray(rawRates),'Enter activity rates as activity-to-cents pairs.')
+    const normRates={}
+    for (const k of Object.keys(rawRates).sort()) {
+      const label=text(k,'activity rate name')
+      normRates[label]=integer(rawRates[k],`hourly rate for ${label}`,1,1000000)
+    }
+    const filingStatus=cmd.filingStatus ?? 'single'
+    check(['single','married','hoh'].includes(filingStatus),'Choose single, married, or hoh filing status.')
+    const step2=Number(Boolean(cmd.step2))
+    const step3=integer(cmd.step3 ?? 0,'Step 3 dependent credit cents',0,100000000)
+    const step4a=integer(cmd.step4a ?? 0,'Step 4(a) other income cents',0,1000000000)
+    const step4b=integer(cmd.step4b ?? 0,'Step 4(b) extra deductions cents',0,1000000000)
+    const step4c=integer(cmd.step4c ?? 0,'Step 4(c) extra withholding cents',0,100000000)
+    check(typeof cmd.state==='string' && Object.hasOwn(states,cmd.state),'Choose a US state.')
+    const reason=text(cmd.reason,'compensation reason')
+    return db.prepare(`INSERT INTO employeeComp(profileId,payBasis,baseRate,activityRates,filingStatus,step2,step3,step4a,step4b,step4c,state,reason,actorId,created)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(profile.id,payBasis,baseRate,JSON.stringify(normRates),filingStatus,step2,step3,step4a,step4b,step4c,cmd.state,reason,actor.id,created).lastInsertRowid
+  }
+  if (type==='recordRegister') {
+    if (!owner) deny()
+    check(enabled,'Turn on People first.')
+    const est=db.prepare(`SELECT w.*,p.entityId,p.reopened FROM wageEstimates w JOIN payrollPeriods p ON p.id=w.periodId
+      WHERE w.id=? AND p.entityId=?`).get(integer(cmd.estimateId,'wage estimate'),entityId)
+    check(est && est.reopened===null,'Choose a wage estimate for a locked period in this company.')
+    const d=JSON.parse(est.details)
+    check(!db.prepare('SELECT 1 FROM payrollRegisters WHERE periodId=? AND userId=? AND voidedAt IS NULL').get(est.periodId,d.userId),
+      'This employee already has an active register entry for this period. Void the earlier entry first.')
+    const reason=text(cmd.reason,'register reason')
+    return db.prepare(`INSERT INTO payrollRegisters(entityId,periodId,estimateId,userId,taxYear,payDate,gross,net,reason,actorId,created,voidedBy,voidedAt,voidReason)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)`)
+      .run(entityId,est.periodId,est.id,d.userId,Number(d.payDate.slice(0,4)),d.payDate,d.gross,d.net,reason,actor.id,created).lastInsertRowid
+  }
+  if (type==='voidRegister') {
+    if (!owner) deny()
+    const reg=db.prepare('SELECT * FROM payrollRegisters WHERE id=? AND entityId=? AND voidedAt IS NULL')
+      .get(integer(cmd.registerId,'register entry'),entityId)
+    check(reg,'Choose an active payroll register entry in this company.')
+    const reason=text(cmd.reason,'void reason')
+    db.prepare('UPDATE payrollRegisters SET voidedBy=?,voidedAt=?,voidReason=? WHERE id=?').run(actor.id,created,reason,reg.id)
+    return reg.id
   }
   if (type==='lockPayroll' || type==='reopenPayroll') return payroll(db,actor,cmd,created,date,enabled)
   if (type==='reviewShift') {

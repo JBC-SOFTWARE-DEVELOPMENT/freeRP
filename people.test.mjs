@@ -1,5 +1,5 @@
 import { states } from './states2026.mjs'
-import { estimateTaxes } from './wages.mjs'
+import { estimateTaxes, estimateFederal2026, calculateWages } from './wages.mjs'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -128,4 +128,58 @@ test('clock uses host time, ends at midnight, preserves breaks and allows correc
   verifyPeople(db)
   db.prepare('UPDATE timeEntries SET startMinute=5 WHERE id=?').run(normal)
   assert.throws(()=>verifyPeople(db),/time or leave/)
+})
+
+test('2026 IRS Pub. 15-T Worksheet 1A W-4 schedules, FLSA multi-rate overtime, and salaried pay',t=>{
+  // Standard deduction adjustments & filing statuses: Single ($8,600), MFJ ($12,900), HOH ($8,600)
+  assert.equal(estimateFederal2026(100000,52,{filingStatus:'single'}),7808)
+  assert.equal(estimateFederal2026(200000,52,{filingStatus:'married'}),15615)
+  assert.equal(estimateFederal2026(150000,52,{filingStatus:'hoh'}),11746)
+  // Step 2(c) checkbox uses higher tables (zero Step 1g deduction)
+  assert.ok(estimateFederal2026(200000,52,{filingStatus:'married',step2:true})>estimateFederal2026(200000,52,{filingStatus:'married'}))
+  assert.ok(estimateFederal2026(150000,52,{filingStatus:'hoh',step2:true})>estimateFederal2026(150000,52,{filingStatus:'hoh'}))
+  // Step 3 credits floor at 0; Step 4(a) other income raises tax; Step 4(b) lowers tax; Step 4(c) adds per period
+  assert.equal(estimateFederal2026(100000,52,{filingStatus:'single',step3:500000}),0)
+  assert.equal(estimateFederal2026(100000,52,{filingStatus:'single',step3:1000000,step4c:2500}),2500)
+  assert.ok(estimateFederal2026(200000,52,{filingStatus:'married',step4a:1000000})>estimateFederal2026(200000,52,{filingStatus:'married'}))
+  assert.ok(estimateFederal2026(200000,52,{filingStatus:'married',step4b:1000000})<estimateFederal2026(200000,52,{filingStatus:'married'}))
+
+  const db=new DatabaseSync(':memory:')
+  t.after(()=>db.close())
+  t.mock.timers.enable({apis:['Date'],now:new Date(2026,0,20,12).getTime()})
+  init(db)
+  const entityId=post(db,{type:'entity',name:'PayrollLab'})
+  post(db,{entityId,type:'modules',enabled:['people']})
+  const mkUser=(login,role='employee')=>{
+    const id=db.prepare("INSERT INTO users(login,role,entityId,department,salt,digest,mustChange,created) VALUES(?,?,?,'','','',0,?)")
+      .run(login,role,role==='owner'?null:entityId,new Date().toISOString()).lastInsertRowid
+    return {id,role,entityId:role==='owner'?null:entityId}
+  }
+  const owner=mkUser('owner','owner'),emp=mkUser('alex')
+  const send=(actor,type,fields={})=>peopleCommand(db,actor,{type,entityId,...fields})
+  send(owner,'employee',{userId:emp.id,name:'Alex Rivera',since:'2026-01-01'})
+  for (const [d,start,end,act] of [
+    ['2026-01-05','08:00','18:00','Shop'],['2026-01-06','08:00','18:00','Shop'],['2026-01-07','08:00','18:00','Shop'],
+    ['2026-01-08','08:00','18:00','Field'],['2026-01-09','08:00','18:00','Field']
+  ]) {
+    const eid=send(emp,'timeEntry',{firstDay:d,start,end,activity:act})
+    send(owner,'timeDecision',{entryId:eid,outcome:'approved',reason:'OK'})
+  }
+  const pid=send(owner,'lockPayroll',{firstDay:'2026-01-05',lastDay:'2026-01-11',reason:'W2'})
+  const p=db.prepare('SELECT * FROM payrollPeriods WHERE id=?').get(pid)
+  // FLSA multi-rate: 30h @ $20 + 20h @ $30 = $1,200 straight; weighted $24/hr; 10h half-time premium = $120 => $1,320 gross ($960 reg + $360 OT)
+  const mr=calculateWages(db,p,{userId:emp.id,state:'PA',payDate:'2026-01-16',version:2,payBasis:'hourly',rate:2500,
+    activityRates:{Shop:2000,Field:3000},filingStatus:'married',step3:200000,step4c:2500,paid:0,reason:'FLSA weighted'})
+  assert.equal(mr.regularPay,96000)
+  assert.equal(mr.overtimePay,36000)
+  assert.equal(mr.gross,132000)
+  assert.equal(mr.rateBreakdown.length,2)
+  // Salaried exempt: $78,000/yr weekly = $1,500.00 flat, zero overtime
+  const sal=calculateWages(db,p,{userId:emp.id,state:'PA',payDate:'2026-01-16',version:2,payBasis:'salaried',annualSalary:7800000,
+    filingStatus:'hoh',reason:'Exempt'})
+  assert.deepEqual([sal.regularPay,sal.overtimePay,sal.gross],[150000,0,150000])
+  // Legacy v0.28.0 call remains intact without version=2 fields
+  const leg=calculateWages(db,p,{userId:emp.id,state:'PA',payDate:'2026-01-16',rate:2500,ytd:0,paid:0,override:null,reason:'Legacy'})
+  assert.equal(leg.version,undefined)
+  assert.equal(leg.gross,137500)
 })

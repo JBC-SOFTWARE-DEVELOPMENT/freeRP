@@ -1260,3 +1260,64 @@ test('all ten extensions share one company, trace a CRM shipment and restore the
     }
   } finally {db.close()}
 })
+
+test('compensation profiles, reviewed payroll register, automatic YTD caps, voids and privacy enforce owner boundaries',async t=>{
+  const {admin,entityId,staff}=await server(t)
+  const worker=await staff('alex','employee')
+  await admin.send({type:'modules',entityId,enabled:['people']})
+  const userId=(await admin.read()).users.find(u=>u.login==='alex').id
+  await admin.send({type:'employee',entityId,userId,name:'Alex Rivera',since:'2026-01-01'})
+
+  const compCmd={type:'saveComp',entityId,userId,payBasis:'hourly',baseRate:2500,activityRates:{Shop:2000,Field:3000},
+    filingStatus:'married',step2:false,step3:200000,step4a:0,step4b:0,step4c:2500,state:'PA',reason:'2026 W-4'}
+  await worker.send(compCmd,403)
+  await admin.send(compCmd)
+
+  const addWork=async(day,start,end,act)=>{
+    const {id}=await worker.send({type:'timeEntry',entityId,firstDay:day,start,end,activity:act})
+    await admin.send({type:'timeDecision',entityId,entryId:id,outcome:'approved',reason:'OK'})
+  }
+  await addWork('2026-01-05','08:00','18:00','Shop')
+  await addWork('2026-01-06','08:00','18:00','Shop')
+  await addWork('2026-01-07','08:00','18:00','Shop')
+  await addWork('2026-01-08','08:00','18:00','Field')
+  await addWork('2026-01-09','08:00','18:00','Field')
+  const {id:p1}=await admin.send({type:'lockPayroll',entityId,firstDay:'2026-01-05',lastDay:'2026-01-11',reason:'Wk 1'})
+
+  await addWork('2026-01-12','08:00','16:00','Shop')
+  const {id:p2}=await admin.send({type:'lockPayroll',entityId,firstDay:'2026-01-12',lastDay:'2026-01-18',reason:'Wk 2'})
+
+  const {id:est1}=await admin.send({type:'estimateWages',entityId,periodId:p1,userId,payDate:'2026-01-16',state:'PA',
+    version:2,payBasis:'hourly',rate:2500,activityRates:{Shop:2000,Field:3000},filingStatus:'married',step3:200000,step4c:2500,
+    useRegisterYtd:true,paid:0,override:null,reason:'Wk 1 multi-rate'})
+  await worker.send({type:'recordRegister',entityId,estimateId:est1,reason:'Denied'},403)
+  const {id:reg1}=await admin.send({type:'recordRegister',entityId,estimateId:est1,reason:'Approved Wk 1'})
+  await admin.send({type:'recordRegister',entityId,estimateId:est1,reason:'Dup'},400)
+
+  const {id:est2}=await admin.send({type:'estimateWages',entityId,periodId:p2,userId,payDate:'2026-01-23',state:'PA',
+    version:2,payBasis:'hourly',rate:2500,activityRates:{Shop:2000,Field:3000},filingStatus:'married',step3:200000,step4c:2500,
+    useRegisterYtd:true,paid:0,override:null,reason:'Wk 2 auto YTD'})
+  const ws=(await admin.read()).people
+  assert.equal(ws.wages[0].id,est2)
+  assert.equal(ws.wages[0].details.ytd,132000)
+  assert.deepEqual(ws.wages[0].details.registerIds,[reg1])
+  assert.equal(ws.comp.length,1)
+  assert.equal(ws.registers.length,1)
+  const staffRead=(await worker.read()).people
+  assert.equal(staffRead.comp,undefined)
+  assert.equal(staffRead.registers,undefined)
+
+  // Void works even when People module is turned off (preserves audit corrections)
+  await admin.send({type:'modules',entityId,enabled:[]})
+  await worker.send({type:'voidRegister',entityId,registerId:reg1,reason:'No'},403)
+  await admin.send({type:'voidRegister',entityId,registerId:reg1,reason:'Recalculate'})
+  assert.equal((await admin.read()).people.registers[0].voidReason,'Recalculate')
+
+  const {result:{folder}}=await admin.call('backup',{},201)
+  const copy=await restore(folder,join(folder,'..','reg-tamper'))
+  const db=new DatabaseSync(join(copy,'books.sqlite'))
+  try {
+    db.exec('UPDATE payrollRegisters SET net=1 WHERE id='+reg1)
+    await assert.rejects(backup(copy),/Compensation or payroll register/)
+  } finally {db.close()}
+})

@@ -1,7 +1,82 @@
-export const peopleLabels={separate:'Employment end date',estimateWages:'Estimate wages · 2026 US',employee:'Employee profile',timeEntry:'Time entry',clockIn:'Clock-in',
+export const peopleLabels={separate:'Employment end date',estimateWages:'Estimate wages · 2026 US',saveComp:'Compensation & W-4 profile',
+  recordRegister:'Payroll register entry',voidRegister:'Void payroll register entry',employee:'Employee profile',timeEntry:'Time entry',clockIn:'Clock-in',
   clockOut:'Clock-out',leaveRequest:'Leave request',timeDecision:'Decision',scheduleShift:'Schedule shifts',
   lockPayroll:'Lock payroll period',reopenPayroll:'Reopen payroll period',
   reviewShift:'Shift decision',setAllowance:'Set leave allowance'}
+const filingLabels={single:'Single / MFS',married:'Married Filing Jointly',hoh:'Head of Household'}
+
+function parseActivityRates(raw='') {
+  const txt=String(raw ?? '').trim()
+  if (!txt) return {}
+  const rates={}
+  for (const part of txt.split(/[,\n]/)) {
+    const trimmed=part.trim()
+    if (!trimmed) continue
+    const eq=trimmed.indexOf('=')
+    if (eq<=0 || eq===trimmed.length-1) throw new Error('Enter activity rates as "Activity=20.00, Field=30.00".')
+    const key=trimmed.slice(0,eq).trim()
+    const num=Number(trimmed.slice(eq+1).trim())
+    if (!key || !Number.isFinite(num) || num<=0) throw new Error(`Enter a positive hourly rate for "${key || 'activity'}".`)
+    rates[key]=Math.round(num*100)
+  }
+  return rates
+}
+
+function formatActivityRates(obj={}) {
+  return Object.entries(obj ?? {}).map(([k,v])=>`${k}=${(v/100).toFixed(2)}`).join(', ')
+}
+
+export function peopleCommand(form) {
+  const type=form.dataset.type
+  const fields=new FormData(form)
+  const cents=key=>Math.round(Number(fields.get(key) || 0)*100)
+  if (type==='saveComp') {
+    return {
+      userId:Number(fields.get('userId')),
+      payBasis:fields.get('payBasis'),
+      baseRate:cents('baseRate'),
+      activityRates:fields.get('payBasis')==='hourly'?parseActivityRates(fields.get('activityRates')):{},
+      filingStatus:fields.get('filingStatus'),
+      step2:fields.has('step2'),
+      step3:cents('step3'),
+      step4a:cents('step4a'),
+      step4b:cents('step4b'),
+      step4c:cents('step4c'),
+      state:fields.get('state'),
+      reason:fields.get('reason')
+    }
+  }
+  if (type==='estimateWages') {
+    const payBasis=fields.get('payBasis') || 'hourly'
+    const autoYtd=fields.has('autoYtd')
+    const out={
+      version:2,
+      periodId:Number(fields.get('periodId')),
+      userId:Number(fields.get('userId')),
+      state:fields.get('state'),
+      payDate:fields.get('payDate'),
+      payBasis,
+      rate:payBasis==='hourly'?cents('baseRate'):0,
+      annualSalary:payBasis==='salaried'?cents('baseRate'):0,
+      activityRates:payBasis==='hourly'?parseActivityRates(fields.get('activityRates')):{},
+      filingStatus:fields.get('filingStatus') || 'single',
+      step2:fields.has('step2'),
+      step3:cents('step3'),
+      step4a:cents('step4a'),
+      step4b:cents('step4b'),
+      step4c:cents('step4c'),
+      useRegisterYtd:autoYtd,
+      paid:Number(fields.get('paid') || 0),
+      override:fields.get('override')===''?null:cents('override'),
+      reason:fields.get('reason')
+    }
+    if (!autoYtd) out.ytd=cents('ytd')
+    return out
+  }
+  if (type==='recordRegister') return {estimateId:Number(fields.get('estimateId')),reason:fields.get('reason')}
+  if (type==='voidRegister') return {registerId:Number(fields.get('registerId')),reason:fields.get('reason')}
+  return {}
+}
 const leaveTypes=['Vacation','Personal','Other']
 const hm=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0')
 const duration=n=>Math.floor(n/60)+'h '+n%60+'m'
@@ -106,7 +181,7 @@ export function payrollReview(people,entityId,from,through) {
 
 let selectedMonth
 let payPeriod
-export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,select,option,stats,list,table,dialog,saveCsv}) {
+export function peopleDesk({data,actor,entityId,enabled,company,btn,esc,input,number,select,option,stats,list,table,dialog,saveCsv}) {
   const owner=actor.role==='owner'
   const {profiles,entries,decisions,today}=data.people
   const scoped=r=>r.entityId===entityId
@@ -120,6 +195,10 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
   const ends=new Map(separations.map(s=>[s.userId,s.policy==='cancel'?null:s]))
   const wages=owner?data.people.wages.filter(scoped):[]
   const periods=owner?data.people.periods.filter(scoped):[]
+  const compList=owner?(data.people.comp ?? []).filter(scoped):[]
+  const registers=owner?(data.people.registers ?? []).filter(scoped):[]
+  const latestComp=new Map()
+  for (const c of compList) latestComp.set(c.userId,c)
   const locked=(first,last=first)=>periods.some(p=>!p.reopened && p.firstDay<=last && p.lastDay>=first)
   const balances=leaveBalances(data.people,entityId)
   const running=history.find(e=>e.status==='running')
@@ -243,18 +322,48 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
   function wageHistory() {
     if (!wages.length) return ''
     const usd=cents=>'$'+(cents/100).toFixed(2)
-    return '<section><h2>Wage estimates · practice only</h2><p>2026 single filer. State income estimates use annual brackets, not payroll tables. Selected employee programs only. Local taxes excluded unless replaced. No filing, posting or payment.</p>'+
+    return '<section><h2>Wage estimates · practice only</h2><p>2026 Federal Pub. 15-T W-4 tables and annual state income approximations. Local taxes excluded unless replaced. Save to Reviewed payroll register to accumulate YTD.</p>'+
       wages.map(({id,details:w,periodId,actorId,created},i)=>{
         const p=periods.find(p=>p.id===periodId)
+        const hasActiveReg=registers.some(r=>!r.voidedAt && r.periodId===periodId && r.userId===w.userId)
+        const rateSummary=w.payBasis==='salaried'
+          ? `Salaried ${usd(w.annualSalary)}/yr`
+          : `${usd(w.rate)}/hour${Object.keys(w.activityRates ?? {}).length?' + activity rates':''}`
+        const w4Summary=w.filingStatus
+          ? ` · W-4 ${filingLabels[w.filingStatus] ?? w.filingStatus}${w.step2?' · Step 2':''}`
+          : ''
         return `<details ${i?'':'open'}><summary>#${id} · ${esc(w.name)} · ${w.state} · ${w.payDate} · Estimated net ${usd(w.net)}${p.reopened?' · Reopened, historical only':''}</summary>
-          <p>Lock #${periodId} · ${period(p)} · Entries ${esc(w.entries)} · ${usd(w.rate)}/hour · Prior wages ${usd(w.ytd)} · Worked by week ${w.weekly.map(duration).join(', ')}</p>
+          <p>Lock #${periodId} · ${period(p)} · Entries ${esc(w.entries)} · ${rateSummary}${w4Summary} · Prior wages ${usd(w.ytd)} · Worked by week ${w.weekly.map(duration).join(', ')}</p>
+          ${w.rateBreakdown?.length>1?table(['Activity','Hours','Hourly rate','#Straight-time'],w.rateBreakdown.map(b=>[esc(b.activity),duration(b.minutes),usd(b.rate),usd(b.straightPay)])):''}
           ${table(['Item','Amount'],[['Regular '+duration(w.regular),w.regularPay],['Overtime '+duration(w.overtime),w.overtimePay],
             ['Leave '+duration(w.paid),w.leavePay],['Gross',w.gross],['Federal income',w.federal],['Social Security',w.social],
             ['Medicare',w.medicare],['Additional Medicare',w.additional],...(w.override===null?
               [['State income estimate'+(w.provisional?' (provisional)':''),w.stateIncome],...w.programs]:[['Owner-entered state and local total',w.override]]),
             ['Estimated net',w.net]].map(([name,value])=>[esc(name),usd(value)]))}
-          <p>Owner #${actorId} · ${new Date(created).toLocaleString()} · ${esc(w.reason)}</p></details>`
+          <p>Owner #${actorId} · ${new Date(created).toLocaleString()} · ${esc(w.reason)}</p>
+          <div class="actions">${enabled && !p.reopened && !hasActiveReg?action('recordRegister','Record to register',id,'primary'):''}${action('stub','Pay stub',id)}</div></details>`
       }).join('')+'</section>'
+  }
+  function registerHistory() {
+    if (!owner || (!registers.length && !wages.length)) return ''
+    const usd=cents=>'$'+(cents/100).toFixed(2)
+    return `<section><div class="bar"><h2>Reviewed payroll register · practice only</h2>
+      ${registers.length?action('registerPaper','Register report'):''}</div>
+      ${list('payroll register',['Register','Employee','Period','Pay date','#Gross','#Net','Status',''],registers.map(r=>{
+        const p=periods.find(x=>x.id===r.periodId)
+        const name=current.get(r.userId)?.name ?? ('#'+r.userId)
+        const status=r.voidedAt?`Voided (${esc(r.voidReason)})`:p?.reopened?'Active · period reopened':'Active'
+        return [
+          '#'+r.id,
+          esc(name)+' · '+r.userId,
+          '#'+r.periodId+' · '+(p?period(p):''),
+          r.payDate,
+          usd(r.gross),
+          usd(r.net),
+          status,
+          action('stub','Pay stub',r.estimateId)+(!r.voidedAt?action('voidRegister','Void',r.id):'')
+        ]
+      }),'No reviewed register entries yet. Record a saved wage estimate above.')}</section>`
   }
   function payPanel() {
     if (payPeriod?.entityId!==entityId)
@@ -310,7 +419,13 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
     const reviewers=history.filter(e=>e.status==='pending'||e.status==='running')
     const roster=[...current.values()].map(p=>{
       const u=users.get(p.userId)
-      return [action('employee',esc(p.name),p.userId),esc(u.login),esc(p.title),esc(u.department),p.since,u.disabled?'Disabled':'Active',ends.get(p.userId)?action('separate','Undo end '+ends.get(p.userId).lastDay,p.userId):enabled?action('separate','End employment',p.userId):'—']
+      const c=latestComp.get(p.userId)
+      const usd=cents=>'$'+(cents/100).toFixed(2)
+      const compNote=c?(c.payBasis==='salaried'?`Salaried ${usd(c.baseRate)}/yr`:`Hourly ${usd(c.baseRate)}/hr`)+
+        ` · ${filingLabels[c.filingStatus] ?? c.filingStatus} · ${c.state}`:'Not set'
+      return [action('employee',esc(p.name),p.userId),esc(u.login),esc(p.title),esc(u.department),p.since,u.disabled?'Disabled':'Active',
+        esc(compNote)+' '+(enabled?action('saveComp','Pay & W-4',p.userId):''),
+        ends.get(p.userId)?action('separate','Undo end '+ends.get(p.userId).lastDay,p.userId):enabled?action('separate','End employment',p.userId):'—']
     })
     const past=history.filter(e=>!['pending','running'].includes(e.status))
     return stats([['Employees',roster.length],['Clocked in',reviewers.length-pending.length],['To review',pending.length],
@@ -318,7 +433,7 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
       `<section><div class="bar"><h2>Time and leave to review</h2>${btn('reload','Refresh')}</div>${note}
       ${list('open shifts and requests',columns,reviewers.map(row),'No open shifts or pending requests.')}
       <details><summary>Review history (${past.length})</summary>${list('time decisions',columns,past.map(row))}</details></section>
-      ${enabled && roster.length?payPanel():''}${lockHistory()}${wageHistory()}
+      ${enabled && roster.length?payPanel():''}${lockHistory()}${wageHistory()}${registerHistory()}
       ${calendar()}
       <section><div class="bar"><h2>Approved attendance</h2><label>Month <input type="month" id="attendance-month" min="0001-01" max="9998-12" value="${month}"></label></div>
       <p>Export CSV includes this month’s approved minutes and calendar days of leave. It excludes notes and pay calculations.</p>
@@ -326,14 +441,81 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
         [esc(current.get(id).name),t.dates.size,duration(t.work),t.leave]),'No approved entries in this month.')}</section>
       <section><div class="bar"><h2>Employees</h2>${enabled && add?action('employee','Add employee','','primary'):''}</div>
       <p>Use <a href="#team">Team → Add staff</a> to create a sign-in. Choose Employee for time and leave only. Link the account here.</p>
-      ${list('employees',['Employee','Account','Job title','Department','Start date','Access','Employment'],roster,'No employees linked yet.')}</section>`
+      ${list('employees',['Employee','Account','Job title','Department','Start date','Access','Pay & W-4','Employment'],roster,'No employees linked yet.')}</section>`
   }
 
   function show(type,id) {
     if (type==='today') return week(today)
     if (type==='previous' || type==='next') return week(weekDay(selectedWeek,type==='previous'?-7:7))
+    if (type==='stub') {
+      const est=wages.find(x=>x.id===id)
+      const w=est.details,p=periods.find(x=>x.id===est.periodId),reg=registers.find(r=>!r.voidedAt && r.estimateId===id)
+      const usd=cents=>'$'+(cents/100).toFixed(2)
+      const ytdGross=w.ytd+w.gross
+      dialog(`Practice pay stub · #${id}`,`<article class="proc-paper">
+        <p>Company: <b>${esc(company?.(entityId) ?? '')}</b> · Practice statement (no check/direct deposit)</p>
+        <h3>${esc(w.name)} · Pay date ${w.payDate} · ${w.state}</h3>
+        <p>Period: ${period(p)} (Lock #${est.periodId}) · ${reg?'Register #'+reg.id:'Estimate only'} · ${w.payBasis==='salaried'?`Salaried ${usd(w.annualSalary)}/yr`:`Hourly ${usd(w.rate)}/hr`}${w.filingStatus?` · W-4 ${filingLabels[w.filingStatus] ?? w.filingStatus}${w.step2?' (Step 2)':''}`:''}</p>
+        ${w.rateBreakdown?.length?table(['Activity','Worked','Rate','#Straight-time'],w.rateBreakdown.map(b=>[esc(b.activity),duration(b.minutes),usd(b.rate),usd(b.straightPay)])):''}
+        ${table(['Earning / Deduction','#Current period','#YTD Gross basis'],[
+          ['Regular '+duration(w.regular),usd(w.regularPay),'—'],
+          ['Overtime '+duration(w.overtime),usd(w.overtimePay),'—'],
+          ['Paid leave '+duration(w.paid),usd(w.leavePay),'—'],
+          ['Gross pay',usd(w.gross),usd(ytdGross)],
+          ['Federal income (IRS Pub. 15-T)',usd(w.federal),'—'],
+          ['Social Security',usd(w.social),'—'],
+          ['Medicare',usd(w.medicare),'—'],
+          ['Additional Medicare',usd(w.additional),'—'],
+          ...(w.override===null?[['State income'+(w.provisional?' (prov.)':''),usd(w.stateIncome),'—'],...w.programs.map(([n,v])=>[n,usd(v),'—'])]:[['Owner-entered state & local',usd(w.override),'—']]),
+          ['Estimated net pay',usd(w.net),'—']
+        ])}
+        <p>${esc(w.reason)}</p>
+      </article><div class="actions">${btn('close','Close')}${btn('print-sale','Print or save PDF','','primary')}</div>`)
+      return
+    }
+    if (type==='registerPaper') {
+      const usd=cents=>'$'+(cents/100).toFixed(2)
+      const activeRegs=registers.filter(r=>!r.voidedAt)
+      const totGross=activeRegs.reduce((s,r)=>s+r.gross,0),totNet=activeRegs.reduce((s,r)=>s+r.net,0)
+      dialog('Reviewed payroll register summary',`<article class="proc-paper">
+        <p>Company: <b>${esc(company?.(entityId) ?? '')}</b> · Generated ${today}</p>
+        <h3>Reviewed payroll register (${activeRegs.length} active · ${registers.length-activeRegs.length} voided)</h3>
+        ${table(['Register','Employee','Period','Pay date','#Gross','#Net','Status'],registers.map(r=>{
+          const p=periods.find(x=>x.id===r.periodId),name=current.get(r.userId)?.name ?? ('#'+r.userId)
+          return ['#'+r.id,esc(name),period(p),r.payDate,usd(r.gross),usd(r.net),r.voidedAt?'Voided':'Active']
+        }))}
+        <p>Active totals: Gross <b>${usd(totGross)}</b> · Net <b>${usd(totNet)}</b></p>
+      </article><div class="actions">${btn('close','Close')}${btn('print-sale','Print or save PDF','','primary')}</div>`)
+      return
+    }
     let heading=peopleLabels[type],fields='',hint='',submit='Save'
-    if (type==='separate') {
+    if (type==='saveComp') {
+      const c=latestComp.get(id),name=current.get(id)?.name ?? ''
+      hint=`Default pay rate, multi-rate FLSA activity overrides and 2026 IRS Form W-4 elections for ${name}.`
+      fields=hidden('userId',id)+
+        select('payBasis','Pay basis',option('hourly','Hourly (FLSA weighted overtime >40h/wk)',c?.payBasis!=='salaried')+option('salaried','Salaried (exempt fixed per period)',c?.payBasis==='salaried'))+
+        number('baseRate','Hourly wage ($) or annual salary ($)',c?(c.baseRate/100).toFixed(2):'25.00',0.01,0.01)+
+        input('activityRates','Activity hourly rates (optional, e.g. Shop=20.00, Field=30.00)',formatActivityRates(c?.activityRates),false)+
+        select('filingStatus','W-4 filing status',option('single','Single or Married filing separately',!c || c.filingStatus==='single')+option('married','Married filing jointly',c?.filingStatus==='married')+option('hoh','Head of household',c?.filingStatus==='hoh'))+
+        `<label><input type="checkbox" name="step2" ${c?.step2?'checked':''}> Form W-4 Step 2(c): Multiple jobs or spouse works</label>`+
+        number('step3','W-4 Step 3 dependent credits ($/yr)',c?(c.step3/100).toFixed(2):'0.00',0,0.01)+
+        number('step4a','W-4 Step 4(a) other income ($/yr)',c?(c.step4a/100).toFixed(2):'0.00',0,0.01)+
+        number('step4b','W-4 Step 4(b) extra deductions ($/yr)',c?(c.step4b/100).toFixed(2):'0.00',0,0.01)+
+        number('step4c','W-4 Step 4(c) extra withholding ($/period)',c?(c.step4c/100).toFixed(2):'0.00',0,0.01)+
+        select('state','Default work/residence state',data.people.jurisdictions.map(([code,stName])=>option(code,stName,code===(c?.state ?? 'PA'))).join(''))+
+        input('reason','Reason or effective note')
+      submit='Save compensation & W-4'
+    } else if (type==='recordRegister') {
+      const est=wages.find(x=>x.id===id),usd=cents=>'$'+(cents/100).toFixed(2)
+      hint=`Record Estimate #${id} (${est.details.name} · Pay date ${est.details.payDate} · Gross ${usd(est.details.gross)} · Net ${usd(est.details.net)}) into the reviewed payroll register for automatic 2026 YTD accumulation.`
+      fields=hidden('estimateId',id)+input('reason','Approval / register note')
+      submit='Record to register'
+    } else if (type==='voidRegister') {
+      const reg=registers.find(x=>x.id===id),usd=cents=>'$'+(cents/100).toFixed(2)
+      hint=`Void Register #${id} (${reg.payDate} · Gross ${usd(reg.gross)}) and exclude it from YTD totals.`
+      fields=hidden('registerId',id)+input('reason','Void reason')
+      submit='Confirm void'
+    } else if (type==='separate') {
       const end=ends.get(id)
       hint=current.get(id).name+' · '+(end?'Undo the end date and restore accrual. The original stays in history.':
         'Last day counts. Later work and leave stop. Review final pay separately. Only forfeit if permitted. Disable sign-in separately in Team.')
@@ -343,11 +525,22 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
       submit=end?'Undo end date':'Save end date'
     } else if (type==='estimateWages') {
       const p=periods.find(p=>p.id===id)
-      hint='Practice only. Period starts on your workweek boundary. One hourly rate, overtime after 40 worked hours per week, single filer with no W-4 adjustments. State estimates use annual brackets. Check local rules and final pay separately.'
+      hint='2026 IRS Pub. 15-T W-4 tables and FLSA weighted-average overtime. Pre-filled from employee Compensation & W-4 profile and active register YTD.'
       fields=hidden('periodId',id)+select('userId','Employee',JSON.parse(p.snapshot).slice(1).map(r=>option(r[3],r[4]+' · '+r[3])).join(''))+
         select('state','Work and residence state',option('','Choose a state')+data.people.jurisdictions.map(([code,name])=>option(code,name)).join(''))+
         dates('payDate','Payday',p.lastDay<'2026-01-01'?'2026-01-01':p.lastDay,'min="2026-01-01" max="2026-12-31"')+
-        number('rate','Hourly wage ($)','',0.01,0.01)+number('ytd','Taxable wages already paid in 2026 ($)','',0,0.01)+
+        select('payBasis','Pay basis',option('hourly','Hourly (FLSA weighted overtime >40h/wk)')+option('salaried','Salaried (exempt fixed per period)'))+
+        number('baseRate','Hourly wage ($) or annual salary ($)','',0.01,0.01)+
+        input('activityRates','Activity hourly rates (optional, e.g. Shop=20.00, Field=30.00)','',false)+
+        select('filingStatus','W-4 filing status',option('single','Single or Married filing separately')+option('married','Married filing jointly')+option('hoh','Head of household'))+
+        '<label><input type="checkbox" name="step2"> Form W-4 Step 2(c): Multiple jobs or spouse works</label>'+
+        number('step3','W-4 Step 3 dependent credits ($/yr)','0.00',0,0.01)+
+        number('step4a','W-4 Step 4(a) other income ($/yr)','0.00',0,0.01)+
+        number('step4b','W-4 Step 4(b) extra deductions ($/yr)','0.00',0,0.01)+
+        number('step4c','W-4 Step 4(c) extra withholding ($/period)','0.00',0,0.01)+
+        '<label><input type="checkbox" name="autoYtd" checked> Use active 2026 payroll register YTD automatically</label>'+
+        '<p id="ytd-note" role="status"></p>'+
+        number('ytd','Prior 2026 taxable wages ($)','0.00',0,0.01)+
         number('paid','Approved leave minutes to pay',0,0)+
         '<label>Verified total state and local deductions ($, optional replacement)<input name="override" type="number" min="0" step="0.01"></label>'+
         input('reason','Calculation note or source of replacement')
@@ -465,6 +658,41 @@ export function peopleDesk({data,actor,entityId,enabled,btn,esc,input,number,sel
     }
     dialog(heading,`<form data-type="${type}" data-team="true"><p>${esc(hint)}</p><div class="stack">${fields}</div>
       <p role="alert"></p><div class="actions">${btn('close','Cancel')}<button class="primary">${submit}</button></div></form>`)
+    if (type==='estimateWages') {
+      const form=document.querySelector('dialog form'),f=form.elements,usd=cents=>'$'+(cents/100).toFixed(2)
+      const syncComp=()=>{
+        const uid=Number(f.userId.value)
+        const c=latestComp.get(uid)
+        if (c) {
+          f.state.value=c.state
+          f.payBasis.value=c.payBasis
+          f.baseRate.value=(c.baseRate/100).toFixed(2)
+          f.activityRates.value=formatActivityRates(c.activityRates)
+          f.filingStatus.value=c.filingStatus
+          f.step2.checked=Boolean(c.step2)
+          f.step3.value=(c.step3/100).toFixed(2)
+          f.step4a.value=(c.step4a/100).toFixed(2)
+          f.step4b.value=(c.step4b/100).toFixed(2)
+          f.step4c.value=(c.step4c/100).toFixed(2)
+        }
+        syncYtd()
+      }
+      const syncYtd=()=>{
+        const uid=Number(f.userId.value),pd=f.payDate.value
+        const priors=registers.filter(r=>!r.voidedAt && r.userId===uid && r.periodId!==id && (!pd || r.payDate<=pd))
+        const sumYtd=priors.reduce((n,r)=>n+r.gross,0)
+        f.ytd.readOnly=f.autoYtd.checked
+        if (f.autoYtd.checked) f.ytd.value=(sumYtd/100).toFixed(2)
+        const noteEl=form.querySelector('#ytd-note')
+        if (noteEl) noteEl.textContent=f.autoYtd.checked
+          ? `Auto-filled ${usd(sumYtd)} from ${priors.length} active 2026 register ${priors.length===1?'entry':'entries'}.`
+          : 'Manual prior taxable wages entered.'
+      }
+      f.userId.onchange=syncComp
+      f.payDate.onchange=syncYtd
+      f.autoYtd.onchange=syncYtd
+      syncComp()
+    }
     document.querySelector('dialog form :is(input:not([type=hidden]),select)').focus()
   }
   function month(value) {
