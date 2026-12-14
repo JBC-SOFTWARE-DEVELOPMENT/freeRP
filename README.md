@@ -2,7 +2,7 @@
 
 A local, open-source ERP for small parts distributors and service shops. Follow a part from a purchase order through receiving, a matched supplier bill, a cash sale or a job. Open any item’s activity to see the stock change and its debit and credit together.
 
-**0.29.0 · Local integrated preview · [AGPL-3.0 code](LICENSE) (`Copyright (c) 2026 JBC Software Development LLC`, [NOTICE](NOTICE)) · [CC BY 4.0 tax data](docs/payroll.md#data-and-licensing)**
+**0.30.0 · Local integrated preview · [AGPL-3.0 code](LICENSE) (`Copyright (c) 2026 JBC Software Development LLC`, [NOTICE](NOTICE)) · [CC BY 4.0 tax data](docs/payroll.md#data-and-licensing)**
 
 All features are free forever, with unlimited users and no seat licensing. You control the local database, backups and exports. The [project rules](AGENTS.md) apply to every module. See [the roadmap](docs/roadmap.md), [release checks](CONTRIBUTING.md) and [security guidance](SECURITY.md).
 

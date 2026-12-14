@@ -1,5 +1,15 @@
 # Local preview releases
 
+## 0.30.0 · Multi-machine TLS/WAL hosting, NACHA ACH, IRS CSVs, and BYO payment links
+
+Adds opt-in multi-machine hosting, bank-uploadable NACHA batches, tax CSV exports, and optional customer payment links while keeping `schemaVersion = 29` and zero external npm dependencies (`204/204` automated tests passing):
+
+- **Multi-machine TLS & reverse-proxy hosting ([hosting guide](hosting.md))**: Added `FREERP_HOST`, direct HTTPS via `FREERP_TLS_CERT` + `FREERP_TLS_KEY` (`node:https`), `FREERP_TRUST_PROXY=1` for Caddy/Tailscale Serve, `FREERP_PUBLIC_ORIGIN` `Host`/`Origin` allowlist, `; Secure` session cookies and `Strict-Transport-Security` over HTTPS, plus a startup guard refusing plain HTTP on non-loopback hosts unless TLS, proxy trust, or `FREERP_ALLOW_INSECURE_LAN=1` is set.
+- **SQLite WAL concurrency**: Configured `PRAGMA busy_timeout = 5000`, `PRAGMA journal_mode = WAL`, and `PRAGMA synchronous = NORMAL` on both `books.sqlite` and `sample.sqlite`, with `-wal`/`-shm` sidecar cleanup during `recovery.mjs` restores.
+- **NACHA `.ach` AP batch export & bank vault (`rails.mjs`)**: Added 94-character fixed-width NACHA `1`/`5`/`6`/`8`/`9` `.ach` generation with 10-line block padding and 9-digit ABA routing checksum validation, accessible from AP batch payment runs (`#bills`). Originator banking details save outside SQLite and backups in local `rails-keys.json` (`0o600`).
+- **IRS IRIS 1099-NEC & sales-tax filing CSV exports (`#tax`)**: Added one-click UTF-8 CSV exports with formula-injection neutralization for annual 1099 summaries (`iris-1099-<year>.csv`) and periodic sales-tax return worksheets (`tax-return-<code>.csv`).
+- **Optional BYO Stripe & Square hosted payment links (`#receivables`)**: Owners can configure a local Stripe secret key or Square access token + location ID in `rails-keys.json` and generate Checkout or Payment Link URLs directly from open customer invoices without `freeRP` touching raw card numbers.
+
 ## 0.29.0 · Practice payroll v2, tax & 1099-NEC compliance, and BYO AI assistant
 
 Combines three integrated extensions sequentially through `schemaVersion = 29`:
