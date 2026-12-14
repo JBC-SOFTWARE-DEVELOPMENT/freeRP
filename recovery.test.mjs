@@ -528,7 +528,8 @@ test('upgrade a pre-maintenance register, restore a service payment and reject d
   const entityId=post(db,{type:'entity',name:'Practice'})
   const send=(type,fields)=>post(db,{type,entityId,postingDate:'2024-01-05',reason:'Inspection',...fields})
   const assetId=send('assetCreate',{name:'Van',code:'FA-V',cost:150000,lifeMonths:48})
-  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
+  for (const d of [db,open('sample.sqlite')]) d.exec(`DROP TABLE ecoDocuments; DROP TABLE ecoApprovals; DROP TABLE ecoBomChanges; DROP TABLE ecos; DROP TABLE ecrs; DROP TABLE engDocuments; DROP TABLE itemRevisions;
+    DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
     DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds; DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers; DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans; PRAGMA user_version=18`)
   await verify(await startupBackup(dir))
   init(db)
@@ -578,6 +579,8 @@ test('fixed assets, depreciation, recurring journals and pre-18 startupBackup ve
   for (const file of ['books.sqlite', 'sample.sqlite']) {
     const d = open(file, copy3)
     d.exec(`
+      DROP TABLE ecoDocuments; DROP TABLE ecoApprovals; DROP TABLE ecoBomChanges; DROP TABLE ecos; DROP TABLE ecrs; DROP TABLE engDocuments; DROP TABLE itemRevisions;
+      DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
       DROP VIEW serviceSchedule; DROP TABLE serviceLogs; DROP TABLE servicePlans;
       DROP TABLE recurringRuns; DROP TABLE recurringTemplates; DROP TABLE assetDepreciations; DROP TABLE fixedAssets;
       DROP INDEX assetRole; ALTER TABLE accounts DROP COLUMN assetRole;
@@ -639,6 +642,7 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   for (const file of ['books.sqlite', 'sample.sqlite']) {
     const d = open(file, copy4)
     d.exec(`
+      DROP TABLE ecoDocuments; DROP TABLE ecoApprovals; DROP TABLE ecoBomChanges; DROP TABLE ecos; DROP TABLE ecrs; DROP TABLE engDocuments; DROP TABLE itemRevisions;
       DROP VIEW timeStatus; DROP TABLE timeDecisions; DROP TABLE timeEntries; DROP TABLE employees;
       DROP TABLE paymentRunLines; DROP TABLE paymentRuns; DROP TABLE apCredits; DROP TABLE apHolds;
       DROP TABLE apVoucherLines; DROP INDEX apVoucherRef; DROP TABLE apVouchers;
@@ -652,4 +656,56 @@ test('accounts payable vouchers, holds, credits, payment runs and pre-20 startup
   const pre20Snap = await startupBackup(copy4)
   assert.ok(pre20Snap)
   await verify(pre20Snap)
+})
+
+test('engineering change orders, item revisions, documents and pre-22 startupBackup verify and catch tampering', async t => {
+  const { dir, open } = workspace(t)
+  open('sample.sqlite')
+  const db = open('books.sqlite')
+  const entityId = post(db, { type: 'entity', name: 'EcmRecoveryCo' })
+  const send = (type, fields) => post(db, { entityId, type, ...fields })
+  send('modules', { enabled: ['purchasing', 'sales', 'warehouse', 'finance', 'manufacturing', 'engineering'] })
+  const assy = send('item', { sku: 'ASM-1', name: 'Drive', supplier: 'Int', qty: 0, min: 1, target: 5, pack: 1, cost: 1000, price: 2500, postingDate: '2026-01-05' })
+  const p1 = send('item', { sku: 'P-1', name: 'Gear', supplier: 'Sup', qty: 5, min: 1, target: 10, pack: 1, cost: 300, price: 600, postingDate: '2026-01-05' })
+  const p2 = send('item', { sku: 'P-2', name: 'Steel Gear', supplier: 'Sup', qty: 5, min: 1, target: 10, pack: 1, cost: 450, price: 900, postingDate: '2026-01-05' })
+  send('bom', { itemId: assy, postingDate: '2026-01-10', reason: 'Rev A', lines: [{ itemId: p1, qty: 1 }] })
+  const docId = send('docSave', { docNo: 'D-1', revision: 'B', docType: 'drawing', title: 'Gear Drawing', itemId: assy, status: 'in_review' })
+  const ecrId = send('ecrCreate', { title: 'Gear upgrade', itemId: assy, description: 'Use steel gear' })
+  const ecoId = send('ecoCreate', {
+    ecrId, title: 'Cut over gear', parentItemId: assy, toRevision: 'B', effectiveDate: '2026-02-01',
+    reason: 'Durability', approvers: ['Engineering'], redlines: [{ action: 'replace', componentItemId: p1, replaceWithItemId: p2, newQty: 1 }],
+    documentIds: [docId]
+  })
+  send('ecoApprove', { ecoId, stepOrder: 1, decision: 'approved' })
+  send('ecoImplement', { ecoId, postingDate: '2026-02-01' })
+
+  const snap = await backup(dir)
+  const copy1 = await restore(snap, join(dir, 'ecmcopy1'))
+  const r1 = open('books.sqlite', copy1)
+  assert.deepEqual(state(r1), state(db))
+
+  // Tamper 1: mark approval back to pending on an implemented ECO
+  r1.prepare("UPDATE ecoApprovals SET decision='pending' WHERE ecoId=?").run(ecoId)
+  await assert.rejects(backup(copy1), /missing required sign-offs/)
+
+  // Tamper 2: create a second concurrently released revision on same item
+  const copy2 = await restore(snap, join(dir, 'ecmcopy2'))
+  const r2 = open('books.sqlite', copy2)
+  r2.prepare(`INSERT INTO itemRevisions(entityId,itemId,revision,status,effectiveDate,bomEventId,ecoId,notes,operator,created)
+    VALUES(?,?,'C','released','2026-03-01',null,null,'Dup','',?)`).run(entityId, assy, new Date().toISOString())
+  await assert.rejects(backup(copy2), /multiple concurrently released revisions/)
+
+  // Tamper 3: pre-upgrade schema 21 database passes startupBackup before schema 22 migration
+  const copy3 = await restore(snap, join(dir, 'ecmcopy3'))
+  for (const file of ['books.sqlite', 'sample.sqlite']) {
+    const d = open(file, copy3)
+    d.exec(`
+      DROP TABLE ecoDocuments; DROP TABLE ecoApprovals; DROP TABLE ecoBomChanges;
+      DROP TABLE ecos; DROP TABLE ecrs; DROP TABLE engDocuments; DROP TABLE itemRevisions;
+      PRAGMA user_version = 21;
+    `)
+  }
+  const pre22Snap = await startupBackup(copy3)
+  assert.ok(pre22Snap)
+  await verify(pre22Snap)
 })

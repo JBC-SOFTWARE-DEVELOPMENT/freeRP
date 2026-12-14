@@ -269,6 +269,16 @@ export function submit(db,actor,cmd,sample,headers) {
     if (cmd.type==='apHold') db.prepare('UPDATE apHolds SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='apCredit') db.prepare('UPDATE apCredits SET operator=? WHERE id=?').run(actor.login,result.id)
     if (cmd.type==='apPaymentRun') db.prepare('UPDATE paymentRuns SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (['ecrCreate','ecrReview'].includes(cmd.type)) db.prepare('UPDATE ecrs SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (['ecoCreate','ecoCancel'].includes(cmd.type)) db.prepare('UPDATE ecos SET operator=? WHERE id=?').run(actor.login,result.id)
+    if (cmd.type==='ecoApprove') {
+      db.prepare("UPDATE ecoApprovals SET operator=? WHERE ecoId=? AND decidedAt<>'' AND operator=''").run(actor.login,result.id)
+    }
+    if (cmd.type==='ecoImplement') {
+      db.prepare('UPDATE ecos SET operator=? WHERE id=?').run(actor.login,result.id)
+      db.prepare('UPDATE itemRevisions SET operator=? WHERE ecoId=?').run(actor.login,result.id)
+    }
+    if (['docSave','docStatus'].includes(cmd.type)) db.prepare('UPDATE engDocuments SET operator=? WHERE id=?').run(actor.login,result.id)
     db.prepare('UPDATE events SET operator=?,requestId=? WHERE id>?')
       .run(actor.login,cmd.type==='decision'?cmd.requestId:null,before)
     const company=cmd.type==='entity'?result.id:cmd.entityId

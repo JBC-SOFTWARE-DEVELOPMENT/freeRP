@@ -654,3 +654,38 @@ test('accounts payable vouchers, holds, credits and payment runs enforce owner a
   assert.equal(d.apCredits[0].operator,'admin')
   assert.equal(d.paymentRuns[0].operator,'admin')
 })
+
+test('engineering ECRs, ECO approvals, revisions and documents restrict non-owners and stamp operator', { timeout: 30000 }, async t => {
+  const { admin, entityId, staff } = await server(t)
+  const buyer = await staff('buy1', 'buyer', '')
+  await admin.send({ type: 'modules', entityId, enabled: ['purchasing', 'sales', 'warehouse', 'finance', 'manufacturing', 'engineering'] })
+
+  const { id: assy } = await admin.send({ type: 'item', entityId, sku: 'E-ASM', name: 'Frame', supplier: 'Int', qty: 0, min: 1, target: 5, pack: 1, cost: 500, price: 1000, postingDate: '2026-01-05' })
+  const { id: c1 } = await admin.send({ type: 'item', entityId, sku: 'E-C1', name: 'Bolt M6', supplier: 'Sup', qty: 5, min: 1, target: 10, pack: 1, cost: 50, price: 100, postingDate: '2026-01-05' })
+  const { id: c2 } = await admin.send({ type: 'item', entityId, sku: 'E-C2', name: 'Bolt M8', supplier: 'Sup', qty: 5, min: 1, target: 10, pack: 1, cost: 75, price: 150, postingDate: '2026-01-05' })
+  await admin.send({ type: 'bom', entityId, itemId: assy, postingDate: '2026-01-10', reason: 'Rev A', lines: [{ itemId: c1, qty: 2 }] })
+
+  for (const denied of [
+    { type: 'ecrCreate', entityId, title: 'Blocked', description: 'No' },
+    { type: 'docSave', entityId, docNo: 'D-NO', revision: 'A', docType: 'spec', title: 'No' }
+  ]) await buyer.send(denied, 403)
+
+  const { id: docId } = await admin.send({ type: 'docSave', entityId, docNo: 'DWG-9', revision: 'B', docType: 'drawing', title: 'Frame Spec', itemId: assy, status: 'in_review' })
+  const { id: ecrId } = await admin.send({ type: 'ecrCreate', entityId, title: 'Up-size bolt', itemId: assy, description: 'Use M8 bolts' })
+  const { id: ecoId } = await admin.send({
+    type: 'ecoCreate', entityId, ecrId, title: 'M8 cutover', parentItemId: assy, toRevision: 'B',
+    effectiveDate: '2026-02-01', reason: 'Strength', approvers: ['Engineering'],
+    redlines: [{ action: 'replace', componentItemId: c1, replaceWithItemId: c2, newQty: 2 }],
+    documentIds: [docId]
+  })
+  await buyer.send({ type: 'ecoApprove', entityId, ecoId, stepOrder: 1, decision: 'approved' }, 403)
+  await admin.send({ type: 'ecoApprove', entityId, ecoId, stepOrder: 1, decision: 'approved', comments: 'OK' })
+  await admin.send({ type: 'ecoImplement', entityId, ecoId, postingDate: '2026-02-01' })
+
+  const d = await admin.read()
+  assert.equal(d.ecrs[0].operator, 'admin')
+  assert.equal(d.ecos[0].operator, 'admin')
+  assert.equal(d.ecoApprovals[0].operator, 'admin')
+  assert.equal(d.itemRevisions[0].operator, 'admin')
+  assert.equal(d.engDocuments[0].operator, 'admin')
+})
