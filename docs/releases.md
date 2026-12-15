@@ -1,5 +1,15 @@
 # Local preview releases
 
+## 0.31.0 · Unified MRP action board and read-only email cross-reference
+
+Ships the two integrated extensions landed since 0.30.0 while keeping `schemaVersion = 29` and zero external npm dependencies (`209/209` automated tests passing):
+
+- **Unified MRP action board (`#planning`)**: The Manufacturing/Planning workspace now nets demand live in one board across open work orders, open customer quotes, open purchase orders, safety stock and reserved stock with no batch MRP run required. The board separates **MRP shortages** from **Urgent / late** supply, honors an **Include safety stock** toggle and a **Shortages & late only** filter, and offers **New planned order** plus one-click requisition creation from the shortage list. Existing statistical demand forecasts, forecast consumption, Master Production Schedule (MPS) ATP grid, and plan-to-PO/WO conversion are unchanged.
+- **Read-only email cross-reference (`#assistant`)**: Owners can connect a mailbox over read-only IMAP using `EXAMINE` + `BODY.PEEK` (mail is never modified, sent or deleted) or import `.eml` files and pasted threads. `matchEmailsToErp` cross-references message domains, contact addresses, purchase orders, invoices and SKUs, sorting matched messages first, and the matched emails can be attached to an AI Copilot run through a new **email** context scope and **Email gap check** prompt that reports missing tracking numbers, delivery slips, price changes or unlogged orders. IMAP credentials stay in local `email-keys.json` (`0o600`) outside SQLite, backups and JSON exports; `redactEmailText` strips secrets from parsed bodies, and an internal-host blocklist guards IMAP targets.
+  - REA capture IDs are recorded in the read-only email connector design notes.
+
+All external service documentation was reviewed from public sources only; no mailbox is modified, no mail is sent, and no third-party AI account access is bundled.
+
 ## 0.30.0 · Multi-machine TLS/WAL hosting, NACHA ACH, IRS CSVs, and BYO payment links
 
 Adds opt-in multi-machine hosting, bank-uploadable NACHA batches, tax CSV exports, and optional customer payment links while keeping `schemaVersion = 29` and zero external npm dependencies (`204/204` automated tests passing):
