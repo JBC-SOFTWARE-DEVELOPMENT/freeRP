@@ -1,0 +1,39 @@
+name: Feature request
+description: Suggest a workflow, module or improvement
+title: "[Feature] "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every feature ships in the open source distribution, free for all users. Describe the business outcome you need, not only the screen.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what stops you today?
+    validations:
+      required: true
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Suggested workflow
+      description: The steps you expect, and the accounts, quantities or documents that should change.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What you tried instead
+      description: Your current workaround, or another product.
+    validations:
+      required: false
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This is a new optional module, not a change to an existing one
+        - label: This changes how a financial posting works
+        - label: This needs an external service or network connection

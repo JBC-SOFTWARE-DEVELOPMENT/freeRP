@@ -362,3 +362,15 @@ For grouped sales, the top-level `eventId` identifies the source document's firs
 ## Research and contributions
 
 See the [positive workflow comparison](docs/strengths.md) and [implementation and evidence record](docs/evidence.md). The reorder rule builds on the ClearCounter pilot. The application is an independent implementation. To contribute, include a small reproducible example with fictional records, add a test for any posting change and run `npm test`. Keep private databases and exports out of source control.
+
+## Get involved
+
+Every feature here is free for every user. Code, documentation, tests and real workflow feedback all help.
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before your first pull request.
+- Start from an issue labeled **good first issue**, or one labeled **help wanted**.
+- Report a bug or suggest a workflow with the issue templates.
+- Follow the [code of conduct](CODE_OF_CONDUCT.md). Report problems privately to support@jbcdevelopment.dev.
+- Report security problems through Private Vulnerability Reporting, not a public issue.
+
+Use fictional records. Keep private databases, exports and credentials out of every issue and pull request.

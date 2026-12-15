@@ -1,0 +1,26 @@
+name: Welcome first-time contributors
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  welcome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/first-interaction@v3
+        with:
+          issue_message: |
+            Thanks for opening your first issue in freeRP.
+
+            A maintainer reads every report. To help us reproduce it, add your freeRP version, your operating system, and the smallest set of steps using fictional records. Keep real databases and exports out of this thread.
+          pr_message: |
+            Thanks for your first pull request to freeRP.
+
+            Read [CONTRIBUTING.md](https://github.com/JBC-SOFTWARE-DEVELOPMENT/freeRP/blob/main/CONTRIBUTING.md) if you have not. Run `npm test`, test both a success and a failure path, and describe the posting and recovery impact in the pull request body.
