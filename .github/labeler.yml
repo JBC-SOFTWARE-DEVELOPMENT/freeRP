@@ -1,0 +1,12 @@
+# Add a label when an issue title or body matches a pattern.
+# Labels must already exist in the repository; this action never creates one.
+# Patterns use JavaScript regular expressions without flags, so case is matched explicitly.
+
+documentation:
+  - 'documentation|[Rr]eadme|typo|guide'
+
+accessibility:
+  - 'accessib|screen reader|[Kk]eyboard|WCAG|contrast'
+
+question:
+  - 'how do I|is it possible|not sure how|where do I'

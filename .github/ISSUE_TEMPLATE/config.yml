@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Private security report
+    url: https://github.com/JBC-SOFTWARE-DEVELOPMENT/freeRP/security/policy
+    about: Report a vulnerability privately. Do not open a public issue for a security problem.
+  - name: Contributing guide
+    url: https://github.com/JBC-SOFTWARE-DEVELOPMENT/freeRP/blob/main/CONTRIBUTING.md
+    about: How to report a problem, propose a change and run the tests.
+  - name: Run, back up, restore or upgrade
+    url: https://github.com/JBC-SOFTWARE-DEVELOPMENT/freeRP/blob/main/docs/recovery.md
+    about: The start menu, practice workspaces, backups and upgrades.

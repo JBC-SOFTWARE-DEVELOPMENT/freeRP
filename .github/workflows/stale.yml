@@ -1,0 +1,33 @@
+name: Close inactive issues and pull requests
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/stale@v10
+        with:
+          days-before-stale: 60
+          days-before-close: 30
+          days-before-pr-stale: 90
+          days-before-pr-close: -1
+          stale-issue-message: >
+            This issue has had no activity for 60 days. Comment to keep it open,
+            or it will close in 30 days. Reopening later is fine.
+          stale-pr-message: >
+            This pull request has had no activity for 90 days. It stays open.
+            Comment when you can continue.
+          close-issue-message: >
+            Closing after 30 more days with no activity. Reopen it, or open a new
+            issue with current details, any time.
+          exempt-issue-labels: "good first issue,help wanted,question,accessibility"
+          exempt-pr-labels: "good first issue,help wanted"
+          operations-per-run: 100

@@ -1,0 +1,59 @@
+name: Bug report
+description: Something did not work as the documentation describes
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Use fictional records only, and keep real databases, exports and customer details out of the issue.
+  - type: input
+    id: version
+    attributes:
+      label: freeRP version
+      description: Shown in the startup window and the README.
+      placeholder: "0.30.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence of actions that shows the problem, with fictional data.
+      placeholder: |
+        1. Open ...
+        2. Choose ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: Paste error text, or the numbers you expected such as debits, credits or quantities. Screenshots help.
+    validations:
+      required: false
